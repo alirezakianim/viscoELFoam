@@ -1,0 +1,199 @@
+# Changelog
+
+Newest first. Stage labels (S19a, S21, ...) are the development stages named
+in the source comments and in some log keys.
+
+## 0.2.1 (2026-10-22)
+
+A maintenance release. The solver's code is unchanged from 0.2.0 (its edits
+are to comments only), and so is every OpenFOAM dictionary and mesh input
+the generator writes.
+
+### Published history
+
+- The repository's public history restarts at 0.2.1. Earlier commits,
+  branches and tags are no longer published; the entries for 0.2.0 and 0.1.0
+  below are kept as the record of those releases.
+- The 17 children that name an earlier solver library (`solver_library`)
+  therefore cannot be run from a clone: the source of those libraries is not
+  published ([USER_GUIDE.md](USER_GUIDE.md#4-running-children)).
+
+### Colab notebook
+
+- No GitHub token is needed. The notebook clones the public repository
+  anonymously and uses a `GITHUB_TOKEN` Colab secret only if one exists. The
+  token reaches git only through the environment and is never printed.
+- The header cell is rewritten for the current default batch, its launches
+  and the chains of sessions.
+
+### Cases and pipeline
+
+- `assess_case.py` checks the solver's build log only when the case
+  directory holds `log.Allwmake`. Without one, the check is reported as
+  `NOT_CHECKED` (`library_compile_check` in the result, with
+  `library_compiled` null) and does not fail the exit status, so a local
+  `./Allrun` exits 0 when its children are admissible. An empty build log,
+  or one that reports an error, still fails.
+- Code comments, case descriptions and the notes in the controls file are
+  reworded. Four keys are renamed with them: in
+  `constant/mainCaseControls.json`, `_the_headline_question`,
+  `limitations_to_state` and, under `deformation_axis`,
+  `_this_is_deliberately_outside_the_venous_brief`; in the assessor's result,
+  `shows_the_requested_tear`. The assessor reads the new names, so it stops,
+  naming the missing key, on a case directory whose controls file predates
+  0.2.1.
+- The 71 generated children are identical to those of 0.2.0 except for the
+  descriptive `role` text in `child.json` and `runs/matrix.json`. The restart
+  driver, which compares the regenerated `constant/` and `system/` with those
+  of the run it continues, therefore sees no difference between the two
+  releases.
+
+### Tests
+
+- `check_network_pressure_law.py` tests the current law, `convexExcess`, and
+  only that law: the properties it must have (stress-free at the deposited
+  fraction, bulk modulus `K` at the reference, strictly monotone, a barrier at
+  each end, no softening of the partial pressure); planted wrong laws, each of
+  which must lose the property it targets; the solver's refusal of
+  `phiSMax <= skeletonVolumeFraction`; and pins on the C++ that implements
+  it. Its tests of the deleted laws are removed.
+- The main case's dry run also drives the assessor without a build log and
+  with an empty one.
+
+### Documentation
+
+- `README.md`, `docs/INSTALL.md` and `docs/USER_GUIDE.md` describe the
+  anonymous clone and a local run without a build log.
+- The table of earlier tags is replaced by a description of the tag scheme
+  ([Release tags](#release-tags)), and no document cites a commit, branch or
+  tag that is no longer published.
+- `tools/sync_from_workspace.py`: its docstring gives the current number of
+  children, 71.
+- `CITATION.cff`: version 0.2.1.
+
+## 0.2.0 (2026-10-22)
+
+The code of 0.2.0 is that of the last tested state before it, the case
+update after S28; 0.2.0 adds the rewritten documentation. Changes since
+0.1.0:
+
+### Solver
+
+- **S19a.** UMFPACK now factorises the block matrix itself (its compressed
+  columns, `UMFPACK_A`), so its row equilibration acts on the right rows.
+  Per-step matrix statistics are logged.
+- **S19b.** In lumen cells the network velocity is no longer an unknown of
+  the block system (`Vs = U` there).
+- **S21, the clean solver.** 78 options that every kept case set to one value
+  are built in, and the code of their other values is deleted; 22 entries
+  that only deleted code read are deleted. A dictionary that names either is
+  refused by name.
+- **S20.** In the shared limiter of the content transport, a field whose
+  antidiffusive flux on a face is exactly zero no longer constrains that face.
+- **S22.** MKL PARDISO solves the block system by default
+  (`blockLinearSolver pardiso`; `umfpack` remains), with
+  `blockSolverThreads` and `blockSolverReproducible`. MKL is loaded at run
+  time and must be version 2026.1; it is never linked.
+- **S23 (rev. 4.1).** A torn network is debris: the torn set (by majority
+  membership), the torn-face rule (no tension or shear across a torn face, a
+  scaled packing push), and a terminal volumetric tear
+  (`volumetricTearRatio`). The Kelvin-Voigt network viscosity is required;
+  `sensitivityLimit tanDelta0` labels a run without it, and
+  `networkViscosityTau` has a floor.
+- **Maintenance (2026-10-08).** The content balance books the transport's
+  boundary flux before the flux correction; the platelet ratio `w` and its
+  diffusive conductance are defined for `q` below `qFloor` and for negative
+  `q`.
+- **D74.** A passive intact-network reference, `thetaNetRefIntact`, logged in
+  `PHASE_CLOT_REFI`; no equation reads it. Revision 3.1 transfers it only on
+  a real rupture event.
+- **S25.** An optional skeleton law, Valanis-Landel trilinear
+  (`skeletonLaw`, `skeletonLawCoeffs`, `elasticCourantModulus`). The
+  free-platelet field is transported as the deviation `e = Wp - q`. Restart
+  state is persisted (`uniform/phaseClotState`; the phase fluxes, `phiSkel`
+  and the pending contents are written and read back). The network-pressure
+  diffusion bound is computed on the block-coupled path. New log lines
+  `PHASE_CLOT_DT` and `PHASE_CLOT_LAMBDA`. `timeScale` is required and scales
+  the physical times. New deposit is limited by `depositionContentCap`
+  instead of stopping the run.
+- **S25.1.** A restart restores the old time level of the phase fractions; a
+  restart without `phiSkel` is refused. The diffusion of `w` acts on `w - 1`,
+  so `e` stays exactly zero when the platelet field equals the content.
+- **S26.** The explicit elastic limits `dtWave` and `dtKV` are logged and no
+  longer applied. The step is bounded by the as-solved elastic stability, by
+  the positivity of the `be` stretch and by a declared accuracy of the `be`
+  stress shape (`beAccuracyEpsilon`). The segregated coupling is refused.
+- **S26.1.** Transient, transport and content-weighted accuracy bounds
+  replace the per-cell accuracy bound (which is now only logged). The two
+  strict bounds are presented at `1/1.01` of their value. A `setTimeStep`
+  function object is refused.
+- **S27.** The network-diffusion bound prices the force as applied (the
+  tension branch weighted by the intact share). `be` relaxes wherever no
+  intact network remains. The skeleton face correction is zero on faces with
+  a lumen side. `PHASE_CLOT_DT` names the cell of the binding bound.
+- **S28.** The network-diffusion bound includes the scaling the torn-face rule
+  applies; `networkPressureWeight contentRatio` is refused while torn cells
+  exist. New log-only keys on `PHASE_CLOT_S23`.
+
+### Cases and pipeline
+
+- The Colab notebook clones this repository at a pinned tag and verifies its
+  content (`EXPECTED_TAG`, `EXPECTED_REPO_DIGEST`) instead of reading a
+  package zip from Google Drive. The zip path remains (`SOURCE = 'zip'`).
+- At S21 the controls were cut to the series still in use (from 224
+  children to 18). This release has 71 children in 10 series, among them two-dimensional
+  Y-bifurcation series (flow-only geometry checks, a free occlusive plug, a
+  wide free clot under a pressure drive) and straight-channel series for the
+  Valanis-Landel law.
+- The generator requires `time_scale` per child, mirrors the solver's
+  refusals, writes integer OpenFOAM entries as integers, and ties write
+  intervals to the time-step limit.
+- Children can name an earlier solver release (`solver_library`); `Allrun`
+  sources their `child.env`, and the Colab runner builds those libraries on
+  request.
+- A restart driver (`scripts/restart_driver.py`) restarts children from their
+  last full write; the Colab runner's `--restart-from` uses it.
+
+### Tests
+
+- New guards and kernel tests for the OpenFOAM integer entries, the torn
+  network, the intact reference, the S26 time-step bounds and the S27 and S28
+  changes, and self-tests of the run scorers. The clean-room suite has 56
+  steps (41 at 0.1.0).
+
+### Documentation
+
+- `README.md`, `CITATION.cff` and `tests/README.md` rewritten;
+  `docs/MODEL.md` rewritten for the current solver; `docs/INSTALL.md`,
+  `docs/USER_GUIDE.md`, `docs/NUMERICS.md`, `docs/VERIFICATION.md`,
+  `docs/LIMITATIONS.md` and this changelog added.
+- `CITATION.cff`: version 0.2.0, an updated title and abstract (the clot is
+  now described as a diffuse interface carried by transported content, not a
+  phase field), and the cited author's given name corrected (Marek Čapek).
+
+## 0.1.0 (2026-10-04)
+
+Initial public import: the solver module with the block-coupled step and its
+UMFPACK kernel, the main-case generator (219 children, 146 of them retired),
+the Colab bootstrap, runner and notebook (package zip from Google Drive), and
+the offline checks (41 clean-room steps).
+
+## Release tags
+
+Besides its version tag (`v0.2.1` for this release), a release carries two
+tags that the Colab notebook pins, each derived from the release's content:
+
+- `digest-<12 hex digits>`: the first digits of the repository digest, a
+  SHA-256 over the files listed in `tools/manifest.txt`, computed by the
+  notebook's `repo_digest` function. The notebook clones this tag
+  (`EXPECTED_TAG`) and refuses unless the clone's digest equals its
+  `EXPECTED_REPO_DIGEST`. Documentation files are not in the manifest, so a
+  documentation change does not change the digest.
+- `release-<8 hex digits>`: the first digits of the SHA-256 of the Colab
+  package zip built for that release, which the notebook checks as
+  `EXPECTED_SHA` when `SOURCE = 'zip'`. The package itself is not
+  distributed with this repository.
+
+The published history starts at 0.2.1, so no earlier tag is published. To
+reproduce a run, check out the tag its record names and build the solver from
+that tree.

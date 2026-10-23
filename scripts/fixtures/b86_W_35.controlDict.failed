@@ -1,0 +1,143 @@
+FoamFile
+{
+    format ascii;
+    class dictionary;
+    object controlDict;
+}
+
+application foamRun;
+solver phaseClotAxisymmetricFluid;
+libs ("libphaseClotAxisymmetricFluid.so");
+
+startFrom startTime;
+startTime 0;
+stopAt endTime;
+endTime 0.24005;
+deltaT 5e-06;
+writeControl adjustableRunTime;
+writeInterval 0.05;
+purgeWrite 0;
+writeFormat ascii;
+writePrecision 17;
+writeCompression off;
+timeFormat general;
+timePrecision 10;
+runTimeModifiable false;
+adjustTimeStep yes;
+
+functions
+{
+    wallBudget
+    {
+        type            stopAtClockTime;
+        libs            ("libutilityFunctionObjects.so");
+        stopTime        34999.92000000001;
+        action          writeNow;
+    }
+    inletFlux
+    {
+        type            surfaceFieldValue;
+        libs            ("libfieldFunctionObjects.so");
+        writeControl    timeStep;
+        writeInterval   1;
+        writeFields     no;
+        patch           inlet;
+        operation       orientedSum;
+        fields          (phi);
+    }
+    outletFlux
+    {
+        type            surfaceFieldValue;
+        libs            ("libfieldFunctionObjects.so");
+        writeControl    timeStep;
+        writeInterval   1;
+        writeFields     no;
+        patch           outlet;
+        operation       orientedSum;
+        fields          (phi);
+    }
+    inletP
+    {
+        type            surfaceFieldValue;
+        libs            ("libfieldFunctionObjects.so");
+        writeControl    timeStep;
+        writeInterval   1;
+        writeFields     no;
+        patch           inlet;
+        operation       areaAverage;
+        fields          (p);
+    }
+    outletP
+    {
+        type            surfaceFieldValue;
+        libs            ("libfieldFunctionObjects.so");
+        writeControl    timeStep;
+        writeInterval   1;
+        writeFields     no;
+        patch           outlet;
+        operation       areaAverage;
+        fields          (p);
+    }
+    outletFlux1
+    {
+        type            surfaceFieldValue;
+        libs            ("libfieldFunctionObjects.so");
+        writeControl    timeStep;
+        writeInterval   1;
+        writeFields     no;
+        faceZone
+        {
+            type        plane;
+            name        planeD1;
+            point       (0.0001529117929944213 0.0001352849265107131 0);
+            normal      (0.7489557207890022 0.6626200482157375 0);
+            include     closest;
+        }
+        operation       orientedSum;
+        fields          (phi);
+    }
+    outletFlux2
+    {
+        type            surfaceFieldValue;
+        libs            ("libfieldFunctionObjects.so");
+        writeControl    timeStep;
+        writeInterval   1;
+        writeFields     no;
+        faceZone
+        {
+            type        plane;
+            name        planeD2;
+            point       (0.0001529117929944213 -0.0001352849265107131 0);
+            normal      (0.7489557207890022 -0.6626200482157375 0);
+            include     closest;
+        }
+        operation       orientedSum;
+        fields          (phi);
+    }
+    movieSet0
+    {
+        type            writeObjects;
+        libs            ("libutilityFunctionObjects.so");
+        objects         (q thetaC thetaH Vs U p clotDrag poroPerm Gfield);
+        writeOption     autoWrite;
+        writeControl    adjustableRunTime;
+        writeInterval   0.003;
+        startTime       0;
+        endTime         0.240000001;
+    }
+    beSet0
+    {
+        type            writeObjects;
+        libs            ("libutilityFunctionObjects.so");
+        objects         (be);
+        writeOption     autoWrite;
+        writeControl    adjustableRunTime;
+        writeInterval   0.01;
+        startTime       0;
+        endTime         0.240000001;
+    }
+}
+
+maxCo 0.5;
+
+maxDeltaT 5e-05;

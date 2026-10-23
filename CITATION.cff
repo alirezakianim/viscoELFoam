@@ -1,0 +1,48 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below, and cite the underlying model papers listed under references and in docs/MODEL.md."
+title: "openfoam-blood: a two-velocity, diffuse-interface clot solver for OpenFOAM 13"
+type: software
+version: 0.2.1
+date-released: 2026-10-22
+license: GPL-3.0-only
+repository-code: "https://github.com/alirezakianim/openfoam-blood"
+authors:
+  - family-names: Kianimoqadam
+    given-names: Alireza
+keywords:
+  - OpenFOAM
+  - blood clot
+  - thrombus mechanics
+  - poroelasticity
+  - fibrin network
+  - two-phase flow
+abstract: >-
+  Research code, not a validated blood-flow model: an OpenFOAM 13 solver
+  module (foamRun) for a blood clot in flow. Blood and the clot's fibrin
+  network each carry their own velocity, coupled by a Kozeny-Carman drag and
+  a shared pressure, and are solved together in one block-coupled linear
+  solve per time step (MKL PARDISO or UMFPACK). The clot is represented by
+  transported solid contents with a diffuse edge. The network's finite strain
+  is carried as an Eulerian elastic left Cauchy-Green tensor, with a
+  neo-Hookean or Valanis-Landel deviatoric stress, a network pressure, a
+  Kelvin-Voigt network viscosity, progressive and terminal rupture with a
+  timed release, and torn network treated as debris. Free platelets are
+  transported and deposited at the clot surface. Derived time-step bounds
+  enforce stability and a declared accuracy. The current build runs
+  two-dimensional planar cases. The repository includes a case generator, a
+  Google Colab runner pinned to content-verified release tags, and an offline
+  test suite that checks the generated cases, the solver source and its
+  numerical kernels without OpenFOAM.
+references:
+  - type: article
+    authors:
+      - family-names: Čapek
+        given-names: Marek
+    title: "A phase-field method applied to interface tracking for blood clot formation"
+    journal: "Applications of Mathematics"
+    volume: 65
+    issue: 4
+    start: 447
+    end: 481
+    year: 2020
+    doi: "10.21136/AM.2020.0056-19"
