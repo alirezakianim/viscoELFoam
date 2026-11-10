@@ -3,6 +3,36 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 50c6b72f (2026-11-10): BATCH 87, the millimetre-scale Y
+
+### Cases and pipeline
+
+- New series `y_mm`: the planar Y bifurcation at clinical scale. The parent
+  vessel is 3 mm across. The clot is 8 mm long and as wide as the parent less
+  a three-cell fluid gap at each wall. Every dimensionless group (Re 282,
+  Darcy number, stress and time ratios) is matched at a rescaled simulation
+  size.
+- Three children, run in order:
+  - `MM_STEADY`: steady clot-free flow, run with the stock `incompressibleFluid`
+    module;
+  - `MM_GATE`: a clot-free hold in the clot solver;
+  - `MM_LT`: the clot run, started from `MM_GATE`'s velocity and pressure.
+- The inlet is resistive. A stock `fanPressure` condition with a linear fan
+  curve, p = P - R Q, takes the place of a fixed velocity, so an occluding
+  clot can cut the flow.
+- New offline scoring, `y_mm_gates.py`, with self-tests; and new checks:
+  - `check_y_mm_scoring.py`;
+  - the y_mm mesh validator;
+  - a per-child output cap. `MM_LT` gets 4.0 GiB; the others keep 3.0.
+- `check_fvschemes_coverage.py` now generates the shipped children in a
+  scratch copy instead of reading whatever `runs/` holds on disk. It also
+  knows the stock `incompressibleFluid` module's scheme request.
+
+### Solver
+
+- A pressure patch for the block-coupled step may now be any condition derived
+  from `fixedValue` (such as `fanPressure`), as well as `zeroGradient`.
+
 ## 0.2.1 (2026-10-22)
 
 A maintenance release. The solver's code is unchanged from 0.2.0 (its edits

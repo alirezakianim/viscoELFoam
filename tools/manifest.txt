@@ -10,6 +10,11 @@ cases/AM2020_mural_geometry_gate/scripts/run_smoke_phase_colab.py
 cases/AM2020_paper_cylinder_platelet_initial_condition_gate/scripts/run_platelet_initial_condition_colab.py
 cases/AM2020_planar_mural_detachment/Allrun
 cases/AM2020_planar_mural_detachment/constant/mainCaseControls.json
+cases/AM2020_planar_mural_detachment/constant/yGate/mm_blockMeshDict_YS794_L914
+cases/AM2020_planar_mural_detachment/constant/yGate/mm_cells_ref_2d_YS794_L914.npy
+cases/AM2020_planar_mural_detachment/constant/yGate/mm_points_ref_2d_YS794_L914.npy
+cases/AM2020_planar_mural_detachment/constant/yGate/mm_quads_ref_2d_YS794_L914.npy
+cases/AM2020_planar_mural_detachment/constant/yGate/mm_wall_ref_2d_YS794_L914.npy
 cases/AM2020_planar_mural_detachment/constant/yGate/na09_blockMeshDict
 cases/AM2020_planar_mural_detachment/constant/yGate/na09_points_ref_2d.npy
 cases/AM2020_planar_mural_detachment/constant/yGate/na21_blockMeshDict_YS794_h1
@@ -49,11 +54,17 @@ cases/AM2020_planar_mural_detachment/scripts/y_gate/y_gate_fixture.py
 cases/AM2020_planar_mural_detachment/scripts/y_gate/y_gate_report.py
 cases/AM2020_planar_mural_detachment/scripts/y_gate/y_initialise.py
 cases/AM2020_planar_mural_detachment/scripts/y_gate/y_mesh_gate.py
+cases/AM2020_planar_mural_detachment/scripts/y_gate/y_mm.py
+cases/AM2020_planar_mural_detachment/scripts/y_gate/y_mm_gates.py
+cases/AM2020_planar_mural_detachment/scripts/y_gate/y_mm_mesh.py
+cases/AM2020_planar_mural_detachment/scripts/y_gate/y_mm_start.py
+cases/AM2020_planar_mural_detachment/scripts/y_gate/y_mm_units.py
 cases/AM2020_planar_mural_detachment/scripts/y_gate/y_plug.py
 cases/AM2020_planar_mural_detachment/scripts/y_gate/y_plug_assess.py
 cases/AM2020_planar_mural_detachment/scripts/y_gate/y_plug_synth.py
 cases/AM2020_planar_mural_detachment/scripts/y_gate/y_plug_tests.py
 cases/AM2020_planar_mural_detachment/scripts/y_gate/y_rt_synth.py
+cases/AM2020_planar_mural_detachment/scripts/y_gate/y_saddle_mesh.py
 cases/AM2020_planar_mural_detachment/scripts/y_gate/y_synth.py
 cases/AM2020_planar_mural_detachment/scripts/y_plug_chain.py
 cases/AM2020_planar_mural_detachment/scripts/y_rt_compare.py
@@ -134,6 +145,7 @@ scripts/check_scheme_coverage.py
 scripts/check_stage2_case_generation.py
 scripts/check_stage2_content_seeding.py
 scripts/check_throat_mesh.py
+scripts/check_y_mm_scoring.py
 scripts/check_zero_diffusivity_safety.py
 scripts/cxx_query.py
 scripts/fixtures/assess_child_platelet_gate.json

@@ -334,12 +334,15 @@ def generated_failures(runs, want_ids, template_text):
         bad.append(f"generated children {have} differ from the controls' {sorted(want_ids)}")
     for d in (runs / c for c in have):
         pcp = d / "constant" / "phaseClotProperties"
-        if not pcp.is_file():
+        # Y_MM: the series' steady child is a STOCK-solver case (`solver incompressibleFluid`, child.json mm_role "steady"): it has no phaseClotProperties, and every other file of it is still scanned below.
+        stock = (d / "child.json").is_file() and json.loads((d / "child.json").read_text()).get("mm_role") == "steady"
+        if not pcp.is_file() and not stock:
             bad.append(f"{d.name}: no constant/phaseClotProperties")
             continue
-        hit = whole_file_tokens(pcp.read_text())
-        if hit:
-            bad.append(f"{d.name}: constant/phaseClotProperties names {hit}")
+        if pcp.is_file():
+            hit = whole_file_tokens(pcp.read_text())
+            if hit:
+                bad.append(f"{d.name}: constant/phaseClotProperties names {hit}")
         for f in sorted(p for sub in ("constant", "system") for p in (d / sub).rglob("*")
                         if p.is_file() and p.name != "phaseClotProperties"):
             try:

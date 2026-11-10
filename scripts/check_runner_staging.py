@@ -65,6 +65,21 @@ STANDALONE_GATE_APPS = frozenset({
 })
 
 
+# STOCK SOLVERS RUN BY foamRun, ALLOWLISTED THE SAME WAY (Y_MM, design 2026-11-09-case-y-mm-clot.md: the series' steady child MM_STEADY runs `foamRun` with `solver incompressibleFluid;`
+# and has no phaseClotProperties). The allowlist is the (application, solver) PAIR, so the phase-clot children -- `application foamRun; solver phaseClotAxisymmetricFluid;` -- keep the strict rule, and a
+# controlDict whose solver cannot be read keeps it too.
+STOCK_SOLVERS = frozenset({"incompressibleFluid"})
+SOLVER = re.compile(r"^\s*solver\s+(\w+)\s*;", re.M)
+
+
+def solver_of(control_dict: Path) -> str | None:
+    """The solver a foamRun child names (its top-level `solver` entry), or None if it cannot be determined."""
+    if not control_dict.is_file():
+        return None
+    match = SOLVER.search(control_dict.read_text(errors="replace"))
+    return match.group(1) if match else None
+
+
 def application_of(control_dict: Path) -> str | None:
     """The application a child runs, or None if it cannot be determined."""
     if not control_dict.is_file():
@@ -73,9 +88,11 @@ def application_of(control_dict: Path) -> str | None:
     return match.group(1) if match else None
 
 
-def required_files(app: str | None) -> tuple[str, ...]:
-    """What a child running `app` must have on disk before its Allrun."""
+def required_files(app: str | None, solver: str | None = None) -> tuple[str, ...]:
+    """What a child running `app` (with `solver`, for foamRun) must have on disk before its Allrun."""
     if app in STANDALONE_GATE_APPS:
+        return BASE_REQUIRED
+    if app == "foamRun" and solver in STOCK_SOLVERS:
         return BASE_REQUIRED
     # Everything else -- foamRun, an unreadable controlDict, an application
     # nobody has classified yet -- keeps the strict requirement.
@@ -103,8 +120,17 @@ def self_test() -> int:
         ("plateletTransportGate, an allowlisted standalone gate",
          "plateletTransportGate", False),
     ]
-    for label, app, wants_props in cases:
-        got = "constant/phaseClotProperties" in required_files(app)
+    cases += [
+        ("foamRun with solver incompressibleFluid, the stock steady child", "foamRun", False, "incompressibleFluid"),
+        ("foamRun with solver phaseClotAxisymmetricFluid (the clot children)", "foamRun", True, "phaseClotAxisymmetricFluid"),
+        ("foamRun with a solver nobody has classified", "foamRun", True, "someNewSolver"),
+        ("foamRun with no readable solver", "foamRun", True, None),
+        ("a stock solver under another application", "someNewSolver", True, "incompressibleFluid"),
+    ]
+    for row in cases:
+        label, app, wants_props = row[:3]
+        solver = row[3] if len(row) > 3 else None
+        got = "constant/phaseClotProperties" in required_files(app, solver)
         ok = got == wants_props
         print(("ok   " if ok else "FAIL ")
               + "%-58s phaseClotProperties %s" % (
@@ -202,7 +228,7 @@ def main() -> int:
                 root = case / "runs" / child
                 app = application_of(root / "system" / "controlDict")
                 apps.add(app or "?")
-                for item in required_files(app):
+                for item in required_files(app, solver_of(root / "system" / "controlDict")):
                     if not (root / item).is_file():
                         failures.append(f"{name}/{child}: missing {item}")
             print(f"{name}: staged and generated {len(children)} children "

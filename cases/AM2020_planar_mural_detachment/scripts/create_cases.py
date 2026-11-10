@@ -2503,7 +2503,9 @@ Y_PLUG_SERIES = ("s25_ys794_plug", "s25_ys850_plug")
 # BATCH 86 (design research/designs/2026-10-18-case-y-wide-clot-nofriction.md rev. 2 + 2.1): the WIDE-CLOT series, the third Y kind (`y_gate.kind` "wide"; it replaces BATCH 85's `saddle`
 # kind, whose children are retired): a stadium clot 2 D0 long on the f = 1 YS794 mesh (constant/yGate/na21_*), FLUID ON EVERY SIDE by the ROW RULE (>= 3 rows with q > 0.5 to each wall,
 # MEASURED on the generated q), carried by the PRESSURE drive (p_in per child), written on per-child schedules whose every interval is >= 20 dtMax (see the wide section below).
-Y_WIDE_SERIES = ("s262_wideclot",)
+# Y_MM (design 2026-11-09-case-y-mm-clot.md): a wide-kind series with a resistive inlet and one stock-solver child (the block "THE Y_MM SERIES" below)
+Y_MM_SERIES = ("y_mm",)
+Y_WIDE_SERIES = ("s262_wideclot",) + Y_MM_SERIES
 Y_GATE_SERIES = Y_GATE_FLOW_SERIES + Y_PLUG_SERIES + Y_WIDE_SERIES
 Y_GATE_STALE_GEOMETRY = ("nx", "ny", "channel_length_m", "channel_height_m", "injury_length_m", "injury_centre_x_m")
 Y_GATE_BLOCKS = ("mesh", "geometry_sim", "gate2", "gate3", "gate4", "gate5", "gate6", "gate7")
@@ -2534,6 +2536,11 @@ Y_GATE_BCS = {
 # outlet of the Y (B80/B81 used pressureInletOutletVelocity): the BATCH 86 dry run is its first test.
 Y_WIDE_BCS = {f: dict(b) for f, b in Y_GATE_BCS.items()}
 Y_WIDE_BCS["U"]["outlet"] = "zeroGradient"
+# Y_MM (design 2026-11-09 sections 1 and 5): the wide table with the p inlet a stock fanPressure (p = P - R Q - |U|^2/2; keywords read in /Volumes/OpenFOAM-13/source, scripts/y_gate/y_mm.py),
+# and the two fields of the stock steady child MM_STEADY.
+Y_MM_BCS = {f: dict(b) for f, b in Y_WIDE_BCS.items()}
+Y_MM_BCS["p"]["inlet"] = "fanPressure"
+Y_MM_STEADY_BCS = {"U": dict(Y_MM_BCS["U"]), "p": dict(Y_MM_BCS["p"])}
 
 
 def _sha256_file(path: Path) -> str:
@@ -2580,6 +2587,10 @@ def y_gate_series_refusal(name: str, series: dict) -> None:
                 f"series {name}: {key} is "
                 + ("required by the Y series (it is read by the generator and the assessor)" if is_y else
                    "read only for the Y series " + ", ".join(Y_GATE_SERIES) + "; here it would be silently inert"))
+    if ("y_mm" in series) != (name in Y_MM_SERIES):
+        raise ValueError(f"series {name}: y_mm is "
+                         + ("required by the Y_MM series (the units map, the resistive inlet and the material the generator reads)" if name in Y_MM_SERIES else
+                            "read only for the series " + ", ".join(Y_MM_SERIES) + "; here it would be silently inert"))
     if not is_y:
         return
     y = series["y_gate"]
@@ -2668,6 +2679,8 @@ def y_gate_series_refusal(name: str, series: dict) -> None:
         y_plug.stadium_geometry({k: sc[k] for k in y_plug.STADIUM_KEYS if k in sc}, geo_s["D0_m"], geo["interface_width_m"],
                                 y_plug.dict_anchors((CASE / m["blockMeshDict"]).read_text()))
         y_wide_series_refusal(name, series)
+        if name in Y_MM_SERIES:
+            y_mm_series_refusal(name, series)
     if kind == "plug":
         if sc.get("shape") != "occlusive plug":
             raise ValueError(f"series {name}: a plug series' clot_override.shape must be 'occlusive plug' (got {sc.get('shape')!r})")
@@ -2834,6 +2847,15 @@ WIDE_PLANE_KEYS = ("s_over_D0", "n_faces", "include")
 WIDE_SET_NAMES = ("movie", "be")
 WIDE_OUTPUT_KEYS = ("ref_cells", "movie_bytes", "movie_upper_bytes", "be_bytes", "full_bytes", "log_bytes_per_step", "fo_dat_bytes_per_step", "child_cap_gib", "batch_cap_gib")
 WIDE_PRICE_KEYS = ("steps_upper", "clock_stop_sets")
+# output.full_bytes_bound_ratio: the full write priced at a digit-density upper bound (24 B per component, uniform fields uniform: 146.5 MB against the measured 104.6 MB; verification 14 A2 of
+# 20261018-2300-case-y-wide-clot-nofriction). REQUIRED for the Y_MM series, where the full writes are the largest term; absent (priced at the measured size) for the older wide series, whose
+# priced bytes are written into their child.json and are not to move.
+WIDE_OUTPUT_BOUND_KEY = "full_bytes_bound_ratio"
+WIDE_OUTPUT_BOUND_RATIO = 146.5 / 104.6
+# child.child_cap_gib: a per-child cap above the series' output.child_cap_gib, read ONLY for the Y_MM lt child (DECISIONS D3, 2026-11-09: MM_LT writes 3.642 GiB at the 24 B per component bound,
+# the cadence is kept and the cap is raised for that child alone); never above Y_MM_LT_CAP_GIB; the series cap (3.0, L3164) and the batch cap (8.0) are not touched.
+WIDE_CHILD_CAP_KEY = "child_cap_gib"
+Y_MM_LT_CAP_GIB = 4.0
 WIDE_MOVIE_REQUIRED = ("q", "thetaC", "thetaH", "Vs", "U", "p", "clotDrag", "poroPerm", "Gfield")      # design section 6: the renderer's set (+ Gfield) and the scorer's
 WIDE_ZONE_FLUX_OBJECTS = ("outletFlux1", "outletFlux2")                                                  # surfaceFieldValue orientedSum(phi) on the plane faceZone of daughter 1 / 2
 # The 55 field files the solver writes (the B84/B85 full write); a write set naming anything else would be silently empty (writeObjects autoWrite writes only what the solver writes).
@@ -3142,12 +3164,16 @@ def y_wide_series_refusal(name: str, series: dict) -> None:
     if not _plain_int(fl) or fl < y_plug_floor_rows():
         raise ValueError(f"series {name}: y_gate.wide.fluid_rows_floor {fl!r} must be an integer >= {y_plug_floor_rows()} (Alireza 2026-10-18/19: about 3 cells of fluid to each wall)")
     out = wb["output"]
-    got = sorted(k for k in out if not k.startswith("_"))
+    got = sorted(k for k in out if not k.startswith("_") and k != WIDE_OUTPUT_BOUND_KEY)
     if got != sorted(WIDE_OUTPUT_KEYS):
         raise ValueError(f"series {name}: y_gate.wide.output holds {got}, it must hold exactly {sorted(WIDE_OUTPUT_KEYS)}")
     for k in WIDE_OUTPUT_KEYS:
         if not _is_number(out[k]) or not out[k] > 0:
             raise ValueError(f"series {name}: y_gate.wide.output.{k} {out[k]!r} must be a positive number")
+    if name in Y_MM_SERIES and WIDE_OUTPUT_BOUND_KEY not in out:
+        raise ValueError(f"series {name}: y_gate.wide.output.{WIDE_OUTPUT_BOUND_KEY} is required (the full writes are priced at the upper bound {WIDE_OUTPUT_BOUND_RATIO}, verification 14 A2: 146.5 / 104.6)")
+    if WIDE_OUTPUT_BOUND_KEY in out and (not _is_number(out[WIDE_OUTPUT_BOUND_KEY]) or abs(out[WIDE_OUTPUT_BOUND_KEY] - WIDE_OUTPUT_BOUND_RATIO) > 1e-9):
+        raise ValueError(f"series {name}: output.{WIDE_OUTPUT_BOUND_KEY} {out[WIDE_OUTPUT_BOUND_KEY]!r} must be 146.5 / 104.6 = {WIDE_OUTPUT_BOUND_RATIO!r} (verification 14 A2: 24 B per component, uniform fields uniform)")
     if out["child_cap_gib"] > 3.0 + 1e-12 or out["batch_cap_gib"] > 8.0 + 1e-12:   # rev. 2.2: 3.0 per child (was 2.5)
         raise ValueError(f"series {name}: output caps {out['child_cap_gib']!r} / {out['batch_cap_gib']!r} GiB exceed the CE's 3.0 per child (rev. 2.2) and 8 per batch")
     if out["movie_upper_bytes"] < out["movie_bytes"]:
@@ -3192,11 +3218,25 @@ def y_wide_marks(windows, end_time: float) -> set:
     return s
 
 
+def _wide_child_cap(child: dict, o: dict) -> float:
+    """The child's per-child cap in GiB: its own child_cap_gib (the Y_MM lt child only, y_mm_child_refusal) else the series' output.child_cap_gib."""
+    return child.get(WIDE_CHILD_CAP_KEY, o["child_cap_gib"])
+
+
+def _wide_bytes(o: dict, s: float, n_be: int, n_full: int, n_movie: int, fixed: float) -> tuple:
+    """(upper, measured) bytes of a wide child. The upper price takes the movie at movie_upper_bytes and, where the series carries output.full_bytes_bound_ratio, every full write (main writes and
+    clock-stop restart sets) at full_bytes x that ratio; the measured price is the returned run's own sizes."""
+    r = o.get(WIDE_OUTPUT_BOUND_KEY, 1.0)
+    base = n_be * o["be_bytes"] * s + fixed
+    return (base + n_full * o["full_bytes"] * r * s + n_movie * o["movie_upper_bytes"] * s,
+            base + n_full * o["full_bytes"] * s + n_movie * o["movie_bytes"] * s)
+
+
 def y_wide_price(child: dict, series: dict, cells: int) -> dict:
     """What one wide child writes (the returned bytes if it survives), priced on a returned run of the same mesh (the B85 S1 tar: movie 15.27 MB, be 6.68 MB, full 104.6 MB, log 25.5 KB/step,
     function-object .dat 8 x 52 B/step; numerics 05 section 3): the main writes (every write_interval_s, plus the end write), the movie and be marks that do not coincide with a main write,
     the clock-stop restart sets (price_basis.clock_stop_sets full writes) and the log. A DRY child (stop_after_step) writes its stop's full write and the marks reached within
-    stop_after_step x dtMax. -> a breakdown; `bytes` uses the UPPER movie size (every scalar at 24 B/cell), `bytes_measured` the measured one."""
+    stop_after_step x dtMax. -> a breakdown; `bytes` uses the UPPER sizes (the movie at 24 B/cell per scalar and, where the series carries output.full_bytes_bound_ratio, the full writes at that bound), `bytes_measured` the measured ones."""
     o = series["y_gate"]["wide"]["output"]
     s = cells / o["ref_cells"]
     dtm = float(child.get("max_delta_t_s", series["max_delta_t_s"]))
@@ -3212,10 +3252,9 @@ def y_wide_price(child: dict, series: dict, cells: int) -> dict:
         n_mv, n_bw = marks(min(w[2] for w in win["movie"])), marks(min(w[2] for w in win["be"])) if "be" in win else 0
         n_full, sets = marks(wi), 1
         fixed = steps * (o["log_bytes_per_step"] + o["fo_dat_bytes_per_step"])
-        base = n_bw * o["be_bytes"] * s + (n_full + sets) * o["full_bytes"] * s + fixed
-        b_up, b_me = base + n_mv * o["movie_upper_bytes"] * s, base + n_mv * o["movie_bytes"] * s
+        b_up, b_me = _wide_bytes(o, s, n_bw, n_full + sets, n_mv, fixed)
         return {"cells": cells, "steps": steps, "n_movie_writes": n_mv, "n_be_writes": n_bw, "n_full_writes": n_full, "clock_stop_sets": sets,
-                "log_and_dat_bytes": fixed, "bytes": b_up, "gib": b_up / GIB, "bytes_measured": b_me, "gib_measured": b_me / GIB, "child_cap_gib": o["child_cap_gib"]}
+                "log_and_dat_bytes": fixed, "bytes": b_up, "gib": b_up / GIB, "bytes_measured": b_me, "gib_measured": b_me / GIB, "child_cap_gib": _wide_child_cap(child, o)}
     if dry:
         steps, end_eff, sets = int(child["stop_after_step"]), int(child["stop_after_step"]) * dtm, 0
     else:
@@ -3224,10 +3263,9 @@ def y_wide_price(child: dict, series: dict, cells: int) -> dict:
     mv = y_wide_marks(win.get("movie", []), end_eff) - fulls
     bw = y_wide_marks(win.get("be", []), end_eff) - fulls
     fixed = steps * (o["log_bytes_per_step"] + o["fo_dat_bytes_per_step"])
-    base = len(bw) * o["be_bytes"] * s + (len(fulls) + sets) * o["full_bytes"] * s + fixed
-    b_up, b_me = base + len(mv) * o["movie_upper_bytes"] * s, base + len(mv) * o["movie_bytes"] * s
+    b_up, b_me = _wide_bytes(o, s, len(bw), len(fulls) + sets, len(mv), fixed)
     return {"cells": cells, "steps": steps, "n_movie_writes": len(mv), "n_be_writes": len(bw), "n_full_writes": len(fulls), "clock_stop_sets": sets,
-            "log_and_dat_bytes": fixed, "bytes": b_up, "gib": b_up / GIB, "bytes_measured": b_me, "gib_measured": b_me / GIB, "child_cap_gib": o["child_cap_gib"]}
+            "log_and_dat_bytes": fixed, "bytes": b_up, "gib": b_up / GIB, "bytes_measured": b_me, "gib_measured": b_me / GIB, "child_cap_gib": _wide_child_cap(child, o)}
 
 
 def y_wide_write_plan(child: dict, series: dict, cells: int) -> dict:
@@ -3253,11 +3291,16 @@ def y_wide_batch_refusal(controls: dict) -> None:
         for c in controls["children"]:
             if c["series"] != name:
                 continue
-            y_wide_child_refusal(c, series)       # the structural and interval refusals FIRST: an interval that locks dt must be refused as such, not as a size
-            b = y_wide_price(c, series, cells)["bytes"]
+            if c.get("mm_role") == "steady":      # a stock-solver child (Y_MM): its own entry refusal and its own price
+                y_mm_steady_child_refusal(c, series)
+                b = y_mm_steady_price(c, series, cells)["bytes"]
+            else:
+                y_wide_child_refusal(c, series)       # the structural and interval refusals FIRST: an interval that locks dt must be refused as such, not as a size
+                b = y_wide_price(c, series, cells)["bytes"]
             total += b
-            if b > o["child_cap_gib"] * GIB:
-                raise ValueError(f"{c['child_id']}: writes {b / GIB:.3f} GiB on its schedule at {cells} cells, over the {o['child_cap_gib']} GiB per-child cap (design BATCH 86 section 6)")
+            cap = _wide_child_cap(c, o)
+            if b > cap * GIB:
+                raise ValueError(f"{c['child_id']}: writes {b / GIB:.3f} GiB on its schedule at {cells} cells, over the {cap} GiB per-child cap (design BATCH 86 section 6)")
         if total > o["batch_cap_gib"] * GIB:
             raise ValueError(f"series {name}: its children write {total / GIB:.3f} GiB together at {cells} cells, over the {o['batch_cap_gib']} GiB batch cap (design BATCH 86 section 6)")
 
@@ -3273,7 +3316,9 @@ def y_wide_child_refusal(child: dict, series: dict) -> None:
             raise ValueError(f"{cid}: {key} is not a wide-series key (the drive is the child's inlet_pressure_m2_s2, the schedule is its write_schedule; the live S26.1 build runs it); "
                              f"here it would be silently inert or would override the pre-registration")
     p_in = child.get("inlet_pressure_m2_s2")
-    if not _is_number(p_in) or not p_in > 0:
+    if child["series"] in Y_MM_SERIES:
+        y_mm_child_refusal(child, series)       # the inlet is the series' fanPressure: no per-child p_in; the material and the seed are the series'
+    elif not _is_number(p_in) or not p_in > 0:
         raise ValueError(f"{cid}: a wide-series child names its drive: inlet_pressure_m2_s2 {p_in!r} must be a positive number (kinematic, m2/s2; the pair differs ONLY here)")
     dry = "stop_after_step" in child
     wh = child.get("wall_budget_h")
@@ -3337,6 +3382,13 @@ def y_wide_child_refusal(child: dict, series: dict) -> None:
                              f"({0.5 * dtm:.3e}, {0.1 * last_movie_iv:.3e}] s: the stop threshold is endTime - dt/2 (Time::run), so the last mark is written only if the end lies strictly past it")
 
 
+def y_dict_inlet_x_m(text: str) -> float:
+    """The x (m) of the inlet: the smallest x of the labelled z = 0 vertices (the straight parent starts there; y_dict_facts' own vertex pattern)."""
+    ctm = float(re.search(r"convertToMeters\s+([-+0-9.eE]+)", text).group(1))
+    xs = [float(x) for x, _y, z in re.findall(r"\(\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s*\)\s*//\s*\d+\s+\w+", text) if float(z) == min(float(zz) for _a, _b, zz in re.findall(r"\(\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s*\)\s*//\s*\d+\s+\w+", text))]
+    return min(xs) * ctm
+
+
 def y_wide_floors(child_id: str, g: dict, clot: dict, ext: dict | None, series: dict, child: dict) -> dict:
     """The 'stadium' clot shape of the wide series: its keys, its anchors against the pinned dictionary and the floors, MEASURED on the GENERATED q field:
       * the ROW RULE (y_plug.measure_fluid_rows / rows_refusal; design BATCH 86 section 1): on EACH side at least `fluid_rows_floor` rows with q > 0.5 between the q = 0.5 contour and the wall,
@@ -3355,8 +3407,11 @@ def y_wide_floors(child_id: str, g: dict, clot: dict, ext: dict | None, series: 
     p = {k: clot[k] for k in y_plug.STADIUM_KEYS if k in clot}
     anchors = y_plug.dict_anchors((CASE / ext["mesh"]["blockMeshDict"]).read_text())
     geom = y_plug.stadium_geometry(p, D0, eps, anchors)
-    if geom["rear_x_D0"] < -4.0 + 1.0:
-        raise ValueError(f"{child_id}: the stadium's rear x = {geom['rear_x_D0']:.4f} D0 lies within 1 D0 of the inlet (x = -4 D0)")
+    inlet_x = -4.0                      # s262: the inlet is 4 D0 upstream of the node (design 2026-10-18 section 1); Y_MM: the lengthened dictionary's own inlet
+    if "y_mm" in series:
+        inlet_x = y_dict_inlet_x_m((CASE / ext["mesh"]["blockMeshDict"]).read_text()) / D0
+    if geom["rear_x_D0"] < inlet_x + 1.0:
+        raise ValueError(f"{child_id}: the stadium's rear x = {geom['rear_x_D0']:.4f} D0 lies within 1 D0 of the inlet (x = {inlet_x:g} D0)")
     rows, _quads, _pts, wall = y_wide_replica(ext)
     if len(rows) != ext["mesh"]["counts"]["nCells"] or len(wall) != ext["mesh"]["patches"]["wall"]:
         raise ValueError(f"{child_id}: cells_ref has {len(rows)} rows (want {ext['mesh']['counts']['nCells']}), wall_ref {len(wall)} (want {ext['mesh']['patches']['wall']})")
@@ -3393,24 +3448,7 @@ def y_wide_function_objects(ext: dict, child: dict, series: dict) -> str:
     timeToNextAction() puts dt on the grid, Time.C L70-96), writeOption autoWrite: only objects the solver itself writes, and at a main write time the main write does it
     (writeObjects.C L69-98). Each window's endTime carries WIDE_WINDOW_SLACK_S so that a mark reached to rounding error is still inside."""
     wb = ext["wide"]
-    s = ""
-    for pl in y_wide_planes(ext):
-        s += (f"    {pl['flux_object']}\n    {{\n"
-              "        type            surfaceFieldValue;\n"
-              "        libs            (\"libfieldFunctionObjects.so\");\n"
-              "        writeControl    timeStep;\n"
-              "        writeInterval   1;\n"
-              "        writeFields     no;\n"
-              "        faceZone\n        {\n"
-              "            type        plane;\n"
-              f"            name        {pl['name']};\n"
-              f"            point       ({pl['point'][0]:.16g} {pl['point'][1]:.16g} {pl['point'][2]:.16g});\n"
-              f"            normal      ({pl['normal'][0]:.16g} {pl['normal'][1]:.16g} {pl['normal'][2]:.16g});\n"
-              f"            include     {pl['include']};\n"
-              "        }\n"
-              "        operation       orientedSum;\n"
-              "        fields          (phi);\n"
-              "    }\n")
+    s = y_wide_plane_flux_objects(ext)
     for sname, wins in y_wide_windows(child).items():
         for k, (a, b, iv) in enumerate(wins):
             s += (f"    {sname}Set{k}\n    {{\n        type            writeObjects;\n        libs            (\"libutilityFunctionObjects.so\");\n"
@@ -3425,6 +3463,10 @@ def y_wide_controldict_readback(control_text: str, child_id: str, ext: dict, chi
     wb = ext["wide"]
     blocks = controldict_function_blocks(control_text)
     want_names = {"wallBudget", "inletFlux", "outletFlux", "inletP", "outletP"} | set(WIDE_ZONE_FLUX_OBJECTS)
+    if child["series"] in Y_MM_SERIES:      # the magSqr helper and the inlet average gate G4 reads
+        import y_mm
+        want_names |= set(y_mm.FO_NAMES)
+        y_mm.function_objects_check(blocks)
     if "stop_after_step" in child:
         want_names.add("stopAfterStep")
     for pl in y_wide_planes(ext):
@@ -3487,7 +3529,11 @@ def y_wide_controldict_apply(control: Path, child_id: str, child: dict, series: 
         raise ValueError(f"{child_id}: the wide controlDict declares a setTimeStep function object: it sets dt directly and bypasses the S26.1 minimum and margin (design 4, F4)")
     if "stopWatcher" in text or "probesPU" in text or "frames" in text:
         raise ValueError(f"{child_id}: wide controlDict carries a watcher, probe or frame object of the clot series")
-    for name in ("inletFlux", "outletFlux", "inletP", "outletP") + WIDE_ZONE_FLUX_OBJECTS:
+    mm_objects = ()
+    if child["series"] in Y_MM_SERIES:
+        import y_mm
+        mm_objects = tuple(y_mm.FO_NAMES)
+    for name in ("inletFlux", "outletFlux", "inletP", "outletP") + WIDE_ZONE_FLUX_OBJECTS + mm_objects:
         if len(re.findall(rf"(?m)^\s*{name}\s*\{{", text)) != 1:
             raise ValueError(f"{child_id}: wide controlDict must hold exactly one {name} function object")
     if len(re.findall(r"(?m)^\s*stopAfterStep\s*\{", text)) != (1 if "stop_after_step" in child else 0):
@@ -3521,7 +3567,12 @@ def y_gate_configure_fields(case: Path, u_mean: float, spec: dict) -> None:
     outlet_u_entry = "{ type zeroGradient; }" if outlet_u == "zeroGradient" else "{ type pressureInletOutletVelocity; value uniform (0 0 0); }"
     fb(case / "0" / "U", "    inlet { type zeroGradient; }\n"
        f"    outlet {outlet_u_entry}\n    wall {{ type noSlip; }}\n" + empties)
-    fb(case / "0" / "p", f"    inlet {{ type fixedValue; value uniform {dp:.12g}; }}\n"
+    if spec.get("mm_fan"):                      # Y_MM: the resistive inlet, p = P - R Q - |U|^2/2 (y_mm.fan_entry: every keyword fanPressure / totalPressure / dynamicPressure reads)
+        import y_mm
+        p_inlet = y_mm.fan_entry(*spec["mm_fan"]) + "\n"
+    else:
+        p_inlet = f"    inlet {{ type fixedValue; value uniform {dp:.12g}; }}\n"
+    fb(case / "0" / "p", p_inlet +
        "    outlet { type fixedValue; value uniform 0; }\n    wall { type zeroGradient; }\n" + empties)
     wall_entry = mural_gen.us_bottom_entry({"wall_condition": spec["wall_condition"], "adhesive_strength_pa": spec["adhesive_strength_pa"],
                                             "eulerian_solid": spec["eulerian_solid"], "wall_bond_free": spec["wall_bond_free"]})
@@ -3535,12 +3586,13 @@ def y_gate_configure_fields(case: Path, u_mean: float, spec: dict) -> None:
         fb(case / "0" / name, "    inlet { type zeroGradient; }\n    outlet { type zeroGradient; }\n    wall { type zeroGradient; }\n" + empties)
 
 
-def y_gate_readback_fields(case: Path, child_id: str, wide: bool = False) -> None:
+def y_gate_readback_fields(case: Path, child_id: str, wide: bool = False, bcs: dict | None = None, fan: tuple | None = None) -> None:
     """Every generated 0/ field read back from the WRITTEN file against Y_GATE_BCS (Y_WIDE_BCS for the wide series: U zeroGradient at the outlets too): exactly the five patches, each with the
     declared type; the Us wall carries adhesiveStrength > 0, sigma sigmaElastic, q, and injury and bonded uniform 0 (no clot, no bond at the wall). The inlet p is read back as a number:
     positive, and equal to the case's own p_in (constant/yGate.json carries none; child.json is written later, so the generator compares it with the child's value in main)."""
     import y_gate_report as yr
-    for field, want in (Y_WIDE_BCS if wide else Y_GATE_BCS).items():
+    # `fan` = (P, R) of a Y_MM child: the table is Y_MM_BCS (p inlet fanPressure) and the written entry is read back against P and R; `bcs` overrides the table (MM_STEADY: U and p only)
+    for field, want in (bcs if bcs is not None else Y_MM_BCS if fan is not None else Y_WIDE_BCS if wide else Y_GATE_BCS).items():
         f = case / "0" / field
         if not f.is_file():
             if field in ("thetaC", "thetaH"):
@@ -3574,6 +3626,9 @@ def y_gate_readback_fields(case: Path, child_id: str, wide: bool = False) -> Non
             v0 = float(re.search(r"outlet\s*\{[^}]*value\s+uniform\s+([-+0-9.eE]+)", body).group(1))
             if v0 != 0.0:
                 raise ValueError(f"{child_id}: 0/p outlet {v0!r} must be 0 (the drive is the inlet pressure alone)")
+            if fan is not None:
+                import y_mm
+                y_mm.fan_check(y_mm.fan_parse(body), *fan)
 
 
 def y_gate_function_objects() -> str:
@@ -3635,6 +3690,305 @@ def y_gate_controldict_apply(control: Path, child_id: str, child: dict, series: 
             raise ValueError(f"{child_id}: Y controlDict must hold exactly one {name} function object")
     if len(re.findall(r"(?m)^\s*stopAfterStep\s*\{", text)) != (1 if "stop_after_step" in child else 0):
         raise ValueError(f"{child_id}: Y controlDict must hold {'exactly one' if 'stop_after_step' in child else 'no'} stopAfterStep function object")
+
+
+# =====================================================================================================================================================
+# THE Y_MM SERIES (design research/designs/2026-11-09-case-y-mm-clot.md rev. 2 + Amendment 2.1, APPROVED by Alireza 2026-11-09; docket research/investigations/20261109-1436-case-y-mm-clot/).
+# One series (Y_MM_SERIES), kind `wide` (the wide path above builds its two clot-solver children, MM_GATE and MM_LT) plus ONE stock-solver child, MM_STEADY (`mm_role` "steady":
+# foamRun incompressibleFluid, steadyState SIMPLE; y_mm_build_steady below). What differs from the s262 children, each READ below or REFUSED (no silently inert key):
+#   * the drive is a RESISTIVE inlet: p fanPressure (p_in = P - R Q - |U|^2/2), written from the series block `y_mm` through scripts/y_gate/y_mm_units.py (the formula, asserted against
+#     every number the design prints) and scripts/y_gate/y_mm.py (the entry and its read-back); no child carries inlet_pressure_m2_s2;
+#   * the momentum divergence schemes are `bounded Gauss limitedLinearV 1` (y_mm.apply_schemes), the written fvSchemes read back;
+#   * the material is the design's section 2 in simulation units (every child number is compared with the units module's derivation), time_scale 0.6662, permeabilityFloor 1e-20;
+#   * two more function objects (magSqrU, inletU2) that make the boundary identity of gate G4 measurable from stock instruments;
+#   * the mesh is the lengthened YS794 (constant/yGate/mm_*; scripts/y_gate/y_mm_mesh.py), verified here against the pinned f = 1 dictionary.
+# =====================================================================================================================================================
+Y_MM_BLOCK_KEYS = ("units", "drive", "material_phys", "momentum_scheme", "permeability_floor_m2", "mesh_lengthening")
+Y_MM_UNITS_KEYS = ("D0_phys_m", "v_bar_phys_m_s", "D0_sim_m", "v_bar_sim_m_s", "rho_phys_kg_m3", "rho_sim_kg_m3", "mu_phys_pa_s", "depth_sim_m", "clot_length_phys_m")
+Y_MM_DRIVE_KEYS = ("P_star_phys_pa", "dP_dom_phys_pa", "dynamic_head_phys_pa")
+Y_MM_MATERIAL_KEYS = ("G0_phys_pa", "E1_phys_pa", "E2_phys_pa", "k_phys_m2", "Gc_phys_j_m2", "tau_v_phys_s", "network_release_phys_s")
+Y_MM_LENGTHENING_KEYS = ("source_blockMeshDict", "source_blockMeshDict_sha256", "parent_D0", "outlet_extra_D0")
+Y_MM_ROLES = ("steady", "gate", "lt")
+# The dimensionless clot numbers of the LT law and the rupture stretches (design section 2 rows D1 D2 kappa, lambda_c / damage onset: physics 07 #3 and #4; sources 62 p1765, 54 p6). They
+# are not scaled by the unit map, so they are held here ONCE and every gate / lt child is compared with them.
+Y_MM_DIMENSIONLESS = {"D1": 0.188, "D2": 0.261, "kappa": 0.98, "network_critical_stretch": 1.55, "network_damage_onset_stretch": 1.30}
+# A stock SIMPLE iteration prints about twelve 80-100 byte lines; NOT MEASURED (no returned stock-solver run of this case exists): used only to price MM_STEADY's log.
+Y_MM_STEADY_LOG_BYTES_PER_ITERATION = 2000
+Y_MM_SEED_KEY = "mm_seed_child"
+Y_MM_STEADY_KEYS = ("series", "child_id", "mm_role", "steady", "role", "expectation", "_what_a_failing_run_looks_like", "_every_number_and_its_source")
+# the controls keys of a clot-solver child that carry the design's section 2 material, each against the units module's derivation (key -> derived key)
+Y_MM_MATERIAL_MAP = (("k0p_m2", "k_sim_m2"), ("Gc_j_m2", "Gc_sim_j_m2"), ("time_scale", "time_ratio"))
+
+
+def y_mm_derived(series: dict) -> dict:
+    """Every derived number of the series (units map, P, R, material in simulation units) from its `y_mm` block: scripts/y_gate/y_mm_units.derive. Pure arithmetic."""
+    import y_mm_units
+    return y_mm_units.derive(series["y_mm"])
+
+
+def _y_mm_close(a, b, what: str, rel: float = 1e-12) -> None:
+    if isinstance(a, bool) or not isinstance(a, (int, float)) or not math.isclose(a, b, rel_tol=rel):
+        raise ValueError(f"{what} is {a!r}, the derivation says {b!r} (relative tolerance {rel})")
+
+
+def y_mm_series_refusal(name: str, series: dict) -> None:
+    """The series block `y_mm` and every series key that must agree with it. The design's printed numbers are reproduced by the units module (check_design, to their printed digits) before any
+    value is trusted; the lengthened dictionary is verified against the pinned f = 1 dictionary (y_mm_mesh.verify_pair); anything a key would say twice is compared."""
+    import y_mm
+    import y_mm_mesh
+    import y_mm_units
+    b = series["y_mm"]
+    got = sorted(k for k in b if not k.startswith("_"))
+    if got != sorted(Y_MM_BLOCK_KEYS):
+        raise ValueError(f"series {name}: y_mm holds {got}, it must hold exactly {sorted(Y_MM_BLOCK_KEYS)} (an extra key would be silently inert, a missing one has no default)")
+    for sub, keys in (("units", Y_MM_UNITS_KEYS), ("drive", Y_MM_DRIVE_KEYS), ("material_phys", Y_MM_MATERIAL_KEYS)):
+        have = sorted(k for k in b[sub] if not k.startswith("_"))
+        if have != sorted(keys):
+            raise ValueError(f"series {name}: y_mm.{sub} holds {have}, it must hold exactly {sorted(keys)}")
+        for k in keys:
+            if not _is_number(b[sub][k]) or not b[sub][k] > 0:
+                raise ValueError(f"series {name}: y_mm.{sub}.{k} {b[sub][k]!r} must be a positive number")
+    y_mm_units.self_test()                       # the formula on the design's own inputs, with its four negatives each refused
+    d = y_mm_units.derive(b)
+    y_mm_units.check_design(d)                   # every number the design prints (section 2) reproduced to its printed digits
+    u = b["units"]
+    _y_mm_close(series.get("nu_m2_s"), d["nu_sim_m2_s"], f"series {name}: nu_m2_s")
+    _y_mm_close(series.get("rho_kg_m3"), u["rho_sim_kg_m3"], f"series {name}: rho_kg_m3")
+    y = series["y_gate"]
+    _y_mm_close(y["geometry_sim"]["D0_m"], u["D0_sim_m"], f"series {name}: y_gate.geometry_sim.D0_m", 1e-9)
+    _y_mm_close(y["geometry_sim"]["depth_m"], u["depth_sim_m"], f"series {name}: y_gate.geometry_sim.depth_m")
+    _y_mm_close(y["drive"]["u_mean_sim_m_s"], u["v_bar_sim_m_s"], f"series {name}: y_gate.drive.u_mean_sim_m_s", 1e-9)
+    _y_mm_close(series["clot_override"]["length_D0"], u["clot_length_phys_m"] / u["D0_phys_m"], f"series {name}: clot_override.length_D0 (8 mm / 3 mm)", 1e-9)
+    if b["momentum_scheme"] != y_mm.MOMENTUM_SCHEME:
+        raise ValueError(f"series {name}: y_mm.momentum_scheme {b['momentum_scheme']!r} is not {y_mm.MOMENTUM_SCHEME!r} (06 section 2)")
+    fl = b["permeability_floor_m2"]
+    if not _is_number(fl) or not 0 < fl <= 1e-2 * d["k_sim_m2"]:
+        raise ValueError(f"series {name}: y_mm.permeability_floor_m2 {fl!r} must lie in (0, 1e-2 x k_sim = {1e-2 * d['k_sim_m2']:.3e}] m2: above that the floor would bind in the clot and the drag would be floored (RT08 #6)")
+    ml = b["mesh_lengthening"]
+    have = sorted(k for k in ml if not k.startswith("_"))
+    if have != sorted(Y_MM_LENGTHENING_KEYS):
+        raise ValueError(f"series {name}: y_mm.mesh_lengthening holds {have}, it must hold exactly {sorted(Y_MM_LENGTHENING_KEYS)}")
+    src = CASE / ml["source_blockMeshDict"]
+    if not src.is_file() or _sha256_file(src) != ml["source_blockMeshDict_sha256"]:
+        raise ValueError(f"series {name}: y_mm.mesh_lengthening.source_blockMeshDict {ml['source_blockMeshDict']!r} is absent or is not the pinned f = 1 dictionary")
+    facts = y_mm_mesh.verify_pair(src.read_text(), (CASE / y["mesh"]["blockMeshDict"]).read_text())     # raises ValueError on any claim of y_mm_mesh.py that fails
+    _y_mm_close(facts["parent_D0"], ml["parent_D0"], f"series {name}: the lengthened parent (D0 upstream of the node)", 5e-4)
+    _y_mm_close(facts["outlet_extra_D0"], ml["outlet_extra_D0"], f"series {name}: the lengthened outlets (D0 added)", 5e-3)
+    if series.get("core_shell") or series.get("growth"):
+        raise ValueError(f"series {name}: core_shell and growth must be off (homogeneous clot, design section 2)")
+
+
+def y_mm_pairs_refusal(controls: dict) -> None:
+    """The three children of the series against each other: one steady, one gate, one lt; the gate is seeded from the steady and the lt from the gate; the lt differs from the gate ONLY in the
+    clot, the run control and the schedule (the same dictionaries otherwise: the state it starts from was made by them)."""
+    for name in Y_MM_SERIES:
+        kids = [c for c in controls["children"] if c["series"] == name]
+        if not kids:
+            continue
+        by_role = {}
+        for c in kids:
+            r = c.get("mm_role")
+            if r not in Y_MM_ROLES or r in by_role:
+                raise ValueError(f"{c['child_id']}: mm_role {r!r} must be one of {Y_MM_ROLES}, once per series (got {sorted(by_role)} before it)")
+            by_role[r] = c
+        if sorted(by_role) != sorted(Y_MM_ROLES):
+            raise ValueError(f"series {name}: the children hold the roles {sorted(by_role)}, the series is exactly {sorted(Y_MM_ROLES)}")
+        if Y_MM_SEED_KEY in by_role["steady"]:
+            raise ValueError(f"{by_role['steady']['child_id']}: the steady child starts from nothing; {Y_MM_SEED_KEY} would be silently inert")
+        for role, src in (("gate", "steady"), ("lt", "gate")):
+            if by_role[role].get(Y_MM_SEED_KEY) != by_role[src]["child_id"]:
+                raise ValueError(f"{by_role[role]['child_id']}: {Y_MM_SEED_KEY} {by_role[role].get(Y_MM_SEED_KEY)!r} must be the {src} child {by_role[src]['child_id']!r} (design Amendment 2.1 #5)")
+        free = {"child_id", "mm_role", Y_MM_SEED_KEY, "role", "expectation", "end_time_s", "write_interval_s", "write_schedule", "wall_budget_h", "price_basis", "clot_override", WIDE_CHILD_CAP_KEY}   # the cap is an output-size key, not physics
+        a, g = by_role["lt"], by_role["gate"]
+        diff = sorted(k for k in (set(a) | set(g)) if not k.startswith("_") and k not in free and a.get(k) != g.get(k))
+        if diff:
+            raise ValueError(f"{a['child_id']} differs from its gate {g['child_id']} in {diff}: the clot child is the gate with a clot (every physics key equal, so that the state it starts from was made by the same dictionaries)")
+
+
+def y_mm_child_refusal(child: dict, series: dict) -> None:
+    """A clot-solver child of the series (the gate and the lt), on the CONTROLS entry: its role and seed, no per-child inlet pressure (the inlet is the series' fanPressure), the clot as the role says,
+    and every material number against the units module's derivation."""
+    cid = child["child_id"]
+    role = child.get("mm_role")
+    if role not in ("gate", "lt"):
+        raise ValueError(f"{cid}: mm_role {role!r} must be 'gate' or 'lt' for a clot-solver child of the series {child['series']} (the steady child is built by y_mm_build_steady)")
+    if WIDE_CHILD_CAP_KEY in child:
+        o = series["y_gate"]["wide"]["output"]
+        cap = child[WIDE_CHILD_CAP_KEY]
+        if role != "lt":
+            raise ValueError(f"{cid}: {WIDE_CHILD_CAP_KEY} is read only for the lt child (DECISIONS D3); the {role} child keeps the series' {o['child_cap_gib']} GiB")
+        if not _is_number(cap) or not o["child_cap_gib"] < cap <= Y_MM_LT_CAP_GIB + 1e-12:
+            raise ValueError(f"{cid}: {WIDE_CHILD_CAP_KEY} {cap!r} must lie in ({o['child_cap_gib']}, {Y_MM_LT_CAP_GIB}] GiB (DECISIONS D3: the lt child's cap is 4.0)")
+    if "inlet_pressure_m2_s2" in child or "steady" in child:
+        raise ValueError(f"{cid}: inlet_pressure_m2_s2 / steady are not keys of a clot-solver child of {child['series']}: the inlet is the series' fanPressure (y_mm.drive); here the key would be silently inert or would override it")
+    if not isinstance(child.get(Y_MM_SEED_KEY), str) or not child[Y_MM_SEED_KEY]:
+        raise ValueError(f"{cid}: {Y_MM_SEED_KEY} must name the child whose last state seeds this one (design Amendment 2.1 #5)")
+    if role == "gate" and child.get("clot_override") != {"shape": "none"}:
+        raise ValueError(f"{cid}: the gate is clot-free: clot_override must be {{\"shape\": \"none\"}} (got {child.get('clot_override')!r})")
+    if role == "lt" and "clot_override" in child:
+        raise ValueError(f"{cid}: the lt child plants the series' stadium; a child clot_override would replace it")
+    d = y_mm_derived(series)
+    if child.get("skeleton_law") != S25_LT:
+        raise ValueError(f"{cid}: skeleton_law {child.get('skeleton_law')!r} must be {S25_LT} (the LT law of source 128, design section 2)")
+    for ck, dk in Y_MM_MATERIAL_MAP:
+        _y_mm_close(child.get(ck), d[dk], f"{cid}: {ck}")
+    _y_mm_close(child.get("tau_v_s"), series["y_mm"]["material_phys"]["tau_v_phys_s"], f"{cid}: tau_v_s (physical seconds; the dictionary carries tau x time_scale)")
+    _y_mm_close(child.get("network_release_time_s"), series["y_mm"]["material_phys"]["network_release_phys_s"], f"{cid}: network_release_time_s (physical seconds)")
+    c = child.get("skeleton_law_coeffs", {})
+    _y_mm_close(c.get("E1_pa"), d["E1_sim_pa"], f"{cid}: skeleton_law_coeffs.E1_pa")
+    _y_mm_close(c.get("E2_pa"), d["E2_sim_pa"], f"{cid}: skeleton_law_coeffs.E2_pa")
+    _y_mm_close(0.5 * c["E1_pa"], d["G0_sim_pa"], f"{cid}: G = E1/2 (the solver refuses any other G)")
+    for k in ("D1", "D2", "kappa"):
+        _y_mm_close(c.get(k), Y_MM_DIMENSIONLESS[k], f"{cid}: skeleton_law_coeffs.{k}")
+    for k in ("network_critical_stretch", "network_damage_onset_stretch"):
+        _y_mm_close(child.get(k), Y_MM_DIMENSIONLESS[k], f"{cid}: {k}")
+
+
+def y_mm_steady_child_refusal(child: dict, series: dict) -> None:
+    """MM_STEADY's controls entry: exactly Y_MM_STEADY_KEYS (every other key is refused: a stock-solver case reads none of the clot keys), the `steady` block exactly y_mm.STEADY_KEYS with
+    sane values, a wall budget of whole seconds inside one session."""
+    import y_mm
+    cid = child["child_id"]
+    if child["series"] not in Y_MM_SERIES:
+        raise ValueError(f"{cid}: mm_role is read only by the series {', '.join(Y_MM_SERIES)}; here it would be silently inert")
+    stray = sorted(k for k in child if not k.startswith("_") and k not in Y_MM_STEADY_KEYS)
+    miss = sorted(k for k in Y_MM_STEADY_KEYS if k not in child)
+    if stray or miss or child["mm_role"] != "steady":
+        raise ValueError(f"{cid}: the steady child holds exactly {list(Y_MM_STEADY_KEYS)} (stray {stray}, missing {miss}): a stock solver reads none of the clot keys, so any other key would be silently inert")
+    s = child["steady"]
+    have = sorted(k for k in s if not k.startswith("_"))
+    if have != sorted(y_mm.STEADY_KEYS):
+        raise ValueError(f"{cid}: steady holds {have}, it must hold exactly {sorted(y_mm.STEADY_KEYS)}")
+    for k in ("iteration_cap", "write_every_iterations", "purge_write", "n_non_orthogonal_correctors"):
+        if not _plain_int(s[k]) or s[k] < (0 if k == "n_non_orthogonal_correctors" else 1):
+            raise ValueError(f"{cid}: steady.{k} {s[k]!r} must be an integer >= {0 if k == 'n_non_orthogonal_correctors' else 1}")
+    if s["iteration_cap"] < 100 or s["write_every_iterations"] > s["iteration_cap"]:
+        raise ValueError(f"{cid}: steady.iteration_cap {s['iteration_cap']} must be >= 100 and not below write_every_iterations {s['write_every_iterations']}")
+    if not (_is_number(s["relax_U"]) and 0 < s["relax_U"] <= 1):
+        raise ValueError(f"{cid}: steady.relax_U {s['relax_U']!r} must lie in (0, 1]")
+    if not (_is_number(s["residual_control"]) and 0 < s["residual_control"] <= 1e-3):
+        raise ValueError(f"{cid}: steady.residual_control {s['residual_control']!r} must lie in (0, 1e-3] (gate G1 reads initial residuals < 1e-6)")
+    wh = s["wall_budget_h"]
+    if isinstance(wh, bool) or not isinstance(wh, (int, float)) or not 0 < wh <= 11.0 or abs(wh * 3600.0 - round(wh * 3600.0)) > 1e-6:
+        raise ValueError(f"{cid}: steady.wall_budget_h {wh!r} must be in (0, 11] h and a whole number of seconds (stopAtClockTime reads an integer)")
+
+
+def y_mm_steady_price(child: dict, series: dict, cells: int) -> dict:
+    """What MM_STEADY returns: the kept time directories (purge_write + 1: OpenFOAM keeps purge_write and the one being written) at the UPPER size of one full write of the clot solver (a stock
+    directory holds U, p and phi only, so it is far smaller: the bound is generous on purpose; returned run 20261015 / the B85 S1 tar, output.full_bytes at output.ref_cells), plus the log
+    (Y_MM_STEADY_LOG_BYTES_PER_ITERATION, not measured) and the function-object tables."""
+    o = series["y_gate"]["wide"]["output"]
+    s = child["steady"]
+    dirs = s["purge_write"] + 1
+    fixed = s["iteration_cap"] * (Y_MM_STEADY_LOG_BYTES_PER_ITERATION + o["fo_dat_bytes_per_step"])
+    b = dirs * o["full_bytes"] * cells / o["ref_cells"] + fixed
+    return {"cells": cells, "kept_time_dirs": dirs, "log_and_dat_bytes": fixed, "bytes": b, "gib": b / GIB, "child_cap_gib": o["child_cap_gib"],
+            "form": "steady: (purge_write + 1) time directories at the upper size of one clot-solver full write, plus the log and the function-object tables"}
+
+
+def y_mm_steady_fields(case: Path, child_id: str, d: dict) -> None:
+    """0/U and 0/p of the stock steady case: the patch x field table of the wide series for these two fields (U zeroGradient at the inlet and the outlet, noSlip at the wall; p fanPressure /
+    fixedValue 0 / zeroGradient), through the mural gate's field_boundary(); uniform zero interior (the template's 0.0075 is not inherited). Read back from the WRITTEN files by y_gate_readback_fields."""
+    import y_mm
+    fb = mural_gen.field_boundary
+    empties = "    front { type empty; }\n    back { type empty; }"
+    shutil.copyfile(TEMPLATE / "0" / "U", case / "0" / "U")
+    shutil.copyfile(TEMPLATE / "0" / "p", case / "0" / "p")
+    u = (case / "0" / "U").read_text()
+    u, n = re.subn(r"internalField\s+uniform\s+\([^)]*\)\s*;", "internalField uniform (0 0 0);", u, count=1)
+    if n != 1:
+        raise ValueError(f"{child_id}: the template's 0/U has no uniform internalField to zero")
+    (case / "0" / "U").write_text(u)
+    fb(case / "0" / "U", "    inlet { type zeroGradient; }\n    outlet { type zeroGradient; }\n    wall { type noSlip; }\n" + empties)
+    fb(case / "0" / "p", y_mm.fan_entry(d["P_m2_s2"], d["R_fan"]) + "\n    outlet { type fixedValue; value uniform 0; }\n    wall { type zeroGradient; }\n" + empties)
+
+
+def y_mm_build_steady(child: dict, series: dict, ext: dict, cells: int) -> dict:
+    """MM_STEADY: a stock `foamRun -solver incompressibleFluid` case on the series' mesh (byte-for-byte dictionary + constant/yGate.json, so Allrun's mesh gate runs on it), the series' nu, the
+    fanPressure inlet and limitedLinearV (y_mm.py writes and reads back every dictionary). No clot field, no initialiser. -> the child.json / matrix entry."""
+    import y_mm
+    cid = child["child_id"]
+    s = child["steady"]
+    d = y_mm_derived(series)
+    case = RUNS / cid
+    for sub in ("system", "constant", "0"):
+        (case / sub).mkdir(parents=True)
+    y_gate_install_mesh(case, ext)
+    y_mm_steady_fields(case, cid, d)
+    y_gate_readback_fields(case, cid, bcs=Y_MM_STEADY_BCS, fan=(d["P_m2_s2"], d["R_fan"]))
+    fo = y_gate_function_objects() + y_wide_plane_flux_objects(ext) + y_mm.function_objects()
+    budget_s = int(round(float(s["wall_budget_h"]) * 3600.0))
+    (case / "system" / "controlDict").write_text(y_mm.steady_controldict(s, fo, budget_s))
+    (case / "system" / "fvSchemes").write_text(y_mm.steady_fvschemes())
+    (case / "system" / "fvSolution").write_text(y_mm.steady_fvsolution(s))
+    (case / "constant" / "physicalProperties").write_text(y_mm.steady_physical_properties(d["nu_sim_m2_s"]))
+    (case / "constant" / "momentumTransport").write_text(y_mm.steady_momentum_transport())
+    (case / "case.foam").write_text("")
+    files = {k: (case / sub / k).read_text() for k, sub in (("controlDict", "system"), ("fvSchemes", "system"), ("fvSolution", "system"), ("physicalProperties", "constant"), ("momentumTransport", "constant"))}
+    y_mm.steady_check(files, s, d["nu_sim_m2_s"])
+    blocks = controldict_function_blocks(re.sub(r"//[^\n]*", "", files["controlDict"]))
+    want = {"wallBudget", "inletFlux", "outletFlux", "inletP", "outletP", *WIDE_ZONE_FLUX_OBJECTS, *y_mm.FO_NAMES}
+    if set(blocks) != want:
+        raise ValueError(f"{cid}: the steady controlDict declares the function objects {sorted(blocks)}, expected exactly {sorted(want)}")
+    y_mm.function_objects_check(blocks)
+    price = y_mm_steady_price(child, series, cells)
+    if price["bytes"] > price["child_cap_gib"] * GIB:
+        raise ValueError(f"{cid}: writes up to {price['gib']:.3f} GiB, over the {price['child_cap_gib']} GiB per-child cap")
+    spec = {"child_id": cid, "experiment": "planar_mural_detachment", "series": child["series"], "role": child["role"], "mm_role": "steady", "steady": json.loads(json.dumps(s)),
+            "wall_budget_h": float(s["wall_budget_h"]), "nu_m2_s": series["nu_m2_s"], "rho_kg_m3": series["rho_kg_m3"], "mean_velocity_m_s": y_drive(ext)["u_mean_sim_m_s"],
+            "y_gate": json.loads(json.dumps(ext)), "non_orthogonal_correctors": int(s["n_non_orthogonal_correctors"]), "write_plan": price,
+            "mm": y_mm_child_json(series, d, "steady", None)}
+    (case / "child.json").write_text(json.dumps(spec, indent=2) + "\n")
+    return spec
+
+
+def y_mm_child_json(series: dict, d: dict, role: str, seed_child) -> dict:
+    """child.json `mm`: what the field copies, the scorer card and the assessor read: the role, the seed, the drive P and R as written, and the units map. NO per-child `inlet_pressure_m2_s2` exists
+    for a fanPressure child (RT08 #2): Q0 is MM_GATE's last Q_inlet, written on the scorer card."""
+    return {"role": role, "seed_child": seed_child, "inlet": "fanPressure", "P_m2_s2": d["P_m2_s2"], "R_fan_s_per_m3": d["R_fan"], "A_patch_m2": d["A_patch_m2"],
+            "v_bar_sim_m_s": series["y_mm"]["units"]["v_bar_sim_m_s"], "v_bar_phys_m_s": series["y_mm"]["units"]["v_bar_phys_m_s"], "t_tr_sim_s": d["t_tr_sim_s"],
+            "units": {k: d[k] for k in ("length_ratio", "velocity_ratio", "time_ratio", "stress_ratio")}, "momentum_scheme": series["y_mm"]["momentum_scheme"],
+            "permeability_floor_m2": series["y_mm"]["permeability_floor_m2"], "P_star_phys_pa": series["y_mm"]["drive"]["P_star_phys_pa"]}
+
+
+def y_mm_props_readback(props: Path, child: dict, series: dict) -> None:
+    """The WRITTEN phaseClotProperties of a clot-solver child of the series against the units module's derivation: timeScale, networkViscosityTau, networkReleaseTime (the physical seconds x S_t),
+    permeabilityFloor (once), G, Gc, k0p, and nu / rho (series_plasma_readback holds those two). Read back from the file, not from the expressions that wrote it."""
+    cid = child["child_id"]
+    d = y_mm_derived(series)
+    text = re.sub(r"//[^\n]*", "", props.read_text())
+
+    def one(key: str) -> float:
+        w = re.findall(rf"(?m)^\s*{key}\s+([^;\s]+)\s*;", text)
+        if len(w) != 1:
+            raise ValueError(f"{cid}: phaseClotProperties writes {key} {len(w)} times, not once")
+        return float(w[0])
+    for key, want in (("timeScale", d["time_ratio"]), ("networkViscosityTau", d["tau_v_written_s"]), ("networkReleaseTime", d["network_release_written_s"]),
+                      ("permeabilityFloor", float(series["y_mm"]["permeability_floor_m2"])), ("G", d["G0_sim_pa"]), ("Gc", d["Gc_sim_j_m2"]), ("k0p", d["k_sim_m2"])):
+        _y_mm_close(one(key), want, f"{cid}: phaseClotProperties {key}", 1e-12)
+
+
+def y_wide_plane_flux_objects(ext: dict) -> str:
+    """The two orientedSum(phi) objects on the daughters' plane faceZones (the same text y_wide_function_objects writes first), for a child that has no write sets (MM_STEADY)."""
+    s = ""
+    for pl in y_wide_planes(ext):
+        s += (f"    {pl['flux_object']}\n    {{\n"
+              "        type            surfaceFieldValue;\n"
+              "        libs            (\"libfieldFunctionObjects.so\");\n"
+              "        writeControl    timeStep;\n"
+              "        writeInterval   1;\n"
+              "        writeFields     no;\n"
+              "        faceZone\n        {\n"
+              "            type        plane;\n"
+              f"            name        {pl['name']};\n"
+              f"            point       ({pl['point'][0]:.16g} {pl['point'][1]:.16g} {pl['point'][2]:.16g});\n"
+              f"            normal      ({pl['normal'][0]:.16g} {pl['normal'][1]:.16g} {pl['normal'][2]:.16g});\n"
+              f"            include     {pl['include']};\n"
+              "        }\n"
+              "        operation       orientedSum;\n"
+              "        fields          (phi);\n"
+              "    }\n")
+    return s
 
 
 def whole_count(value, child_id: str, key: str) -> int:
@@ -3711,6 +4065,7 @@ def main() -> int:
     s25_rt1_pairs_refusal(controls)
     y_rt_pairs_refusal(controls)
     y_plug_verdict_refusal(controls)
+    y_mm_pairs_refusal(controls)           # Y_MM: one steady, one gate, one lt; the seeds; the lt equals the gate but for the clot, the run control and the schedule
     y_wide_batch_refusal(controls)         # BATCH 86: the per-child and per-batch output caps, priced on the generated mesh's cell count
     for _c in controls["children"]:        # S28 R5: the restart probes, AFTER the wide child rules (a source's own defect is refused as itself, not as a probe that no longer equals it)
         restart_probe_refusal(_c, series_spec[_c["series"]], _children_by_id)
@@ -3718,6 +4073,8 @@ def main() -> int:
     for child in controls["children"]:
         spec = series_spec[child["series"]]
         welded = spec["wall_condition"] == "fixedValue"
+        if child.get("mm_role") == "steady":    # a stock-solver child (Y_MM): refused whole by y_mm_steady_child_refusal (via y_wide_batch_refusal); no clot-child rule applies to it
+            continue
         # A PER-CHILD INLET VELOCITY is read only against a series' own
         # flow_axis (the Xu series); anywhere else it would be silently inert
         # while reading as though it set the inlet.
@@ -3972,7 +4329,8 @@ def main() -> int:
     # S26 (CE ruling 2026-10-17): the live library refuses every coupling but blockCoupled. LAST, so every refusal above
     # still fires for its own reason first.
     for child in controls["children"]:
-        s26_coupling_refusal(child)
+        if child.get("mm_role") != "steady":      # the stock steady child has no momentum_pressure_coupling to name
+            s26_coupling_refusal(child)
 
     # SERIES FILTER, for debugging turnaround.
     #
@@ -4004,6 +4362,9 @@ def main() -> int:
     for child in selected:
         child_id = child["child_id"]
         series = series_spec[child["series"]]
+        if child.get("mm_role") == "steady":    # MM_STEADY: a stock-solver case, built whole by y_mm_build_steady
+            matrix.append(y_mm_build_steady(child, series, series["y_gate"], series["y_gate"]["mesh"]["counts"]["nCells"]))
+            continue
 
         # PER-SERIES GEOMETRY. Everything without an override gets the mural
         # gate's geometry byte for byte, so no existing child moves. The
@@ -4392,6 +4753,10 @@ def main() -> int:
             y_gate_install_mesh(case, ext if plug_block is None else dict(ext, plug=plug_block))
         else:
             (case / "system" / "blockMeshDict").write_text(mural_gen.planar_mesh(g))
+        mm_fan = None                            # Y_MM: (P, R) of the resistive inlet, derived from the series block (y_mm_units); None for every other series
+        if child["series"] in Y_MM_SERIES:
+            _dm = y_mm_derived(series)
+            mm_fan = (_dm["P_m2_s2"], _dm["R_fan"])
         _configure_fields = mural_gen.configure_fields if ext is None else y_gate_configure_fields
         _configure_fields(case, u_mean, {
             # Requirement of 2026-09-01. A fixed inlet velocity pins the flow rate, so
@@ -4400,6 +4765,7 @@ def main() -> int:
             # every existing child leaves these keys unset and keeps the
             # velocity inlet it was validated with.
             "pressure_driven": bool(series.get("pressure_driven")),
+            "mm_fan": mm_fan,
             # BATCH 86: the wide series' U is zeroGradient at the outlets too (read only by y_gate_configure_fields; Y_WIDE_BCS).
             "outlet_u_zero_gradient": ext is not None and y_series_kind(ext) == "wide",
             "inlet_pressure_m2_s2": child.get(
@@ -4951,7 +5317,7 @@ def main() -> int:
             ("wall",) if ext is not None else ("bottom", "top"),
         )
         if ext is not None:
-            y_gate_readback_fields(case, child_id, wide=y_series_kind(ext) == "wide")      # every written 0/ field against the patch x field table (nP is written just above)
+            y_gate_readback_fields(case, child_id, wide=y_series_kind(ext) == "wide", fan=mm_fan)      # every written 0/ field against the patch x field table (nP is written just above)
         # nP IS SOLVED, so it needs a linear solver, and
         # solvePlateletContent calls nEqn.flux() for the boundary
         # inventory, which needs fluxRequired. Neither is in the
@@ -5112,6 +5478,8 @@ def main() -> int:
         # 1.0 leaves every earlier value unchanged: x * 1.0 == x.
         _time_scale = time_scale_of(child)
         add_or_replace_entry(props, "timeScale", repr(_time_scale))
+        if child["series"] in Y_MM_SERIES:      # RT08 #6: k_sim is 0.06x the default floor 2.22e-16; written so the floored-cell diagnostic counts nothing (read only by this series)
+            add_or_replace_entry(props, "permeabilityFloor", repr(float(series["y_mm"]["permeability_floor_m2"])))
         add_or_replace_entry(
             props, "networkReleaseTime",
             repr(float(child.get("network_release_time_s", 3.3e-4)) * _time_scale),
@@ -5218,6 +5586,8 @@ def main() -> int:
         # OI-76 (S25 section 12.8): the series' plasma into physicalProperties as well, then both files read back.
         series_plasma_write(case, series)
         series_plasma_readback(case, props, child, series, fixed)
+        if child["series"] in Y_MM_SERIES:
+            y_mm_props_readback(props, child, series)     # timeScale, tau, release time, permeabilityFloor, G, Gc, k0p against the units derivation
 
         # PER-CHILD DURATION. A ladder whose rungs finish at wildly different
         # times should not all pay for the slowest: run 20260814-055141 spent
@@ -5435,6 +5805,9 @@ def main() -> int:
                 # BATCH 86: the wide series' plane flux objects and write windows (movie and be sets on the child's own grids, every interval a multiple of dtMax and >= 20 dtMax).
                 if y_series_kind(ext) == "wide":
                     functions_body += y_wide_function_objects(ext, child, series)
+                if child["series"] in Y_MM_SERIES:
+                    import y_mm
+                    functions_body += y_mm.function_objects()
             # THE FRAMES (BATCH 68 design section 3): between the full
             # writes, OF-13's writeObjects (src/functionObjects/utilities/
             # writeObjects, in libutilityFunctionObjects: Make/files L15,
@@ -5668,6 +6041,11 @@ def main() -> int:
         # template's anchor is gone. It is shell_'s class of equation (the
         # same shared operator on the same carrier), so it takes shell's
         # solver, $c.
+        if child["series"] in Y_MM_SERIES:      # 06 section 2: bounded Gauss limitedLinearV 1 on both momentum divergences, in this series only; the written file read back
+            import y_mm
+            schemes = case / "system" / "fvSchemes"
+            schemes.write_text(y_mm.apply_schemes(schemes.read_text()))
+            y_mm.schemes_check(schemes.read_text())
         rupture = True
         solution_text = solution.read_text()
         if not re.search(r"(?m)^\s*ruptured\s*\{", solution_text):
@@ -6003,9 +6381,12 @@ def main() -> int:
             if y_series_kind(ext) == "wide":
                 # BATCH 86: what the scorer and the card read of the wide child: its drive, its schedule and the priced output, the two outlet planes with the faces each selects on the replica.
                 spec["write_plan"] = y_wide_write_plan(child, series, cells)
-                spec["wide"] = {"inlet_pressure_m2_s2": float(child["inlet_pressure_m2_s2"]), "outlet_u": "zeroGradient", "end_time_s": float(end_time), "write_interval_s": float(write_interval),
+                spec["wide"] = {**({} if mm_fan else {"inlet_pressure_m2_s2": float(child["inlet_pressure_m2_s2"])}), "outlet_u": "zeroGradient", "end_time_s": float(end_time), "write_interval_s": float(write_interval),
                                 "write_schedule": json.loads(json.dumps(y_wide_windows(child))), "stop_after_step": child.get("stop_after_step"),
                                 "outlet_planes": [dict(pl, flux_object=pl["flux_object"], n_faces_replica=n["n_faces"]) for pl, n in zip(y_wide_planes(ext), y_wide_plane_counts(ext))]}
+        if mm_fan:      # Y_MM: the role, the seed and the drive as written (child.json `mm`); NO per-child inlet pressure exists for a fanPressure child (RT08 #2)
+            spec["mm_role"], spec[Y_MM_SEED_KEY] = child["mm_role"], child[Y_MM_SEED_KEY]
+            spec["mm"] = y_mm_child_json(series, y_mm_derived(series), child["mm_role"], child[Y_MM_SEED_KEY])
         dictionary_key_refusal(case / "constant" / "phaseClotProperties")
         if child.get("solver_library") in SOLVER_LIBRARIES:
             # S22 section 7 arm A0 / S23 section 7 arm (1'): Allrun sources this before foamRun.
@@ -6022,7 +6403,8 @@ def main() -> int:
     's25_ys850': 27,
     's25_ys794_plug': 28,
     's25_ys850_plug': 29,
-    's262_wideclot': 30}
+    's262_wideclot': 30,
+    'y_mm': 31}
     missing = {c["series"] for c in controls["children"]} - set(order)
     if missing:
         raise ValueError(f"no run order declared for series {sorted(missing)}")
@@ -6094,7 +6476,10 @@ def main() -> int:
     # S28 R5: the restart probe (launch 4) after the production child; it restarts the S27 tarball's state of W_281. (W_RS_35, launch 5, was REMOVED 2026-10-21.)
     'W_RS_281': 7,
     # design 2026-10-21-case-w281-soft.md: the 10x softer W_281 (launch 6), last: it starts only after the W_RS_281 probe passes.
-    'W_281_SOFT': 8}
+    'W_281_SOFT': 8,
+    'MM_STEADY': 1,
+    'MM_GATE': 2,
+    'MM_LT': 3}
     # S17 (design section 6): the mechanical control check, before anything
     # is ordered for launch. The controls-entry half runs for every pair; the
     # child.json half for the pairs whose control is built in this run

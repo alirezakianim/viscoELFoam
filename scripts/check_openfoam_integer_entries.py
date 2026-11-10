@@ -124,6 +124,9 @@ CITE = {
                   'lookupOrDefault<scalar>("tolerance", 1e-6)'),
     "relTol": ("OpenFOAM/matrices/lduMatrix/lduMatrix/lduMatrixSolver.C", 163,
                'lookupOrDefault<scalar>("relTol", 0)'),
+    "residual": ("finiteVolume/cfdTools/general/solutionControl/convergenceControl/"
+                 "singleRegionConvergenceControl/singleRegionConvergenceControl.C", 69,
+                 "rd.absTol = residualDict.lookup<scalar>(fName);"),
     "relax": ("OpenFOAM/matrices/solution/solution.C", 77, "relaxDict.lookup<scalar>(e)"),
     "bm.label": ("mesh/blockMesh/blockMeshTools/blockMeshTools.C", 38, "if (t.isLabel())"),
     "bm.illegal": ("mesh/blockMesh/blockMeshTools/blockMeshTools.C", 67, '<< "Illegal token " << t.info()'),
@@ -305,6 +308,19 @@ def classify_fvsolution(path, byp):
     return None
 
 
+def classify_fvsolution_stock(path, byp):
+    """Y_MM's steady child (stock incompressibleFluid, SIMPLE): residualControl/<field> is a scalar tolerance."""
+    if path[0] == "SIMPLE" and len(path) == 3 and path[1] == "residualControl":
+        return SCALAR, cite("residual")
+    return classify_fvsolution(path, byp)
+
+
+def is_stock(child):
+    """A stock-solver child: child.json mm_role 'steady' (as check_refused_dictionary_values.py). Narrow on purpose."""
+    f = child / "child.json"
+    return f.is_file() and json.loads(f.read_text()).get("mm_role") == "steady"
+
+
 def solver_integer_keys():
     """{key: 'file:line type'} for every key the solver reads as an integer:
     lookup/lookupOrDefault/readIfPresent<integer type>("key"), and a label/int
@@ -426,7 +442,10 @@ def is_int_token(vals, unsigned=False):
 
 def check_child(child, int_keys, counts):
     bad = []
+    stock = is_stock(child)
     for rel in FILES:
+        if stock and rel == "constant/phaseClotProperties":
+            continue
         f = child / rel
         if not f.is_file():
             bad.append(f"{child.name}: {rel} was not generated")
@@ -451,7 +470,8 @@ def check_child(child, int_keys, counts):
                         bad.append(f"{where}: not an integer token; type: the solver reads it as an integer "
                                    f"({int_keys[path[-1]]}; {LABEL_IO})")
                 continue
-            rule = (classify_controldict if rel == "system/controlDict" else classify_fvsolution)(path, byp)
+            rule = (classify_controldict if rel == "system/controlDict"
+                    else classify_fvsolution_stock if stock else classify_fvsolution)(path, byp)
             if rule is None:
                 bad.append(f"{where}: an UNCLASSIFIED numeric entry: find its OpenFOAM-13 type and add a rule "
                            f"to {Path(__file__).name}")
@@ -633,6 +653,38 @@ def self_test():
         run(adj, sub1(r"^(writeInterval\s+)[^;]+;", r"\g<1>0.0125;"),
             "top-level writeInterval 0.0125 under adjustableRunTime", "", refuse=False)
         run(cd, sub1(r"^(deltaT\s+)[^;]+;", r"\g<1>2.5e-06;"), "deltaT 2.5e-06", "", refuse=False)
+        # Y_MM's stock steady child: residualControl is classified, phaseClotProperties is not required of it, and only of it
+        st = runs / "MM_STEADY"
+        if not (st / "child.json").is_file():
+            print("  mutation NOT APPLIED: no MM_STEADY child to test the stock-solver rule on")
+            missed.append("stock child")
+        else:
+            cj = st / "child.json"
+            saved_cj = cj.read_text()
+            cj.write_text(saved_cj.replace('"mm_role": "steady"', '"mm_role": "gate"'))
+            try:
+                got = tree_failures(runs, ids, int_keys)
+            finally:
+                cj.write_text(saved_cj)
+            ok = any("MM_STEADY: constant/phaseClotProperties was not generated" in g for g in got)
+            print(f"  mutation {'refused' if ok else 'NOT REFUSED'}: MM_STEADY not marked mm_role steady still needs constant/phaseClotProperties")
+            if not ok:
+                missed.append("unmarked steady child")
+            victim = kids[0] / "constant" / "phaseClotProperties"
+            saved = victim.read_text()
+            victim.unlink()
+            try:
+                got = tree_failures(runs, ids, int_keys)
+            finally:
+                victim.write_text(saved)
+            ok = bool(got) and all("constant/phaseClotProperties was not generated" in g for g in got)
+            print(f"  mutation {'refused' if ok else 'NOT REFUSED'}: a clot child without constant/phaseClotProperties"
+                  + (f"\n      {got[0]}" if got else ""))
+            if not ok:
+                missed.append("clot child without phaseClotProperties")
+            run(kids[0] / "system" / "fvSolution",
+                lambda t: t.rstrip("\n") + "\n\nSIMPLE\n{\n    residualControl\n    {\n        p 1e-06;\n    }\n}\n",
+                "a clot child with a SIMPLE residualControl (only the stock steady child is classified)", "UNCLASSIFIED")
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if missed:

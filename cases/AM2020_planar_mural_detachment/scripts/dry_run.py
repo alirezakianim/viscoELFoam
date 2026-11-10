@@ -155,6 +155,23 @@ def synthesise_s262_child(case: Path, spec: dict, exit_code: int = 0, short: boo
     (case / "log.wallTime").write_text("WALL_SECONDS=95\n")
 
 
+def synthesise_ymm_child(case: Path, spec: dict, exit_code: int = 0, short: bool = False) -> None:
+    """A Y_MM child (series y_mm, design 2026-11-09-case-y-mm-clot.md) as the assessor reads it: the log, the exit code and the wall time. MM_GATE and MM_LT are wide-clot-shaped (the S26.1 log of
+    synthesise_s262_child, read by assess_case.s262_child through y_mm_child); MM_STEADY is the stock foamRun, so its log is log.foamRun (Allrun: mm_steady) in the stock form, `Time = k` blocks with
+    the three "Solving for" lines and the SIMPLE convergence line before `End`. The fields and instruments (postProcessing) are NOT laid here: they are scored by y_mm_gates.py (check_y_mm_scoring.py
+    plants them), so the report's `y_mm` block is its verdict for a child with none, which the tests below assert."""
+    if spec.get("mm_role") != "steady":
+        return synthesise_s262_child(case, spec, exit_code=exit_code, short=short)
+    n = 40 if not short else 13
+    out = "".join(f"Time = {k}\n\nsmoothSolver:  Solving for Ux, Initial residual = {1e-3 / k!r}, Final residual = 1e-9, No Iterations 1\n"
+                  f"smoothSolver:  Solving for Uy, Initial residual = {1e-3 / k!r}, Final residual = 1e-9, No Iterations 1\n"
+                  f"GAMG:  Solving for p, Initial residual = {1e-3 / k!r}, Final residual = 1e-9, No Iterations 1\n\n" for k in range(1, n + 1))
+    out += (f"SIMPLE solution converged in {n} iterations\n\nExecutionTime = 9 s  ClockTime = 10 s\n\nEnd\n" if exit_code == 0 else "Foam::sigFpe::sigHandler(int) at ??:?\n")
+    (case / "log.foamRun").write_text(out)
+    (case / "run-exit-code.txt").write_text(f"{exit_code}\n")
+    (case / "log.wallTime").write_text("WALL_SECONDS=10\n")
+
+
 def synthesise_y_child(case: Path, spec: dict, exit_code: int = 0, short: bool = False, **options) -> None:
     """The Y-bifurcation gate's returned child (BATCH 79): the log, the exit code and the wall time, then the fields scripts/y_gate/y_synth.py lays on the replica's
     real cell and face positions (phi, p, U, be, q, thetaNetRef at the 18 runTime writes k tau1; the logged inletFlux / outletFlux; gate1.json). The same fixture whatever
@@ -313,6 +330,9 @@ def synthesise_child(
     # BATCH 79 (the Y gate's child only): options for scripts/y_gate/y_synth.py build_case, each planting ONE defect (split=, q0_scale=, last_k=, content=, ...)
     y_options: dict | None = None,
 ) -> None:
+    if spec.get("series") == "y_mm":
+        assert not y_options, f"{spec['child_id']}: y_options is read only by the Y child"
+        return synthesise_ymm_child(case, spec, exit_code=exit_code, short=short)
     if spec.get("series") == "s262_wideclot":
         assert not y_options, f"{spec['child_id']}: y_options is read only by the Y child"
         return synthesise_s262_child(case, spec, exit_code=exit_code, short=short)
@@ -980,7 +1000,7 @@ def exercise(name: str, per_child: dict, expectations, build_log=GOOD_BUILD,
                 continue
             if every_child:
                 kwargs = {**every_child, **kwargs}
-            if spec["wall_condition"] == "clotWallAdhesion" and "debond_schedule" not in kwargs:
+            if spec.get("wall_condition") == "clotWallAdhesion" and "debond_schedule" not in kwargs:      # .get: MM_STEADY is a stock-solver child with no wall condition
                 kwargs = dict(kwargs)
                 kwargs["debond_schedule"] = peel_schedule(
                     spec["adhesive_strength_pa"], spec["wall_shear_rate_1_s"]
@@ -1373,9 +1393,9 @@ def _y_edit(c: dict, path: tuple, value) -> None:
 
 Y_GATE_REFUSALS = (
     ("y_gate block on another series", lambda c: c["series"]["s25_5a"].update({"y_gate": _y_series(c)["y_gate"]}),
-     "y_gate is read only for the Y series s25_ygate, s25_ys794, s25_ys850, s25_ys794_plug, s25_ys850_plug, s262_wideclot; here it would be silently inert"),
+     "y_gate is read only for the Y series s25_ygate, s25_ys794, s25_ys850, s25_ys794_plug, s25_ys850_plug, s262_wideclot, y_mm; here it would be silently inert"),
     ("non_orthogonal_correctors on another series", lambda c: c["series"]["s25_5a"].update({"non_orthogonal_correctors": 2}),
-     "non_orthogonal_correctors is read only for the Y series s25_ygate, s25_ys794, s25_ys850, s25_ys794_plug, s25_ys850_plug, s262_wideclot; here it would be silently inert"),
+     "non_orthogonal_correctors is read only for the Y series s25_ygate, s25_ys794, s25_ys850, s25_ys794_plug, s25_ys850_plug, s262_wideclot, y_mm; here it would be silently inert"),
     ("the Y series without non_orthogonal_correctors", lambda c: _y_edit(c, ("non_orthogonal_correctors",), None),
      "non_orthogonal_correctors is required by the Y series"),
     ("write_every_n_steps (the rev. 2.1 step schedule) on the Y child", lambda c: _s16(c, "B79_Y_GATE", write_every_n_steps=163),
@@ -1807,7 +1827,7 @@ def _s25_dbound_section(src: str, root: Path = None) -> None:
                 if m is not None:
                     assert float(m.group(1)) > 0, (props.parent.parent.name, key, m.group(1))
             n += 1
-        assert n == KEPT_CHILDREN, n
+        assert n == KEPT_CHILDREN - len(YMM_STOCK_CHILDREN), n       # the stock-solver MM_STEADY has no phaseClotProperties
     finally:
         if tmp is not None:
             tmp.cleanup()
@@ -3876,6 +3896,8 @@ def _s26b_coupling_section(src: str) -> None:
         live, seg_other = [], []
         for e in json.loads((root / "runs" / "matrix.json").read_text()):
             case = root / "runs" / e["child_id"]
+            if e["child_id"] in YMM_STOCK_CHILDREN:      # the stock foamRun child has no phaseClotProperties: the S26 coupling key is the clot solver's
+                continue
             props = (case / "constant" / "phaseClotProperties").read_text()
             if (case / "child.env").is_file():
                 if s26_solver_would_refuse(props) == "SEG":
@@ -4539,7 +4561,7 @@ def _s262_batch86_section() -> None:
     nbsel = importlib.util.module_from_spec(sp)
     sp.loader.exec_module(nbsel)
     batch, batches = nbsel.parse(nbsel.source_of(nbp))
-    assert batch == max(batches) == 86, (batch, max(batches))
+    assert batch == max(batches) == 87 and 86 in batches, (batch, max(batches))      # BATCH 87 (y_mm) is the newest; BATCH 86 stays in the notebook and its checks run unchanged
     assert 85 not in nbsel.notebook_names(nbsel.launch_cell(nbp))["LAUNCHES"], "BATCH 85 is retired: it must not be launchable"
     assert batches[86].split() == S262_CHILDREN + S262_PROBES + S262_SOFT, batches[86]
     controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
@@ -4922,6 +4944,284 @@ def s262_checks(only: str | None = None) -> None:
     assert ran, f"no BATCH 86 section named {only!r}"
 
 
+# ---- BATCH 87, THE Y_MM SERIES (design research/designs/2026-11-09-case-y-mm-clot.md rev. 2 + Amendments 2.1, 2.2; docket research/investigations/20261109-1436-case-y-mm-clot/; case-engineer 11, 13) ----
+# Run alone: python3 -B -c "import dry_run; dry_run.ymm_checks('<section>')"   (sections: units, scoring, mesh, start, gen, expect, batch87, runner)
+#   units     scripts/y_gate/y_mm_units.py (the design's own table reproduced, four negatives each refused), exit 0.
+#   scoring   y_gate/y_mm_gates.py --self-test and scripts/check_y_mm_scoring.py, each exit 0 (G1-G5 and the MM_LT verdict on mutated inputs; the stock steady child read from log.foamRun).
+#   mesh      scripts/check_saddle_mesh.py --series y_mm: exit 0, every NEGATIVE REFUSED, the "2 fluid rows" one among them.
+#   start     y_gate/y_mm_start.py --self-test, exit 0, at least 15 negatives each refused (the STEADY -> GATE and GATE -> LT field copy).
+#   gen       the three children generate in matrix order by the notebook's filter; each generator negative is refused for ITS reason and shown (+0.26 um refused, +0.20 um generates; P* x1.005; time_scale
+#             0.6662; a permeability floor of 1e-15; an lt seed that is the steady child; an lt that differs from its gate; inlet_pressure_m2_s2 on a child; y_mm on s262; a clot key on the steady child; a 2.0 GiB cap);
+#             four defects planted in a PATCHED generator copy are refused by the read-back (a fixedValue fan entry, no limitedLinearV, no permeabilityFloor, no magSqrU / inletU2).
+#   expect    the three children carry design section 4 and Amendment 2.1 VERBATIM (every non-blank line of the quoted ranges), the failing-run and source keys; each plant (a line removed, a word altered, an
+#             empty key, a missing key, a missing child) is refused.
+#   batch87   the newest batch is 87 and BATCH 86 stays launchable; the launches {1: MM_STEADY MM_GATE 9.0 h, 2: MM_LT 9.7 h} on the 1-core runtime; each launch's notebook filter generates by itself in the notebook's
+#             order; the exact argv (launch 1 cold, no seed; launch 2 --seed-from, or --restart-from, never both).
+#   runner    scripts/check_runner_staging.py (run, and its own self-test) exit 0: foamRun + incompressibleFluid needs no phaseClotProperties.
+YMM_DESIGN = "research/designs/2026-11-09-case-y-mm-clot.md"
+YMM_LINES = {"MM_STEADY": ((63, 63), (65, 65), (121, 128)), "MM_GATE": ((63, 63), (67, 71), (121, 128)), "MM_LT": ((63, 63), (73, 89), (121, 128))}
+YMM_CHILDREN = ["MM_STEADY", "MM_GATE", "MM_LT"]
+YMM_STOCK_CHILDREN = ["MM_STEADY"]           # runs the stock foamRun: no phaseClotProperties, no clot dictionaries
+YMM_SCRIPTS = Path(__file__).resolve().parent
+
+
+def ymm_expectation_defects(controls: dict, design_text: str) -> list:
+    """The three y_mm children against the pre-registration they must carry: every non-blank line of the design's quoted ranges (YMM_LINES, 1-based) inside the child's `expectation`, and the
+    failing-run and source keys non-empty. [] = as designed."""
+    lines = design_text.split("\n")
+    kids = {c["child_id"]: c for c in controls["children"] if c.get("series") == "y_mm"}
+    defects = []
+    if list(kids) != YMM_CHILDREN:
+        defects.append(f"the y_mm children are {list(kids)}, expected {YMM_CHILDREN} in this order")
+    for cid, ranges in YMM_LINES.items():
+        c = kids.get(cid)
+        if c is None:
+            continue
+        e = c.get("expectation") or ""
+        for a, b in ranges:
+            for n in range(a, b + 1):
+                line = lines[n - 1].strip()
+                if line and line not in e:
+                    defects.append(f"{cid}: expectation does not hold design line {n} verbatim ({line[:50]!r}...)")
+        for key in ("_what_a_failing_run_looks_like", "_every_number_and_its_source"):
+            if not c.get(key):
+                defects.append(f"{cid}: {key} is empty")
+    return defects
+
+
+def _ymm_units_section() -> None:
+    r = subprocess.run([sys.executable, "-B", str(YMM_SCRIPTS / "y_gate" / "y_mm_units.py")], capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.strip().endswith("y_mm_units self-test ok"), f"y_mm_units.py exit {r.returncode}: {(r.stdout + r.stderr)[-300:]}"
+    print("   ymm units: y_mm_units.py exit 0 (the design's table reproduced, four negatives refused)")
+
+
+def _ymm_scoring_section() -> None:
+    for argv in ((str(YMM_SCRIPTS / "y_gate" / "y_mm_gates.py"), "--self-test"), (str(ROOT_SCRIPTS_S26 / "check_y_mm_scoring.py"),)):
+        r = subprocess.run([sys.executable, "-B", *argv], capture_output=True, text=True)
+        assert r.returncode == 0, f"{Path(argv[0]).name} exit {r.returncode}: {(r.stdout + r.stderr)[-400:]}"
+        print(f"   ymm scoring: {Path(argv[0]).name} exit 0 ({(r.stdout.strip().splitlines() or [''])[-1][:70]})")
+
+
+def _ymm_mesh_section() -> None:
+    r = _s261_sub("check_saddle_mesh.py", "--series", "y_mm")
+    assert r.returncode == 0, f"check_saddle_mesh.py --series y_mm exit {r.returncode}: {(r.stdout + r.stderr)[-400:]}"
+    neg = [ln for ln in r.stdout.splitlines() if ln.strip().startswith("NEGATIVE")]
+    assert len(neg) >= 4 and all("REFUSED" in ln and "ACCEPTED" not in ln for ln in neg), f"a negative of check_saddle_mesh.py --series y_mm was not REFUSED: {neg}"
+    assert sum("2 fluid rows" in ln for ln in neg) == 1, f"no '2 fluid rows' negative among {neg}"
+    print(f"   ymm mesh: check_saddle_mesh.py --series y_mm exit 0, {len(neg)} negatives REFUSED, '2 fluid rows' among them")
+
+
+def _ymm_start_section() -> None:
+    r = subprocess.run([sys.executable, "-B", str(YMM_SCRIPTS / "y_gate" / "y_mm_start.py"), "--self-test"], capture_output=True, text=True)
+    assert r.returncode == 0, f"y_mm_start.py --self-test exit {r.returncode}: {(r.stdout + r.stderr)[-400:]}"
+    refused = [ln for ln in r.stdout.splitlines() if ln.startswith("negative refused")]
+    assert len(refused) >= 15, f"y_mm_start.py --self-test refused {len(refused)} negatives, expected at least 15"
+    print(f"   ymm start: y_mm_start.py --self-test exit 0, {len(refused)} negatives refused")
+
+
+def _ymm_gen_section() -> None:
+    D0 = 5.833333333333333e-05          # y_mm.units.D0_sim_m of the series (the stadium shift is in D0 units)
+
+    def ser(c):
+        return c["series"]["y_mm"]
+
+    def child(c, cid):
+        return next(x for x in c["children"] if x["child_id"] == cid)
+
+    def shift_um(um):
+        def m(c):
+            assert abs(ser(c)["y_mm"]["units"]["D0_sim_m"] - D0) < 1e-12, ser(c)["y_mm"]["units"]["D0_sim_m"]
+            ser(c)["clot_override"]["shift_D0"] += um * 1e-6 / D0
+        return m
+
+    def both(key, value):
+        def m(c):
+            for cid in ("MM_GATE", "MM_LT"):          # the pair rule (the lt is the gate with a clot) would otherwise fire first
+                child(c, cid)[key] = value
+        return m
+
+    def setser(path, value):
+        def m(c):
+            t = ser(c)
+            for k in path[:-1]:
+                t = t[k]
+            t[path[-1]] = value
+        return m
+    rc, built, last = filtered_generation(YMM_CHILDREN)
+    assert rc == 0 and built == YMM_CHILDREN, (rc, built, last)
+    print(f"   ymm gen: the 3 y_mm children generate in matrix order ({last[:50]})")
+    rc, built, last = filtered_generation(["MM_LT"], mutate_controls=shift_um(0.20))
+    assert rc == 0 and built == ["MM_LT"], ("the clot shifted +0.20 um still leaves 3 fluid rows", rc, built, last)
+    print(f"   ymm gen: the stadium shifted +0.20 um (3 rows kept, below the +0.2534 um threshold) generates ({last[:50]})")
+    for label, flt, mut, why in (
+            ("the stadium shifted +0.26 um toward the upper wall (2 fluid rows)", ["MM_LT"], shift_um(0.26), "leaves no room for 3 fluid rows"),
+            ("P* x 1.005 (the printed P_sim 6.738 no longer reproduced)", ["MM_LT"], setser(("y_mm", "drive", "P_star_phys_pa"), 7910.0 * 1.005), "the design prints 6.738"),
+            ("time_scale 0.6662 on the gate and the lt (the derived value is 0.6662239929)", ["MM_GATE"], both("time_scale", 0.6662), "time_scale is 0.6662, the derivation says 0.6662239929172198"),
+            ("a permeability floor of 1e-15 (it would bind in the clot)", ["MM_GATE"], setser(("y_mm", "permeability_floor_m2"), 1e-15), "must lie in (0, 1e-2 x k_sim"),
+            ("the lt's seed is MM_STEADY, not the gate", ["MM_LT"], lambda c: child(c, "MM_LT").__setitem__("mm_seed_child", "MM_STEADY"), "must be the gate child 'MM_GATE'"),
+            ("the lt differs from its gate in elastic_courant", ["MM_LT"], lambda c: child(c, "MM_LT").__setitem__("elastic_courant", 0.4), "differs from its gate MM_GATE in ['elastic_courant']"),
+            ("inlet_pressure_m2_s2 on the gate and the lt (the inlet is the series' fanPressure)", ["MM_GATE"], both("inlet_pressure_m2_s2", 1.0), "inlet_pressure_m2_s2 / steady are not keys of a clot-solver child"),
+            ("a y_mm block on s262_wideclot", ["W_281"], lambda c: c["series"]["s262_wideclot"].__setitem__("y_mm", ser(c)["y_mm"]), "y_mm is read only for the series y_mm"),
+            ("a clot key (clot_override) on the steady child", ["MM_STEADY"], lambda c: child(c, "MM_STEADY").__setitem__("clot_override", {"shape": "none"}), "(stray ['clot_override'], missing [])"),
+            ("a per-child cap of 2.0 GiB below the priced MM_LT output (3.586; MM_LT's own 4.0 removed)", ["MM_LT"], lambda c: (ser(c)["y_gate"]["wide"]["output"].__setitem__("child_cap_gib", 2.0), child(c, "MM_LT").pop("child_cap_gib")), "over the 2.0 GiB per-child cap")):
+        rc, _b, last = filtered_generation(flt, mutate_controls=mut)
+        assert rc != 0 and why in last, (label, rc, last)
+        print(f"   ymm gen: refused, {label}: ...{last[-90:]}")
+    # defects planted in a PATCHED generator copy: the read-back must refuse each (the writers are replaced, the read-backs are untouched)
+    for label, flt, old, new, why in (
+            ("the fan entry written as a fixedValue (the table says fanPressure)", ["MM_GATE"], '        p_inlet = y_mm.fan_entry(*spec["mm_fan"]) + "\\n"',
+             '        p_inlet = "    inlet { type fixedValue; value uniform 6.4e-3; }\\n"', "0/p patch inlet is 'fixedValue', the table says 'fanPressure'"),
+            ("limitedLinearV not written", ["MM_GATE"], "            schemes.write_text(y_mm.apply_schemes(schemes.read_text()))", "            pass", "not 'bounded Gauss limitedLinearV 1'"),
+            ("permeabilityFloor not written", ["MM_GATE"], '            add_or_replace_entry(props, "permeabilityFloor", repr(float(series["y_mm"]["permeability_floor_m2"])))', "            pass",
+             "writes permeabilityFloor 0 times, not once"),
+            ("magSqrU / inletU2 not written (the gate)", ["MM_GATE"], "                    functions_body += y_mm.function_objects()", "                    pass", "wide controlDict must hold exactly one magSqrU function object"),
+            ("magSqrU / inletU2 not written (the steady child)", ["MM_STEADY"], "    fo = y_gate_function_objects() + y_wide_plane_flux_objects(ext) + y_mm.function_objects()",
+             "    fo = y_gate_function_objects() + y_wide_plane_flux_objects(ext)", "the steady controlDict declares the function objects")):
+        rc, _b, last = filtered_generation(flt, patch_generator=(old, new))
+        assert rc != 0 and why in last, (label, rc, last)
+        print(f"   ymm gen: refused, a patched generator that omits {label}: ...{last[-90:]}")
+
+
+def _ymm_cap_section() -> None:
+    """The output caps of the Y_MM series, each refusal on its own (DECISIONS D3: MM_LT alone carries 4.0 GiB, the others 3.0, the batch 8.0; the full writes are priced at the 24 B per component
+    bound, 146.5 / 104.6 x the measured size, verification 14 A2). Prices at this cadence: MM_LT 3.586 GiB (11 full sets), MM_GATE 0.612, MM_STEADY 0.577; one clock-stop set is 0.248 GiB."""
+    def ser(c):
+        return c["series"]["y_mm"]
+
+    def child(c, cid):
+        return next(x for x in c["children"] if x["child_id"] == cid)
+
+    def setc(cid, key, value):
+        return lambda c: child(c, cid).__setitem__(key, value)
+
+    def sets(cid, n):
+        return lambda c: child(c, cid)["price_basis"].__setitem__("clock_stop_sets", n)
+
+    def purge(n):
+        return lambda c: child(c, "MM_STEADY")["steady"].__setitem__("purge_write", n)
+
+    def both(*fns):
+        def m(c):
+            for f in fns:
+                f(c)
+        return m
+
+    def dropc(cid, key):
+        return lambda c: child(c, cid).pop(key)
+
+    def dropo(key):
+        return lambda c: ser(c)["y_gate"]["wide"]["output"].pop(key)
+
+    def seto(key, value):
+        return lambda c: ser(c)["y_gate"]["wide"]["output"].__setitem__(key, value)
+    rc, built, last = filtered_generation(["MM_LT"])
+    assert rc == 0 and built == ["MM_LT"], ("MM_LT at 4.0 GiB generates", rc, built, last)
+    print(f"   ymm cap: MM_LT generates under its own 4.0 GiB cap ({last[:50]})")
+    # 9 clock-stop sets (3 main + 9 = 12 full writes) is 3.83 GiB: under 4.0; 10 is 4.08: over
+    rc, built, last = filtered_generation(["MM_LT"], mutate_controls=sets("MM_LT", 9))
+    assert rc == 0 and built == ["MM_LT"], ("MM_LT with 9 restart sets (3.83 GiB) is under 4.0", rc, built, last)
+    print(f"   ymm cap: MM_LT with 9 restart sets (3.83 GiB, one set under the cap's room) generates ({last[:50]})")
+    for label, flt, mut, why in (
+            ("MM_LT at the current cadence under the series' 3.0 GiB cap (no child_cap_gib): 3.586 GiB", ["MM_LT"], dropc("MM_LT", "child_cap_gib"), "MM_LT: writes 3.586 GiB"),
+            ("MM_LT priced above its 4.0 GiB (10 restart sets: 4.08 GiB)", ["MM_LT"], sets("MM_LT", 10), "over the 4.0 GiB per-child cap"),
+            ("MM_LT's child_cap_gib 4.01", ["MM_LT"], setc("MM_LT", "child_cap_gib", 4.01), "must lie in (3.0, 4.0] GiB"),
+            ("MM_LT's child_cap_gib 3.0 (not above the series')", ["MM_LT"], setc("MM_LT", "child_cap_gib", 3.0), "must lie in (3.0, 4.0] GiB"),
+            ("MM_GATE carrying child_cap_gib 4.0", ["MM_GATE"], setc("MM_GATE", "child_cap_gib", 4.0), "is read only for the lt child"),
+            ("MM_STEADY carrying child_cap_gib 4.0", ["MM_STEADY"], setc("MM_STEADY", "child_cap_gib", 4.0), "stray ['child_cap_gib']"),
+            ("MM_GATE priced above 3.0 GiB (10 restart sets: 3.09 GiB)", ["MM_GATE"], sets("MM_GATE", 10), "MM_GATE: writes 3.0"),
+            ("MM_STEADY priced above 3.0 GiB (purge_write 16: 17 kept directories, 3.01 GiB)", ["MM_STEADY"], purge(16), "over the 3.0 GiB per-child cap"),
+            ("the batch above 8 GiB with every child under its own cap (LT 3.586 + GATE 9 sets 2.84 + STEADY purge 15 2.83 = 9.26 GiB)", ["MM_LT"],
+             both(sets("MM_GATE", 9), purge(15)), "over the 8.0 GiB batch cap"),
+            ("the series' output.full_bytes_bound_ratio dropped", ["MM_LT"], dropo("full_bytes_bound_ratio"), "full_bytes_bound_ratio is required"),
+            ("the series' output.full_bytes_bound_ratio 1.0 (the measured size)", ["MM_LT"], seto("full_bytes_bound_ratio", 1.0), "must be 146.5 / 104.6")):
+        rc, _b, last = filtered_generation(flt, mutate_controls=mut)
+        assert rc != 0 and why in last, (label, rc, last)
+        print(f"   ymm cap: refused, {label}: ...{last[-100:]}")
+    # the bracket of the batch negative: the batch total just under 8 GiB generates (GATE 5 sets 1.85 + STEADY purge 6 1.26 + LT 3.59 = 6.7)
+    rc, built, last = filtered_generation(["MM_LT"], mutate_controls=both(sets("MM_GATE", 5), purge(6)))
+    assert rc == 0 and built == ["MM_LT"], ("the batch under 8 GiB generates", rc, built, last)
+    print(f"   ymm cap: the batch at about 6.7 GiB (GATE 5 sets, STEADY purge 6) generates ({last[:50]})")
+
+
+def _ymm_expect_section() -> None:
+    import copy
+    controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
+    design = S262_REPO / YMM_DESIGN
+    assert design.is_file(), f"the design is absent: {design}"
+    text = design.read_text()
+    base = ymm_expectation_defects(controls, text)
+    assert base == [], base
+    lines = text.split("\n")
+    print(f"   ymm expect: the three children hold design lines 63, 65, 67-71, 73-89 and Amendment 2.1's 121-128 verbatim, and the failing-run and source keys")
+
+    def edit(cid, fn):
+        c = copy.deepcopy(controls)
+        fn(next(x for x in c["children"] if x["child_id"] == cid))
+        return c
+    line_73 = lines[72].strip()
+    for label, c, why in (
+            ("a line of section 4 removed from MM_LT", edit("MM_LT", lambda x: x.update(expectation=x["expectation"].replace(line_73, ""))), "MM_LT: expectation does not hold design line 73 verbatim"),
+            ("one word altered in MM_GATE's expectation (line 67)", edit("MM_GATE", lambda x: x.update(expectation=x["expectation"].replace(lines[66].strip(), lines[66].strip().replace("above", "below", 1)))), "MM_GATE: expectation does not hold design line 67"),
+            ("Amendment 2.1 removed from MM_STEADY", edit("MM_STEADY", lambda x: x.update(expectation=x["expectation"].replace(lines[120].strip(), ""))), "MM_STEADY: expectation does not hold design line 121"),
+            ("MM_GATE's failing-run key emptied", edit("MM_GATE", lambda x: x.update(_what_a_failing_run_looks_like="")), "MM_GATE: _what_a_failing_run_looks_like is empty"),
+            ("MM_LT's source key removed", edit("MM_LT", lambda x: x.pop("_every_number_and_its_source")), "MM_LT: _every_number_and_its_source is empty"),
+            ("MM_STEADY removed", (lambda c: (c.update(children=[x for x in c["children"] if x["child_id"] != "MM_STEADY"]), c)[1])(copy.deepcopy(controls)), "the y_mm children are")):
+        d = ymm_expectation_defects(c, text)
+        assert any(why in x for x in d), (label, d)
+        print(f"   ymm expect: refused, {label}: {d[0][:90]}")
+
+
+def _ymm_batch87_section() -> None:
+    import importlib.util
+    sp = importlib.util.spec_from_file_location("nbsel_ymm", S262_REPO / "scripts" / "check_notebook_batch_selector.py")
+    nbsel = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(nbsel)
+    nbp = S262_REPO / "notebooks" / "AM2020_main_case_colab.ipynb"
+    batch, batches = nbsel.parse(nbsel.source_of(nbp))
+    assert batch == max(batches) == 87 and 86 in batches, (batch, max(batches))
+    assert batches[87].split() == YMM_CHILDREN, batches[87]
+    names = nbsel.notebook_names(nbsel.launch_cell(nbp))
+    assert names["LAUNCHES"][87] == {1: ("MM_STEADY MM_GATE", 9.0), 2: ("MM_LT", 9.7)}, names["LAUNCHES"][87]
+    assert 87 in names["ONE_CORE_BATCHES"], "BATCH 87 must run on the 1-core runtime"
+    launch_filters_generate(nbsel, 87, filtered_generation)
+    records = nbsel.check_launches(nbsel.launch_cell(nbp), CASE / "constant" / "mainCaseControls.json", 72)
+    mine = [r for r in records if r["batch"] == 87]
+    by = {(r["launch"], r.get("variant", "cold")): r for r in mine}
+    assert sorted(by) == [(1, "cold"), (2, "cold"), (2, "restart")], sorted(by)
+    want = {1: ["MM_STEADY", "MM_GATE"], 2: ["MM_LT"]}
+    for (n, variant_), rec in by.items():
+        a = rec["argv"]
+        assert rec["children"] == want[n] and a[a.index("--only") + 1].split() == want[n], (n, variant_, rec["children"], a)
+        assert "--mkl-cbwr" not in a and a[a.index("--mkl-threads") + 1] == "1" and rec["library_passed"] == [], (n, a)
+        assert not any(f in a for f in ("--baseline-solver", "--s22-solver", "--p2prime-solver", "--s26-solver")), (n, a)
+    a1, a2c, a2r = by[(1, "cold")]["argv"], by[(2, "cold")]["argv"], by[(2, "restart")]["argv"]
+    assert "--seed-from" not in a1 and "--restart-from" not in a1, ("launch 1 is a cold start with no seed", a1)
+    assert "--seed-from" in a2c and "--restart-from" not in a2c, ("launch 2 session 1 is seeded from launch 1's tarball", a2c)
+    assert "--restart-from" in a2r and "--seed-from" not in a2r, ("launch 2 later sessions are restarted, never seeded", a2r)
+    assert any("ONLY AFTER" in ln.upper() and "READY ON LAUNCH 1" in ln.upper() for ln in by[(2, "cold")]["printed"]), "launch 2 does not print that it starts only after launch 1 is READY"
+    print(f"   ymm batch87: the newest batch is {batch} and BATCH 86 stays launchable; launches {{1: MM_STEADY MM_GATE 9.0 h, 2: MM_LT 9.7 h}} on the 1-core runtime; launch 1 cold with no seed, launch 2 session 1 --seed-from, "
+          "later sessions --restart-from (never both); the notebook's filters generate by themselves in the notebook's order")
+
+
+def _ymm_runner_section() -> None:
+    for argv in (("AM2020_planar_mural_detachment",), ("--self-test",)):
+        r = subprocess.run([sys.executable, "-B", str(ROOT_SCRIPTS_S26 / "check_runner_staging.py"), *argv], capture_output=True, text=True)
+        assert r.returncode == 0, f"check_runner_staging.py {' '.join(argv)} exit {r.returncode}: {(r.stdout + r.stderr)[-400:]}"
+    print("   ymm runner: check_runner_staging.py exit 0, and its --self-test exit 0 (foamRun + incompressibleFluid needs no phaseClotProperties)")
+
+
+def ymm_checks(only: str | None = None) -> None:
+    sections = (("units", _ymm_units_section), ("scoring", _ymm_scoring_section), ("mesh", _ymm_mesh_section), ("start", _ymm_start_section), ("gen", _ymm_gen_section), ("cap", _ymm_cap_section),
+                ("expect", _ymm_expect_section), ("batch87", _ymm_batch87_section), ("runner", _ymm_runner_section))
+    ran = 0
+    for name, fn in sections:
+        if only is not None and only != name:
+            continue
+        fn()
+        ran += 1
+    assert ran, f"no BATCH 87 section named {only!r}"
+
+
 # ---- S27 (research/designs/2026-10-20-S27-ghost-network.md rev. 2 + 2.1 + the CE's E ruling R-E1..R-E3, APPROVED by Alireza 2026-10-20;
 # docket research/investigations/20261020-0606-20261019-b86-l23-session1/, solver-engineer 06 and 07) ----
 # Run alone: python3 -B -c "import dry_run; dry_run.s27_checks('<section>')"   (sections: kernel, keys, refuse)
@@ -5131,7 +5431,8 @@ def s23_generator_negatives(only: str | None = None) -> None:
         done = subprocess.run([sys.executable, "-B", str(root / "scripts" / "create_cases.py")],
                               capture_output=True, text=True)
         assert done.returncode == 0, f"the pristine controls were refused: {(done.stdout + done.stderr)[-300:]}"
-        props = lambda cid: (root / "runs" / cid / "constant" / "phaseClotProperties").read_text()
+        # MM_STEADY (series y_mm) is a stock-solver child: it has no phaseClotProperties (no clot solver reads one), so its text is empty here; every other child must have the file
+        props = lambda cid: "" if cid == "MM_STEADY" else (root / "runs" / cid / "constant" / "phaseClotProperties").read_text()
         # the key is written for NO child that does not name it (all four BATCH 72 children and every earlier one)
         every = sorted(p.name for p in (root / "runs").iterdir() if (p / "child.json").is_file())
         assert len(every) == KEPT_CHILDREN, (len(every), KEPT_CHILDREN)
@@ -5140,13 +5441,14 @@ def s23_generator_negatives(only: str | None = None) -> None:
         # the legacy children (every child outside the S25 5a series, whose six children (two smoke, the RT-1 pair, BATCH 78's RT-1 pair) state S_t = 25/3 on purpose)
         # (B79_Y_GATE is the 49th child: series s25_ygate, the 5a dictionary at S_t = 25/3 on the Y mesh, so it is outside "legacy" too)
         # (the 6 symmetric-Y children, series s25_ys794 / s25_ys850 / s25_ys794_plug / s25_ys850_plug, are likewise the 5a dictionary at S_t = 25/3 on the f = 2 Y meshes)
-        legacy = [c for c in every if json.loads((root / "runs" / c / "child.json").read_text())["series"] not in ("s25_5a", "s25_ygate", "s25_ys794", "s25_ys850", "s25_ys794_plug", "s25_ys850_plug", "s262_wideclot")]
+        legacy = [c for c in every if json.loads((root / "runs" / c / "child.json").read_text())["series"] not in ("s25_5a", "s25_ygate", "s25_ys794", "s25_ys850", "s25_ys794_plug", "s25_ys850_plug", "s262_wideclot", "y_mm")]
+        # (the 3 BATCH 87 children, series y_mm: MM_STEADY (stock foamRun, no phaseClotProperties), MM_GATE and MM_LT (the clot solver at the derived time_scale 0.6662239929), 71 + 3 = 74, are outside "legacy" too)
         # (the 8 S26 smoke children, BATCH 84, are the same 5a and Y dictionaries at S_t = 25/3: the count is the list's, never a spelt number,
         # which went stale at "- 14" when they were added and stopped the S26 release's dry run)
         # (the 6 BATCH 86 wide-clot children, series s262_wideclot, are likewise the 5a dictionary at S_t = 25/3 on the f = 1 YS794 mesh; they sort between "S26_..." and "Y80_..." ('W' < 'Y'). S28's 2 restart probes
         # W_RS_281 is the same series and sorts after W_GATE_35 ('R' > 'G'); W_281_SOFT sorts after W_281 ('_' > end of string). W_35 and W_RS_35 were removed 2026-10-21. BATCH 85's 7 S261_* children,
         # series s261_smoke, were retired from this list with the controls, release cc301b39)
-        non_legacy = ["B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
+        non_legacy = ["B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "MM_GATE", "MM_LT", "MM_STEADY", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
                       "S26_5a_B", "S26_5a_C", "S26_DN_B79", "S26_RT_5a_A", "S26_RT_5a_B", "S26_RT_5a_INJ", "S26_Y81_FULL", "S26_Y81_HALF",
                       "W_281", "W_281_SOFT", "W_DRY_281", "W_DRY_35", "W_GATE_281", "W_GATE_35", "W_RS_281",
                       "Y80_RT86_B", "Y80_RT_A", "Y80_RT_B", "Y80_YS794_FLOW", "Y80_YS850_FLOW", "Y81_YS794_PLUG", "Y81_YS850_PLUG"]
@@ -5154,7 +5456,8 @@ def s23_generator_negatives(only: str | None = None) -> None:
         assert all("\ntimeScale 1.0;\n" in props(c) for c in legacy), "a child's dictionary lacks timeScale 1.0"
         assert all(json.loads((root / "runs" / c / "child.json").read_text())["time_scale"] == 1.0 for c in legacy)
         assert [c for c in every if c not in legacy] == non_legacy
-        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy)
+        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy if c not in YMM_CHILDREN)
+        assert all("\ntimeScale 0.6662239929172198;\n" in props(c) for c in ("MM_GATE", "MM_LT")) and not (root / "runs" / "MM_STEADY" / "constant" / "phaseClotProperties").exists(), "the y_mm children's time_scale / the steady child's missing dictionary"
         # THE SYMMETRIC Y (design 2026-10-14-case-symmetric-y-plug.md rev. 2.1; case-engineer 27 and 27b): the schedule and the shared dictionaries, read off the generated files
         _ys = lambda cid, f: (root / "runs" / cid / f).read_text()
         _top = lambda cid: re.sub(r"(?s)functions.*", "", _ys(cid, "system/controlDict"))
@@ -5264,7 +5567,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
         # the solver's own R1-R4 + marker/kelvinVoigt predicate (mirrored from its source text, below), applied to
         # every generated dictionary: a child on the S23 build is accepted, a pinned child is exactly the kind the
         # build would refuse (so the pin is necessary), and no child is both on the build and refused
-        for c in every:
+        for c in [x for x in every if x != "MM_STEADY"]:      # MM_STEADY is the stock solver's: it reads no phaseClotProperties, so the clot solver's predicate has nothing to apply to
             lib = json.loads((root / "runs" / c / "child.json").read_text()).get("solver_library")
             why = s23_solver_would_refuse(props(c))
             if lib in (None, "baseline"):   # the baseline IS the S23 build (release-e2a57db1): its dictionary is accepted by the S23 predicate
@@ -6464,7 +6767,8 @@ S21_GENERATOR_NEGATIVES = (
 # S28 R5 (BATCH 86 launches 4 and 5; docket 20261021-0504-20261020-b86-l23-session2, verification 19 D2): + the 2 restart probes
 # W_RS_281 and W_RS_35 (series s262_wideclot, S262_PROBES): 70 + 2 = 72. S2 added them and left this at 70 (s21 and dbound died on 72).
 # design 2026-10-21-case-w281-soft.md (case-engineer 05): W_35 and W_RS_35 REMOVED from the controls (C1: the series cap of 8.0 GiB counts every child) and W_281_SOFT added: 72 - 2 + 1 = 71.
-KEPT_CHILDREN = 71
+# Y_MM (case-engineer 11/13, design 2026-11-09-case-y-mm-clot.md): + MM_STEADY, MM_GATE, MM_LT (series y_mm): 71 + 3 = 74 (generate_cases: "generated 74 main-case children").
+KEPT_CHILDREN = 74
 
 
 def s21_generator_negatives() -> None:
@@ -6740,6 +7044,7 @@ def main() -> int:
     run_direct("s26_dt_bound_refusals_assessor_gates_and_paired_compare", s26_checks)
     run_direct("s261_scorer_self_test_kept", s261_checks)
     run_direct("s262_wideclot_scorer_mesh_rows_generator_pins_restart_and_launches", s262_checks)
+    run_direct("ymm_units_scoring_mesh_start_generator_negatives_expectation_batch87_and_runner", ymm_checks)
     run_direct("s27_kernel_tests_e_keys_parse_and_g3_refusals", s27_checks)
 
 
@@ -7569,7 +7874,7 @@ def main() -> int:
         # carries --mkl-threads 1 and NO --mkl-cbwr, design section 12.1), and that filter generates by itself, as the cell hands it to Allrun.
         argvs = nbsel.check_one_core(nbsel.launch_cell(
             Path(__file__).resolve().parents[3] / "notebooks" / "AM2020_main_case_colab.ipynb"), nbsel.CONTROLS)
-        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86], sorted(argvs)   # 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot
+        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87], sorted(argvs)   # 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot; 87: the mm-scale Y
         filt = ["P73_G4_r3_40"]
         rc, built, last = _filtered_generation(filt)
         assert rc == 0, f"the 1-core stand-in filter was refused: {last}"

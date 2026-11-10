@@ -343,6 +343,233 @@
    },
    "_why_children_7": "7 children, ids above (W_35 and W_RS_35 were REMOVED from the controls 2026-10-21, design 2026-10-21-case-w281-soft.md C1: the series cap of 8.0 GiB counts every child in the controls, launched or not; their S27 results stay in preflight/ and in research/runs/; W_GATE_35 and W_DRY_35 stay, they ran in launch 1). The pair W_35 / W_281 differs ONLY in the drive (inlet_pressure_m2_s2) and the time schedule; the gates are the same dictionaries with clot_override {shape none}; the dry runs are each parent's dictionary with stop_after_step 20 (design section 7); W_RS_281 and W_RS_35 (S28 R5, launches 4 and 5) are the RESTART PROBES: each carries its production parent's physics and schedule unchanged and differs from it in run control only (stop_after_step = restart_source_index + 50, wall_budget_h 0.5), restarting the S27 cold run's state. S261_* (BATCH 85) is RETIRED from the live controls (DECISIONS 2026-10-19): it reproduces from release cc301b39 (tag digest-0a76d996ba50)."
   },
+  "y_mm": {
+   "question": "THE CLINICALLY SIZED CLOT (D0 3 mm, L 8 mm, G0 8.7 kPa) AT A MURRAY-LAW Y UNDER A MEASURED OCCLUSION PRESSURE (series Y_MM; design research/designs/2026-11-09-case-y-mm-clot.md rev. 2 + Amendment 2.1): does a stadium clot 2.667 D0 long, filling the parent to within the 3-cell fluid gap, lodge at the 83 degree Y and clog, split or pass? The inlet is a resistive total-pressure source p_in = P* - R* Q (P* 7.91 kPa measured across the occlusion, source 162; R* from the measured M1 flow), so a sealed vessel carries P* and an open one the measured flow. Three children: MM_STEADY (stock steady solver, the mapped start), MM_GATE (the clot solver, no clot, a 2 transit-time hold) and MM_LT (the clot, 48.4 ms sim). 2-D planar, steady drive, no friction, no adhesion (the clog test).",
+   "_the_request": "A clinically sized clot, 2026-11-09 (docket research/investigations/20261109-1436-case-y-mm-clot/ CASE_SPEC.md): a clot more than 8 mm long and as wide as the parent vessel (1.5-3 mm), and the bifurcation simulation run again; Alireza's decisions of 2026-11-09 (DECISIONS.md): D0 3 mm, G0 8.7 kPa only, the 3-cell gap kept, the clot front 1 D0 upstream of the apex tip, then 'Approve as designed'.",
+   "_design": "research/designs/2026-11-09-case-y-mm-clot.md rev. 2 + Amendment 2.1 (the amendment wins)",
+   "_docket": "research/investigations/20261109-1436-case-y-mm-clot/ (case-engineer 10 = the mesh, the units module and the text module; 11 = the generator, controls, runner and notebook)",
+   "children": 3,
+   "core_shell": false,
+   "growth": false,
+   "adjust_time_step": true,
+   "max_co": 0.5,
+   "delta_t_s": 5e-06,
+   "max_delta_t_s": 5e-05,
+   "steps": "adaptive",
+   "wall_condition": "clotWallAdhesion",
+   "wall_bond_free": true,
+   "top_wall_adhesion": false,
+   "step1_watcher": false,
+   "rho_kg_m3": 1050.0,
+   "nu_m2_s": 2.0754521963824288e-09,
+   "non_orthogonal_correctors": 2,
+   "end_time_s": 0.04845,
+   "write_interval_s": 0.0242,
+   "pressure_driven": true,
+   "_why_non_orthogonal_correctors": "2 = the number create_cases.py writes for every bent mesh. The lengthened YS794 keeps the pinned mesh's junction: max non-orthogonality 21.7145 deg, max skewness 0.59392 (y_mm_mesh.py build: the replica's own figures, equal to the pinned f = 1 mesh's). Same choice as s262_wideclot.",
+   "geometry_override": {
+    "_why": "THE MESH IS EXTERNAL AND LENGTHENED (design section 1 and Amendment 2.1 #2): constant/yGate/mm_blockMeshDict_YS794_L914, 138,770 cells = the pinned f = 1 YS794's 76,330 + 62,440 added (parent +406 cells of 7.39e-7 m, each outlet +156 cells of 7.49e-7 m; y_mm_mesh.py derive). The pinned cell size is kept so every pinned cell is reproduced exactly: h 0.75e-6, epsilonC 4 h, ell epsilonC/2, depth 1 um as s262_wideclot. expected_cell_count 138770 is the dictionary's own count (the generator refuses any other).",
+    "expected_cell_count": 138770,
+    "h_m": 7.5e-07,
+    "interface_width_m": 3e-06,
+    "ell_m": 1.5e-06,
+    "depth_m": 1e-06,
+    "nz": 1,
+    "nx": null,
+    "ny": null,
+    "channel_length_m": null,
+    "channel_height_m": null,
+    "injury_length_m": null,
+    "injury_centre_x_m": null,
+    "diameter_status": "D0 3 mm physical = 58.333 um sim (the same simulation D0 as s262_wideclot; the unit map is y_mm.units).",
+    "source": "Not a channel: the symmetric planar Y of research/designs/2026-10-14-case-symmetric-y-plug.md rev. 2.1 section 1 at f = 1, lengthened (y_gate.mesh).",
+    "full_height_note": "Planar 2-D with empty front and back (depth 1 um sim): the solver's planar mode, as the 5a series."
+   },
+   "clot_override": {
+    "_why": "THE STADIUM (design section 2 and 3; Alireza's standing gap rule): width_D0 0.9228571429 and shift_D0 0.009228571429 as W_281 (W = D0 - 2 x 3h, measured >= 3 fluid rows to each wall by the row rule on the generated q, the closer-contour arithmetic form too); length_D0 2.6666666667 = 8 mm / 3 mm (checked against y_mm.units: clot_length_phys_m / D0_phys_m); gap_D0 1.0 = the clot front 1 D0 upstream of the apex tip (DECISIONS 2026-11-09); the rear lies 1 D0 clear of the inlet (derived from the dictionary: inlet x -9.1431 D0).",
+    "shape": "stadium",
+    "width_D0": 0.9228571429,
+    "length_D0": 2.6666666666666665,
+    "gap_D0": 1.0,
+    "shift_D0": 0.009228571429,
+    "anchors_check_D0": {
+     "fillet_tangent_x": -0.41286,
+     "apex_tip_x": 0.72643
+    }
+   },
+   "y_gate": {
+    "_why": "The series' external mesh, drive and writes: as s262_wideclot (design 2026-10-18 sections 1, 2, 6: the faceZone planes and flux function objects, the write sets and the cap, the row rule) on the LENGTHENED mesh (mesh) with the resistive inlet of y_mm; this block holds exactly what the wide path reads (kind, mesh, geometry_sim, drive, wide).",
+    "kind": "wide",
+    "mesh": {
+     "_why": "The lengthened YS794 of Amendment 2.1 #2 (case-engineer 10; scripts/y_gate/y_mm_mesh.py derive / verify / build, rc 0, 7 negatives each refused): nPoints 281098, nCells 138770, nFaces 556858, nInternalFaces 275762, inlet 100, outlet 140 (70 / 70), wall 3316, front = back = 138770; replica non-orthogonality max 21.7145 deg, skewness max 0.59392 (equal to the pinned mesh), 0 inward faces, cell area 2.909e-13 .. 5.764e-13 m2. The replica agrees with the dictionary text, not with OpenFOAM: blockMesh, checkMesh and the mesh gate (Allrun, y_mesh_gate.py) are the first test of that.",
+     "blockMeshDict": "constant/yGate/mm_blockMeshDict_YS794_L914",
+     "blockMeshDict_sha256": "ae61011cb5ceed800e348c7c6cf1d889c8c7b857caa65b6b692f891a169de59d",
+     "points_ref": "constant/yGate/mm_points_ref_2d_YS794_L914.npy",
+     "points_ref_sha256": "37d5791d6cf1ae17e2f9c3b88b4f36962587434e0c1aa20625b161e20d4c9f34",
+     "points_ref_n": 140549,
+     "points_tol_m": 1e-09,
+     "mirror_tol_m": 1e-15,
+     "plane_z_m": 0.0,
+     "cells_ref": "constant/yGate/mm_cells_ref_2d_YS794_L914.npy",
+     "cells_ref_sha256": "2dcd74ba6ec9633c70cd7000a81bb6aaead87c2f71b5bcd7d308dfad227b5094",
+     "wall_ref": "constant/yGate/mm_wall_ref_2d_YS794_L914.npy",
+     "wall_ref_sha256": "aa6e6d0851e3b8bd76e8b94ee95e0a4c00b7b2156467d58eed1791589136cfe7",
+     "quads_ref": "constant/yGate/mm_quads_ref_2d_YS794_L914.npy",
+     "quads_ref_sha256": "ce6ec1632610950d6e743a0c7db892782e4fc4bbe9169d9f90f685bc670dc091",
+     "counts": {
+      "nPoints": 281098,
+      "nCells": 138770,
+      "nFaces": 556858,
+      "nInternalFaces": 275762
+     },
+     "patches": {
+      "inlet": 100,
+      "outlet": 140,
+      "wall": 3316,
+      "front": 138770,
+      "back": 138770
+     },
+     "outlet_faces": {
+      "d1_y_positive": 70,
+      "d2_y_negative": 70
+     },
+     "non_orth_max_deg": 21.71,
+     "non_orth_tol_deg": 0.01,
+     "skew_max": 0.59,
+     "skew_tol": 0.01
+    },
+    "geometry_sim": {
+     "_why": "D0 58.333 um sim = 3 mm physical (y_mm.units; length ratio 0.019444); d1 = d2 = 0.794 D0 at +-41.5 deg, the symmetric Murray-law Y kept for continuity with B86 (the measured MCA bifurcation is asymmetric, design section 6); N [100, 70, 70] across the parent and the daughters (unchanged by the lengthening); the node at the origin (nothing near the junction moves).",
+     "D0_m": 5.8333333333333326e-05,
+     "d1_over_D0": 0.794,
+     "d2_over_D0": 0.794,
+     "widths_m": [
+      5.8333333333333326e-05,
+      4.631666666666666e-05,
+      4.631666666666666e-05
+     ],
+     "N": [
+      100,
+      70,
+      70
+     ],
+     "depth_m": 1e-06,
+     "axes_deg": {
+      "parent": 0.0,
+      "d1": 41.5,
+      "d2": -41.5
+     },
+     "node_m": [
+      0.0,
+      0.0
+     ]
+    },
+    "drive": {
+     "_why": "BOOKKEEPING on this series (child.json mean velocity; nothing reads it as an input): the parent mean 0.344 m/s measured (units.v_bar_phys_m_s) = centreline 0.516 / 1.5 (plane Poiseuille) in physical units, sim_to_phys_velocity = 0.344 / 1.004e-2, u_mean_sim 1.004e-2 m/s; the generator checks u_mean_sim == centreline / 1.5 / sim_to_phys and == y_mm.units.v_bar_sim_m_s. The drive itself is y_mm.drive (a fanPressure).",
+     "centreline_phys_m_s": 0.516,
+     "u_max_over_u_mean": 1.5,
+     "sim_to_phys_velocity": 34.26294820717131,
+     "u_mean_sim_m_s": 0.01004
+    },
+    "wide": {
+     "_why": "Design section 2 (the faceZone planes and flux function objects), section 6 (the write sets and the cap), section 9 (the row rule). Every key is read by create_cases.py (y_wide_series_refusal) or refused.",
+     "outlet_planes": {
+      "_why": "s_over_D0 3.5 as s262_wideclot (the plane 3.5 D0 along each daughter axis, 70 faces, include closest): the same station relative to the junction, so the split Q/Q0 is comparable with W_281's; the daughters are now 6 D0 long, the plane stays well inside.",
+      "s_over_D0": 3.5,
+      "n_faces": 70,
+      "include": "closest"
+     },
+     "write_sets": {
+      "_why": "movie = design section 6 'The movie set: q, thetaC, thetaH, Vs, U, p, clotDrag, poroPerm, Gfield' (the renderer's set plus Gfield; the scorer's); be = lambda_1 is read from it (section 5 'lambda_1: from `be` in the fields'). Each name is checked against the 55 fields the solver writes.",
+      "movie": [
+       "q",
+       "thetaC",
+       "thetaH",
+       "Vs",
+       "U",
+       "p",
+       "clotDrag",
+       "poroPerm",
+       "Gfield"
+      ],
+      "be": [
+       "be"
+      ]
+     },
+     "fluid_rows_floor": 3,
+     "output": {
+      "_why": "The B85 S1 returned run's sizes (numerics 05 section 3: movie 15.27 MB measured / 18.5 MB upper, be 6.68 MB, full 104.6 MB at 76,330 cells) scaled by the cell count 138,770 / 76,330 = 1.8180 (bytes per cell are the returned run's; the cells are this mesh's; ref_cells is therefore the mesh's own count, the generator's rule), log 25.5 KB/step as measured (per step, not per cell), the function-object tables 9 x 52 B/step (the B86 8 + inletU2). Every FULL write (main writes and clock-stop restart sets) is priced at full_bytes x full_bytes_bound_ratio = 146.5 / 104.6 = 1.4005736137667304 (the 24 B per component digit-density bound, verification 14 A2 of 20261018-2300-case-y-wide-clot-nofriction: full 146.5 MB against the measured 104.6 MB); the movie at its 24 B per scalar upper size. Caps: 3.0 GiB per child (MM_LT alone 4.0, its own child_cap_gib, DECISIONS D3) and 8.0 GiB per batch (the CE's, rev. 2.2).",
+      "ref_cells": 138770,
+      "movie_bytes": 27761272.1,
+      "movie_upper_bytes": 33633499.3,
+      "be_bytes": 12144420.3,
+      "full_bytes": 190165623.0,
+      "log_bytes_per_step": 25492.74262295082,
+      "fo_dat_bytes_per_step": 468,
+      "child_cap_gib": 3.0,
+      "batch_cap_gib": 8.0,
+      "full_bytes_bound_ratio": 1.4005736137667304
+     }
+    }
+   },
+   "measures": "Per step: PHASE_CLOT_DT, inletFlux, outletFlux (orientedSum of phi), outletFlux1 / outletFlux2 (the two daughters' plane fluxes), inletP / outletP (areaAverage of p) and, new, inletU2 (areaAverage of magSqr(U) on the inlet; helper magSqrU): the boundary identity area-mean(p + |U|^2/2) = P - R Q of gate G4. Movie and be write sets and full writes as the child's write_schedule. The scorer card (Q0 = MM_GATE's last Q_inlet) is written and committed before the MM_LT launch (design section 4).",
+   "_every_number_and_its_source": {
+    "inherited": "Every key not named below is s262_wideclot's (the Y plug 5a plasma and clot-wall keys, time stepping, clotWallAdhesion with injury 0 and bonded 0, wall_bond_free, the row rule, the write sets).",
+    "y_mm": "see its _why and the _why of each sub-block: the unit map, P*, R*, the material and the mesh lengthening; every number is derived by y_mm_units.py and asserted against the design's printed table.",
+    "nu_m2_s": "2.0754521963824288e-09 = 3.84e-3 / 1050 x L_r x U_r (y_mm_units.derive; the design prints 2.0753e-9 and Amendment 2.1 #3 gives 2.07545e-9; Re 282.19 either way). Equal to the derivation by create_cases.py.",
+    "rho_kg_m3": "1050 = blood (design section 2); the same on both sides of the unit map.",
+    "end_time_s": "0.04845 s = 48.4 ms + the 0.05 ms margin = MM_LT's end, the horizon no child may pass (design section 3: 8.33 t_tr = 3 t_tr contact allowance + 5.33 t_tr); a child may shorten it.",
+    "write_interval_s": "0.0242 s = 484 dtMax, the series default (MM_LT's full-write interval); every child names its own.",
+    "delta_t_s / max_delta_t_s": "5e-6 / 5e-5 s as s262_wideclot: the Courant bound sets dt (clot-free U_max 1.5 v_bar, N 100: about 300 steps per transit time, 06 section 3), so dtMax only sets the interval grid (every write interval >= 20 dtMax and a multiple of it).",
+    "children": "3 = MM_STEADY, MM_GATE, MM_LT (design section 3): one stock steady child, one clot-solver gate, one clot child.",
+    "geometry_override": "138770 = the lengthened dictionary's cell count; h, epsilonC, ell, depth as s262_wideclot (the pinned cell size).",
+    "clot_override": "see its _why: width and shift as W_281, length 8 mm / 3 mm = 2.6667 D0, gap_D0 1.0.",
+    "y_gate.mesh": "the lengthened YS794 (five sha256 pins) and its replica's facts.",
+    "y_gate.drive": "see its _why (bookkeeping on this series).",
+    "y_gate.wide": "see its _why and the _why of each sub-block: outlet_planes (3.5 D0, 70 faces), write_sets (the B86 sets), fluid_rows_floor 3 (Alireza 2026-10-18/19), output (the B85 S1 sizes scaled to 138,770 cells)."
+   },
+   "y_mm": {
+    "_why": "THE UNIT MAP, THE RESISTIVE INLET AND THE MATERIAL IN ONE PLACE (design section 1 'Units: rescaled, with every group matched' and section 2): scripts/y_gate/y_mm_units.py derives every sim number from these physical ones (its self-test reproduces every number the design prints, with four negatives), create_cases.py asserts the printed numbers again (check_design) and compares every child number with the derivation. Nothing below is typed twice.",
+    "units": {
+     "_why": "D0 3 mm (Alireza's choice, DECISIONS 2026-11-09); v_bar 0.344 m/s = PC-MRI M1 146 mL/min over D0 3 mm (design section 2, SUSPECTED, Zarrinkoob 2015 Table 1); D0_sim 58.333 um and v_bar_sim 1.004e-2 m/s are W_281's, kept so every solver floor stays in the range it was tested in; rho 1050 on both sides; mu 3.84 mPa s = Pries eta_rel 3.2 x plasma 1.20 (02 #3); depth 1 um = the mesh's z extent; clot L 8 mm (the request; Riedel 2011 8 mm threshold).",
+     "D0_phys_m": 0.003,
+     "v_bar_phys_m_s": 0.344,
+     "D0_sim_m": 5.8333333333333326e-05,
+     "v_bar_sim_m_s": 0.01004,
+     "rho_phys_kg_m3": 1050.0,
+     "rho_sim_kg_m3": 1050.0,
+     "mu_phys_pa_s": 0.00384,
+     "depth_sim_m": 1e-06,
+     "clot_length_phys_m": 0.008
+    },
+    "drive": {
+     "_why": "P* 7.91 kPa = proximal 95.2 - distal 35.9 mmHg, n = 36 ICA-T/M1 (source 162 p44); dP_dom 106 Pa = planar Hagen-Poiseuille over 20 D0 at v_bar 0.344 and dynamic head 75 Pa = rho <u^2>/2 (design section 2 row R*A_in, [RT08 #5]): R* A_in = (P* - dP_dom - dyn)/v_bar = 2.247e4 Pa s/m. P and R as the fanPressure fanCurve (P, -R) are y_mm_units.drive().",
+     "P_star_phys_pa": 7910.0,
+     "dP_dom_phys_pa": 106.0,
+     "dynamic_head_phys_pa": 75.0
+    },
+    "material_phys": {
+     "_why": "design section 2: G0 8.7 kPa = E1/2 (source 161 Fig 2C read, SUSPECTED, an upper bound plausibly); E1 17.4 and E2 10.39 kPa = the fit to source 119 (07 #3); k 3.5e-14 m2 (source 23 p5 via W_281, Da matched); Gc 5.547 J/m2 (W_281's, source 24 page unverified); tau_v 1.474e-3 s and network release 3.3e-4 s = W_281's physical seconds (the dictionary carries S_t x them, create_cases.py L648-656 rule).",
+     "G0_phys_pa": 8700.0,
+     "E1_phys_pa": 17400.0,
+     "E2_phys_pa": 10390.0,
+     "k_phys_m2": 3.5e-14,
+     "Gc_phys_j_m2": 5.547,
+     "tau_v_phys_s": 0.001474,
+     "network_release_phys_s": 0.00033
+    },
+    "momentum_scheme": "bounded Gauss limitedLinearV 1",
+    "permeability_floor_m2": 1e-20,
+    "mesh_lengthening": {
+     "_why": "y_mm_mesh.py: the pinned f = 1 YS794 dictionary with the straight parent lengthened to 9.14 D0 (L_e95 at Re 282, 06 section 3) and each outlet 2 D0 longer; verify_pair re-derives parent 9.1431 D0 and outlets +2.0041 D0 from the two files at every generation (tolerances 5e-4 and 5e-3 relative).",
+     "source_blockMeshDict": "constant/yGate/na21_blockMeshDict_YS794_h1",
+     "source_blockMeshDict_sha256": "c45539526bad7f31b5a1a77848e40508fca3124757198f8eb390142d325ff723",
+     "parent_D0": 9.14,
+     "outlet_extra_D0": 2.0
+    }
+   },
+   "_why_children_3": "3 children: MM_STEADY (launch 1), MM_GATE (launch 1, after MM_STEADY in the same session), MM_LT (launch 2, only after /debug-run says READY on the gate; its start is the gate's tarball, --seed-from)."
+  },
   "throat_embolus": {
    "_batch26_children_added_2026_09_08": "em26_blend_off, em26_blend_on, em26_transport_only. The first two are a ONE-VARIABLE pair on material_carrier_blend -- Batch 25 bundled four changes and could attribute nothing, which is the second review's point 12.6. The third sets growth_rate_multiplier = 0 (mobility is already 0 throughout this series, so mobility_off is a recorded no-op), so it measures whether the phase field leaves [-1, 1] with NO growth source at all; that was shown possible algebraically (ddt(c) + div(c v) = div(v) - 2G has no fixed point at c = -1 under compression) but nobody has measured it in this code. All three run to 4e-04 s, which is 1.5x the measured 2.686567164e-04 s at which qNegMin first falls below -1e-3 in BOTH archived Batch 25 children; the 50 us window originally proposed would have missed that event entirely and been misread as a null result. vn_cap_enabled is false in all three and no erosion keys are set.",
    "_em29_added_2026_09_14": "em29_stage2_baseline: contentOperator `content` WITH plateletContentModel -- the configuration no run on record has. em27/em28 both leave the platelet model off, so their content is inert and a phase-weight migration measured against them would prove nothing. Gates are identities (content budget, pairing residual, flux decomposition), so they do not depend on the growth hitting any target. See research/designs/2026-09-14-phase-volume-coupling-spec.md.",
@@ -6285,6 +6512,218 @@
    "restart_index": 42,
    "s26_colab_check": "restart_inject",
    "s26_inject_rate_factor": 2.0
+  },
+  {
+   "series": "y_mm",
+   "child_id": "MM_STEADY",
+   "mm_role": "steady",
+   "steady": {
+    "iteration_cap": 20000,
+    "write_every_iterations": 1000,
+    "purge_write": 2,
+    "relax_U": 0.9,
+    "residual_control": 1e-06,
+    "n_non_orthogonal_correctors": 2,
+    "wall_budget_h": 5.76
+   },
+   "role": "THE CLINICALLY SIZED CLOT, STEP 1 (series Y_MM): the clot-free steady planar Y at Re 282 on the lengthened mesh, stock `foamRun -solver incompressibleFluid` (steadyState SIMPLE, consistent), the series' nu, the fanPressure inlet and limitedLinearV: the mapped start of MM_GATE (design section 3).",
+   "expectation": "PRE-REGISTRATION. COPIED VERBATIM from research/designs/2026-11-09-case-y-mm-clot.md section 4 (lines 63 and 65) and Amendment 2.1 (lines 121-128; the amendment WINS where they differ). THIS CHILD: MM_STEADY, launch 1: it carries 'Q0' and 'MM_STEADY (G1)' of section 4; the steady field is MM_GATE's start (Amendment 2.1 #5).\n\n**Q0 [RT08 #2]:** Q0 = MM_GATE's last Q_inlet, written on the scorer card. Every Q/Q0 below (CLOG, split, sealed \u039b) divides by it; no reader derives Q0 from the inlet pressure.\n\n**MM_STEADY (G1) [RT08 #8].** PASS: the change in Q_inlet per 100 iterations < 1e-7, AND either the initial residuals of U and p < 1e-6 or a residual plateau below 1e-4 (TVD limiter switching). **FAIL looks like:** Q_inlet oscillating or drifting by \u2265 1e-7 per 100 iterations, i.e. no steady planar Y at Re 282. Then the CE re-plans; MM_LT is not launched.\n\n## Amendment 2.1 (CE, 2026-11-09, at build time, before any launch): case-engineer 10's findings\n\n1. **fanCurve syntax:** OF13 reads `fanCurve polynomial (P -R);` (coefficients in increasing power). 06's `((P 0) (-R 1))` would be fatal at construction.\n2. **The mesh:** the pinned cell size gives **138,770 cells**, not 155,730. The design assumed 100 cells/D0 along the flow; the pinned mesh has about 79. Cost and output scale by 0.891: MM_LT is 13-80 h, and output is 1.57 GiB.\n3. **\u03bd_sim = 2.07545e-9** (exact D_sim 58.333 \u00b5m). G0 sim 7.41 Pa.\n4. **G4** needs a magSqr(U) field function object feeding a surfaceFieldValue areaAverage. That makes two existing objects, one new object, and a helper.\n5. **MM_LT starts cold from the gate's state.** U and p are copied from MM_GATE's last write into MM_LT's 0/, Vs = v\u0304 is planted, and time starts at 0. The fields are the same state as \"planted on the hold's last write\". Only the time origin differs, and that origin is what lets restart_driver chain MM_LT's own sessions. **The verifier must show** that the solver rebuilds \u03c6 from the copied U at start (06 left this open) and that step 1's mass balance matches the gate's last step.\n6. **The drive readers** are confirmed at assess_case.py ~L4092, free_shell_timeseries.py L452-455 and s262_wideclot_compare.py L934-938.",
+   "_what_a_failing_run_looks_like": "**FAIL looks like (design section 4, G1):** Q_inlet oscillating or drifting by >= 1e-7 per 100 iterations, i.e. no steady planar Y at Re 282; or the iteration cap / wall budget reached with neither the initial residuals of U and p below 1e-6 nor a residual plateau below 1e-4. Then the CE re-plans; MM_GATE and MM_LT are not launched. A setup failure (blockMesh, checkMesh, the mesh gate) or a stock-solver FatalError is not a verdict.",
+   "_every_number_and_its_source": {
+    "steady.iteration_cap": "20000 = the case-engineer's choice (NOT measured: no stock-solver s/iteration exists for this case; 06 'Not checked'); 5.76 h at an assumed 0.8-1.2 s/iteration on 138,770 cells is 17,300-25,900 iterations, so the cap and the wall budget bind about together.",
+    "steady.write_every_iterations / purge_write": "1000 / 2 = the case-engineer's choice: the converged write is the last one (writeNow at the stop), two earlier directories are kept (the field copy to MM_GATE reads the latest).",
+    "steady.relax_U": "0.9 = tutorials/incompressibleFluid/pitzDailySteady (relaxationFactors equations U 0.9, .* 0.9; consistent yes), read in /Volumes/OpenFOAM-13/source (06 section 4 step b).",
+    "steady.residual_control": "1e-6 = gate G1's initial-residual bound for U and p (design section 4); the SIMPLE stop.",
+    "steady.n_non_orthogonal_correctors": "2 = the series' non_orthogonal_correctors (the bent mesh).",
+    "steady.wall_budget_h": "5.76 h = 20,736 s (a whole number of seconds): 'capped at 1 session' (design section 3), and it leaves MM_GATE's 3.24 h inside one 11 h session (5.76 + 3.24 + about 0.8 h of session set-up = 9.8 h).",
+    "inherited": "No clot key: a stock solver reads none; every other key is refused by y_mm_steady_child_refusal."
+   }
+  },
+  {
+   "series": "y_mm",
+   "child_id": "MM_GATE",
+   "adhesive_strength_pa": 0.468,
+   "be_div_scheme": "Gauss upwind",
+   "bond_hold_dilation": 4,
+   "bond_hold_penalty": 10000000.0,
+   "clot_erosion_rate": 0.0,
+   "platelet_bind_rate": 5.04,
+   "platelet_diffusivity": 0.0,
+   "platelet_inlet_density_m3": 0.0,
+   "platelet_number_density_m3": 250000000000000.0,
+   "platelet_yield_m3": 4.6296e-17,
+   "release_support_limit": 0.5,
+   "residual_chi": 0.00022222,
+   "skeleton_dilute_drag_rate": 0.0,
+   "skeleton_volume_fraction": 0.45,
+   "platelet_adhesion_speed": 0.001209,
+   "network_pressure_weight": "networkPresence",
+   "network_damage_onset_stretch": 1.3,
+   "network_damage_stretch_scale": 1.0,
+   "network_critical_stretch": 1.55,
+   "network_release_time_s": 0.00033,
+   "final_relaxation_unity": true,
+   "n_correctors": 6,
+   "proj_site_log": "yes",
+   "platelet_transport_only": true,
+   "material_label_basis": "transportedLabel",
+   "k0p_m2": 1.3233024691358022e-17,
+   "momentum_pressure_coupling": "blockCoupled",
+   "network_viscosity": "kelvinVoigt",
+   "tau_v_s": 0.001474,
+   "time_scale": 0.6662239929172198,
+   "Gc_j_m2": 9.187645833333335e-05,
+   "v_p_m3": 4.6296e-17,
+   "clot_erosion_tau_pa": 0.12,
+   "skeleton_law": "valanisLandelTrilinear",
+   "skeleton_law_coeffs": {
+    "E1_pa": 14.821760411032994,
+    "E2_pa": 8.850464981070852,
+    "D1": 0.188,
+    "D2": 0.261,
+    "kappa": 0.98
+   },
+   "elastic_courant_modulus": "tangent",
+   "elastic_courant": 0.5,
+   "be_accuracy_epsilon": 0.01,
+   "delta_t_s": 5e-06,
+   "max_delta_t_s": 5e-05,
+   "end_time_s": 0.01165,
+   "write_interval_s": 0.0116,
+   "wall_budget_h": 3.24,
+   "mm_role": "gate",
+   "mm_seed_child": "MM_STEADY",
+   "write_schedule": {
+    "movie": [
+     [
+      0.0,
+      0.0116,
+      0.0029
+     ]
+    ]
+   },
+   "clot_override": {
+    "shape": "none"
+   },
+   "role": "THE CLINICALLY SIZED CLOT, STEP 2 (series Y_MM): the clot-free HOLD in the clot solver, 2 transit times (11.6 ms sim) from MM_STEADY's field (U and p copied, same mesh), under the fanPressure inlet: its last write is MM_LT's start and its last Q_inlet is Q0 (design section 3).",
+   "expectation": "PRE-REGISTRATION. COPIED VERBATIM from research/designs/2026-11-09-case-y-mm-clot.md section 4 (lines 63 and 67-71) and Amendment 2.1 (lines 121-128; the amendment WINS where they differ). THIS CHILD: MM_GATE, launch 1 (after MM_STEADY, same session): it carries 'Q0' and 'MM_GATE (G2-G5)' of section 4; its last write is MM_LT's start (Amendment 2.1 #5).\n\n**Q0 [RT08 #2]:** Q0 = MM_GATE's last Q_inlet, written on the scorer card. Every Q/Q0 below (CLOG, split, sealed \u039b) divides by it; no reader derives Q0 from the inlet pressure.\n\n**MM_GATE (G2-G5)**, each fixed and above B79's steady floor of 2.3e-7:\n- **G2 drift:** |\u0394q_i/q_i| < 1e-4 per 0.5 t_tr over the last t_tr, for the parent and each daughter. FAIL: a periodic q(t) of amplitude > 1e-4 or a monotone drift > 1e-4.\n- **G3:** \u0394P_dom (area-mean p_in \u2212 outlet) within 2% of MM_STEADY's.\n- **G4, the BC identity [RT08 #4]:** area-mean(p + \u00bd|U|\u00b2) at the inlet = P \u2212 R\u00b7Q, to 1e-6 relative of P, with Q taken at the row offset the dry run fixes (it lags by up to two steps, 06 \u00a71). Three stock surfaceFieldValue function objects each step: sum(phi), areaAverage(p), areaAverage(magSqr(U)). 1e-6 is 100\u00d7 the U-lag error and 1e5\u00d7 below an area or units error. The verifier shows it failing on a 1e-6 m depth error.\n- **G5 [RT08 #5]:** v\u0304 = 0.344 m/s within 3%. R* now uses the planar \u0394P_dom; junction and entrance losses not in the 106 Pa (up to ~50%) move v\u0304 by < 1%. Q alone is NOT a gate (06 \u00a74: it cannot fail).\n\n## Amendment 2.1 (CE, 2026-11-09, at build time, before any launch): case-engineer 10's findings\n\n1. **fanCurve syntax:** OF13 reads `fanCurve polynomial (P -R);` (coefficients in increasing power). 06's `((P 0) (-R 1))` would be fatal at construction.\n2. **The mesh:** the pinned cell size gives **138,770 cells**, not 155,730. The design assumed 100 cells/D0 along the flow; the pinned mesh has about 79. Cost and output scale by 0.891: MM_LT is 13-80 h, and output is 1.57 GiB.\n3. **\u03bd_sim = 2.07545e-9** (exact D_sim 58.333 \u00b5m). G0 sim 7.41 Pa.\n4. **G4** needs a magSqr(U) field function object feeding a surfaceFieldValue areaAverage. That makes two existing objects, one new object, and a helper.\n5. **MM_LT starts cold from the gate's state.** U and p are copied from MM_GATE's last write into MM_LT's 0/, Vs = v\u0304 is planted, and time starts at 0. The fields are the same state as \"planted on the hold's last write\". Only the time origin differs, and that origin is what lets restart_driver chain MM_LT's own sessions. **The verifier must show** that the solver rebuilds \u03c6 from the copied U at start (06 left this open) and that step 1's mass balance matches the gate's last step.\n6. **The drive readers** are confirmed at assess_case.py ~L4092, free_shell_timeseries.py L452-455 and s262_wideclot_compare.py L934-938.",
+   "_what_a_failing_run_looks_like": "**FAILING gates (design section 4; 06 section 4):** G2 a periodic q(t) of amplitude > 1e-4 or a monotone drift > 1e-4 per 0.5 t_tr over the last t_tr, for the parent and each daughter (stock and clot-solver discretisations disagree); G3 DeltaP_dom off by > 2% from MM_STEADY's; G4 the BC identity off by > 1e-6 of P (wrong patch area, units or sign); G5 v_bar outside 0.344 m/s +- 3%. Also: NaN, an SPD violation or rMax > 4; the copied fields refused at the start (log.mmStart; setup exit non-zero); step 1's mass balance not equal to the steady field's; an output over the cap. MM_LT is not launched on a failed gate.",
+   "_every_number_and_its_source": {
+    "inherited": "Every key not named below is W_281's (the Y plug 5a plasma and platelet keys, passive: platelet_transport_only, inlet density 0; adhesive_strength_pa 0.468 unused: a free clot, no bond; bond_hold_* inert without a bond; clot_erosion_rate 0 so clot_erosion_tau_pa is inert; time stepping, clotWallAdhesion with injury 0 and bonded 0). MM_LT equals MM_GATE in every physics key (create_cases.py y_mm_pairs_refusal).",
+    "skeleton_law_coeffs": "E1_pa 14.821760411032994 / E2_pa 8.850464981070852 = 17.4 / 10.39 kPa x stress ratio 0.0008518253109789077; D1 0.188, D2 0.261, kappa 0.98 (design section 2, 07 #3, fit to source 119). G = E1/2 = 7.411 Pa = 8.7 kPa x stress ratio (the solver refuses any other G). The label is the LT law of source 128; with E2/E1 0.60 it does NOT stiffen beyond geometry (design section 2).",
+    "k0p_m2": "1.3233024691358022e-17 = 3.5e-14 m2 x length ratio^2 (Da matched; source 23 p5 via W_281; design section 2). Homogeneous clot (core_shell false as W_281).",
+    "Gc_j_m2": "9.187645833333335e-05 = 5.547 J/m2 x stress ratio x length ratio (W_281's value, source 24 page unverified; design section 2 and 'The damage length').",
+    "time_scale": "0.6662239929172198 = L_r / U_r = 0.019444 / 0.029186 (design section 2 [RT08 #7]; the design prints 0.6662); networkViscosityTau written 0.000982014165559982 s = tau_v_s 1.474e-3 x S_t and networkReleaseTime 0.00021985391766268252 s = 3.3e-4 x S_t (read back from the written dictionary against the units derivation).",
+    "network_critical_stretch / network_damage_onset_stretch": "1.55 / 1.30 = W_281's: whole-blood lambda_c (source 62 p1765) and damage onset (source 54 p6) (design section 2, 07 #4).",
+    "inlet_pressure_m2_s2": "ABSENT on purpose: the inlet is the series' fanPressure (y_mm.drive; P 6.417e-3 m2/s2 = 6.738 Pa, R_fan 1.0706e10 s/m3); a per-child pressure would be silently inert and a reader that took it for p_in would be wrong (RT08 #2). Q0 is MM_GATE's last Q_inlet.",
+    "mm_role / mm_seed_child": "the role of the child and the child whose last state seeds it: MM_STEADY -> MM_GATE -> MM_LT, cold start, U and p copied, Vs = v_bar planted in the clot cells (Amendment 2.1 #5; scripts/y_gate/y_mm_start.py).",
+    "delta_t_s / max_delta_t_s": "5e-6 / 5e-5 s, W_281's (the series').",
+    "end_time_s": "0.01165 s = the hold's end 0.0116 s (232 dtMax; 1.997 t_tr of 5.810 ms, design section 3 '2 t_tr hold, 11.6 ms') + the 0.05 ms margin (> dtMax/2, <= 0.1 x the movie interval: the stop threshold is endTime - dt/2, so the last write is made).",
+    "write_interval_s": "0.0116 s = 232 dtMax: ONE full write, at the hold's end (the state MM_LT starts from, and the Q0 read).",
+    "write_schedule": "movie every 0.0029 s (58 dtMax = 0.5 t_tr) on [0, 0.0116]: 0.0116/0.0029 = 4, every edge on its own grid; no be window (no clot).",
+    "wall_budget_h": "3.24 h = 11,664 s (whole seconds): the hold costs 600 Co steps x 5.75 s/step x 138,770/78,912 cells = 1.7 h (06 section 4 step c, B79's s/step scaled linearly); 3.24 leaves the 5.76 h MM_STEADY plus this child inside one 11 h session.",
+    "price_basis": "steps_upper 900 = 1.5 x 600 (2 t_tr x 300 Co steps per t_tr, 06 section 3; the margin covers the start where dt grows from 5e-6 s); no clock-stop restart sets (one session)."
+   },
+   "price_basis": {
+    "steps_upper": 900,
+    "clock_stop_sets": 0
+   }
+  },
+  {
+   "series": "y_mm",
+   "child_id": "MM_LT",
+   "adhesive_strength_pa": 0.468,
+   "be_div_scheme": "Gauss upwind",
+   "bond_hold_dilation": 4,
+   "bond_hold_penalty": 10000000.0,
+   "clot_erosion_rate": 0.0,
+   "platelet_bind_rate": 5.04,
+   "platelet_diffusivity": 0.0,
+   "platelet_inlet_density_m3": 0.0,
+   "platelet_number_density_m3": 250000000000000.0,
+   "platelet_yield_m3": 4.6296e-17,
+   "release_support_limit": 0.5,
+   "residual_chi": 0.00022222,
+   "skeleton_dilute_drag_rate": 0.0,
+   "skeleton_volume_fraction": 0.45,
+   "platelet_adhesion_speed": 0.001209,
+   "network_pressure_weight": "networkPresence",
+   "network_damage_onset_stretch": 1.3,
+   "network_damage_stretch_scale": 1.0,
+   "network_critical_stretch": 1.55,
+   "network_release_time_s": 0.00033,
+   "final_relaxation_unity": true,
+   "n_correctors": 6,
+   "proj_site_log": "yes",
+   "platelet_transport_only": true,
+   "material_label_basis": "transportedLabel",
+   "k0p_m2": 1.3233024691358022e-17,
+   "momentum_pressure_coupling": "blockCoupled",
+   "network_viscosity": "kelvinVoigt",
+   "tau_v_s": 0.001474,
+   "time_scale": 0.6662239929172198,
+   "Gc_j_m2": 9.187645833333335e-05,
+   "v_p_m3": 4.6296e-17,
+   "clot_erosion_tau_pa": 0.12,
+   "skeleton_law": "valanisLandelTrilinear",
+   "skeleton_law_coeffs": {
+    "E1_pa": 14.821760411032994,
+    "E2_pa": 8.850464981070852,
+    "D1": 0.188,
+    "D2": 0.261,
+    "kappa": 0.98
+   },
+   "elastic_courant_modulus": "tangent",
+   "elastic_courant": 0.5,
+   "be_accuracy_epsilon": 0.01,
+   "delta_t_s": 5e-06,
+   "max_delta_t_s": 5e-05,
+   "end_time_s": 0.04845,
+   "write_interval_s": 0.0242,
+   "wall_budget_h": 9.72,
+   "mm_role": "lt",
+   "mm_seed_child": "MM_GATE",
+   "write_schedule": {
+    "movie": [
+     [
+      0.0,
+      0.0484,
+      0.0022
+     ]
+    ],
+    "be": [
+     [
+      0.0,
+      0.0484,
+      0.0121
+     ]
+    ]
+   },
+   "price_basis": {
+    "steps_upper": 8634,
+    "clock_stop_sets": 8
+   },
+   "child_cap_gib": 4.0,
+   "role": "THE CLINICALLY SIZED CLOT, STEP 3 (series Y_MM): the stadium clot (L 8 mm = 2.667 D0, G0 8.7 kPa, the LT law) planted 1 D0 upstream of the apex tip into MM_GATE's last state (U and p copied, Vs = v_bar in the clot, a cold start), 48.4 ms sim = 72.6 ms physical = 8.33 t_tr, chained.",
+   "expectation": "PRE-REGISTRATION. COPIED VERBATIM from research/designs/2026-11-09-case-y-mm-clot.md section 4 (lines 63 and 73-89) and Amendment 2.1 (lines 121-128; the amendment WINS where they differ). THIS CHILD: MM_LT, launch 2 (after /debug-run READY on the gate, started from the gate's tarball by --seed-from): it carries 'MM_LT' of section 4 and the scorer-card rule.\n\n**Q0 [RT08 #2]:** Q0 = MM_GATE's last Q_inlet, written on the scorer card. Every Q/Q0 below (CLOG, split, sealed \u039b) divides by it; no reader derives Q0 from the inlet pressure.\n\n**MM_LT** (physics 07 #5, numerics 05/06; SUSPECTED predictions):\n- **Predicted:** contact at 1-3 t_tr; **CLOG**, at about 65%; distal-face strain 22.3% (15.9-28.8%); core \u03bb1 \u2212 1 0.134 (0.09-0.19); no network rupture in the core; phase-field damage max DgCore \u2248 0.02 (sealed) and DgShell \u2264 0.12 (apex). The alternative is an apex split (Q/Q0 > 0.3).\n- **The verdicts [RT08 #1]:** CLOG needs Q/Q0 \u2264 0.05 over the final \u2265 2 t_tr AND a stalled clot (|V| + 2SE < 0.01 v\u0304, W_281's evidence form). SPLIT needs Q/Q0 > 0.3 with \u2265 2 pieces. Anything else at the end is UNDECIDED, never CLOG.\n- **A FAILING run looks like any of these:**\n  - the banner shows G \u2260 E1/2, or a stress scale off (a missing scale factor shows as ~25\u00d7 in strain);\n  - sealed core-median \u03bb1 \u2212 1 > 0.19 at \u0394p \u2264 P*;\n  - distal strain < 5% or > 40%;\n  - J \u2264 0.76;\n  - core network rupture (\u03bb1 \u2265 \u03bbc in core cells) while sealed [RT08 #3: the inlet bounds \u0394p \u2264 ~P*, so rev. 1's \"\u0394p < 2.2 P*\" clause was always true];\n  - any maxDg > 0.3 is flagged \"\u2113-limited (mesh)\", not read as material damage;\n  - a clot speed > 2v\u0304;\n  - sealed \u039b off (P*/G0)(1 \u2212 Q/Q0) by > 5%, with P* compared as total pressure on both sides;\n  - **A4:** the median dt over any 2 t_tr after contact below 1/10 of the pre-contact median (OI-100) \u2192 the child stops and the CE re-plans;\n  - a NaN, or a stall before contact with Rw > 0.5.\n- **Logged, not judged:** min(Q_inlet) (fanPressure clamps backflow, so any Q < 0 is reported, not guarded); class (B86 classes, A1\u2032: no contact means class 5, never \"clogged\").\n- **Mesh-limited, reported as such:** the lodged Q/Q0 leak and any wall sliding. At mm Da the 3-row gap carries ~1/5,000 of the micro gap flux (01 #8), so it measures the mesh, not the clot.\n- **The scorer card is written and committed before the MM_LT launch** (OI-90c).\n\n## Amendment 2.1 (CE, 2026-11-09, at build time, before any launch): case-engineer 10's findings\n\n1. **fanCurve syntax:** OF13 reads `fanCurve polynomial (P -R);` (coefficients in increasing power). 06's `((P 0) (-R 1))` would be fatal at construction.\n2. **The mesh:** the pinned cell size gives **138,770 cells**, not 155,730. The design assumed 100 cells/D0 along the flow; the pinned mesh has about 79. Cost and output scale by 0.891: MM_LT is 13-80 h, and output is 1.57 GiB.\n3. **\u03bd_sim = 2.07545e-9** (exact D_sim 58.333 \u00b5m). G0 sim 7.41 Pa.\n4. **G4** needs a magSqr(U) field function object feeding a surfaceFieldValue areaAverage. That makes two existing objects, one new object, and a helper.\n5. **MM_LT starts cold from the gate's state.** U and p are copied from MM_GATE's last write into MM_LT's 0/, Vs = v\u0304 is planted, and time starts at 0. The fields are the same state as \"planted on the hold's last write\". Only the time origin differs, and that origin is what lets restart_driver chain MM_LT's own sessions. **The verifier must show** that the solver rebuilds \u03c6 from the copied U at start (06 left this open) and that step 1's mass balance matches the gate's last step.\n6. **The drive readers** are confirmed at assess_case.py ~L4092, free_shell_timeseries.py L452-455 and s262_wideclot_compare.py L934-938.",
+   "_what_a_failing_run_looks_like": "**A FAILING run (design section 4):** the banner shows G != E1/2, or a stress scale off (a missing scale factor shows as ~25x in strain); sealed core-median lambda_1 - 1 > 0.19 at Delta p <= P*; distal strain < 5% or > 40%; J <= 0.76; core network rupture (lambda_1 >= lambda_c in core cells) while sealed; any maxDg > 0.3 is flagged 'l-limited (mesh)', not read as material damage; a clot speed > 2 v_bar; sealed Lambda off (P*/G0)(1 - Q/Q0) by > 5% (P* compared as total pressure on both sides); A4: the median dt over any 2 t_tr after contact below 1/10 of the pre-contact median (OI-100) -> the child stops and the CE re-plans; a NaN, or a stall before contact with Rw > 0.5; the copied fields refused at the start (log.mmStart).",
+   "_every_number_and_its_source": {
+    "inherited": "Every key not named below is W_281's (the Y plug 5a plasma and platelet keys, passive: platelet_transport_only, inlet density 0; adhesive_strength_pa 0.468 unused: a free clot, no bond; bond_hold_* inert without a bond; clot_erosion_rate 0 so clot_erosion_tau_pa is inert; time stepping, clotWallAdhesion with injury 0 and bonded 0). MM_LT equals MM_GATE in every physics key (create_cases.py y_mm_pairs_refusal).",
+    "skeleton_law_coeffs": "E1_pa 14.821760411032994 / E2_pa 8.850464981070852 = 17.4 / 10.39 kPa x stress ratio 0.0008518253109789077; D1 0.188, D2 0.261, kappa 0.98 (design section 2, 07 #3, fit to source 119). G = E1/2 = 7.411 Pa = 8.7 kPa x stress ratio (the solver refuses any other G). The label is the LT law of source 128; with E2/E1 0.60 it does NOT stiffen beyond geometry (design section 2).",
+    "k0p_m2": "1.3233024691358022e-17 = 3.5e-14 m2 x length ratio^2 (Da matched; source 23 p5 via W_281; design section 2). Homogeneous clot (core_shell false as W_281).",
+    "Gc_j_m2": "9.187645833333335e-05 = 5.547 J/m2 x stress ratio x length ratio (W_281's value, source 24 page unverified; design section 2 and 'The damage length').",
+    "time_scale": "0.6662239929172198 = L_r / U_r = 0.019444 / 0.029186 (design section 2 [RT08 #7]; the design prints 0.6662); networkViscosityTau written 0.000982014165559982 s = tau_v_s 1.474e-3 x S_t and networkReleaseTime 0.00021985391766268252 s = 3.3e-4 x S_t (read back from the written dictionary against the units derivation).",
+    "network_critical_stretch / network_damage_onset_stretch": "1.55 / 1.30 = W_281's: whole-blood lambda_c (source 62 p1765) and damage onset (source 54 p6) (design section 2, 07 #4).",
+    "inlet_pressure_m2_s2": "ABSENT on purpose: the inlet is the series' fanPressure (y_mm.drive; P 6.417e-3 m2/s2 = 6.738 Pa, R_fan 1.0706e10 s/m3); a per-child pressure would be silently inert and a reader that took it for p_in would be wrong (RT08 #2). Q0 is MM_GATE's last Q_inlet.",
+    "mm_role / mm_seed_child": "the role of the child and the child whose last state seeds it: MM_STEADY -> MM_GATE -> MM_LT, cold start, U and p copied, Vs = v_bar planted in the clot cells (Amendment 2.1 #5; scripts/y_gate/y_mm_start.py).",
+    "delta_t_s / max_delta_t_s": "5e-6 / 5e-5 s, W_281's (the series').",
+    "end_time_s": "0.04845 s = 48.4 ms (8.33 t_tr: the contact allowance 3 t_tr, B86 contacted at 2.6-2.9, + 5.33 t_tr; design section 3 [RT08 #1]; 72.6 ms physical) + the 0.05 ms margin.",
+    "write_interval_s": "0.0242 s = 484 dtMax: full writes at 24.2 and 48.4 ms (the output cap binds: restart sets 8 x one full write already carry ~1.5 GB).",
+    "write_schedule": "movie every 0.0022 s (44 dtMax = 0.379 t_tr; the divisors of 0.0484 s / dtMax = 968 that are >= 20: 22, 44, 88, 121, ...) on [0, 0.0484]: the last mark is the end minus the margin; be every 0.0121 s (242 dtMax) on [0, 0.0484].",
+    "wall_budget_h": "9.72 h = 34,992 s as W_281 (whole seconds; one session per stop).",
+    "price_basis": "steps_upper 8,634 = 6,561 (06 section 3: the upper end to contact + 2L/v_bar = 6.33 t_tr) x 8.33 / 6.33; clock_stop_sets 8 = 9 sessions (the upper cost 8,634 steps x 12.80 s x (138,770/76,330)^1.5 = 75 h at 9.72 h per session; 06 section 3 prices the lean mesh at 1.1-7.0 sessions and Amendment 2.1 #2 at 13-80 h on 138,770 cells). SUSPECTED: s/step under limitedLinearV and the mm binder mix are not measured.",
+    "child_cap_gib": "4.0 GiB: this child alone (DECISIONS D3, Alireza 2026-11-09). It is priced at 3.64 GiB on its schedule with every full write at the 24 B per component upper bound (146.5 / 104.6 x the measured 104.6 MB, verification 14 A2 of 20261018-2300-case-y-wide-clot-nofriction; 11 full sets: 3 main + 8 clock-stop), over the series' 3.0; the cadence is unchanged. The gate and the steady child keep 3.0, the batch cap stays 8.0."
+   }
   }
  ],
  "s25_paired_comparisons": [

@@ -926,6 +926,10 @@ def score_gates(card: dict, dirs: dict, out: list) -> dict:
 # ---- the dry runs (section 8; A5) -----------------------------------------------------------------------------------------
 def dry_checks(lg: dict, s: dict, drive: dict) -> dict:
     """lg: parse_log; s: {q_in, q_out, q_out1, q_out2, p_in, p_out} series."""
+    if drive.get("inlet") == "fanPressure":
+        # "p_in echoed" is a CONSTANT-inlet check. A fanPressure inlet (case Y_MM) carries p = P - R Q - 0.5 |U|^2, which moves with the flow, so there is no constant to echo and the
+        # card's Q0 / p_in belong to y_gate/y_mm_gates (G4 is the identity, G5 the flow): refused by name, never scored against a pinned value (08-red-team-reviewer #2).
+        raise Refused("dry_checks: the drive is a fanPressure inlet; its p_in is not a constant (score it with scripts/y_gate/y_mm_gates.py: G4 the identity, Q0 from the Y_MM scorer card)")
     chk, rep = {}, {}
     chk["no nan/inf"] = not lg["nan_lines"]
     chk["SPD"] = bool(lg["minor"]) and all(m is not None and m > 0 for m in lg["minor"])
@@ -2212,6 +2216,20 @@ def self_test(b85: Path) -> int:
                             capture_output=True, text=True).returncode
         check(rc == 0, f"main: the seated W_281 child scores with exit 0 (got {rc})")
         soft_self_test(tmp, check)
+        # the drive of a fanPressure child (case Y_MM, 08-red-team-reviewer #2): refused by name, on a fanPressure fixture; the unchanged drives still score
+        sys.path.insert(0, str(REPO / "cases/AM2020_planar_mural_detachment/scripts/y_gate"))
+        import y_mm_gates as ymm
+        fan = {"inlet": "fanPressure", "p_in_m2_s2": 6.35e-3, "lambda_dom": 0.9, "G_sim_Pa": 7.41}
+        try:
+            dry_checks(*st_dry(), fan)
+            check(False, "dry_checks: a fanPressure drive is REFUSED")
+        except Refused:
+            check(True, "dry_checks: a fanPressure drive is REFUSED (no constant p_in to echo)")
+        try:
+            load_card(ymm._card())
+            check(False, "load_card: a Y_MM scorer card is REFUSED by the wide-clot scorer")
+        except Refused:
+            check(True, "load_card: a Y_MM scorer card is REFUSED by the wide-clot scorer (it pins drives 35 / 281)")
     print(f"SELF-TEST: {'PASS' if not fails else 'FAIL (' + str(len(fails)) + ')'}")
     return 0 if not fails else 1
 

@@ -100,12 +100,16 @@ ONE_CORE_SESSIONS = {76: {1: ("B76_OFF_A",), 2: ("B76_OFF_B",),
                    86: {1: ("W_GATE_35", "W_GATE_281", "W_DRY_35", "W_DRY_281"), 3: ("W_281",),
                         # S28 R5 (design 2026-10-21-S28-torn-bound.md amendment 2.1 R5/R9; case-engineer S2): launch 4 is the 50-step RESTART PROBE (PROBE_LAUNCHES below), W_RS_281,
                         # restarted from the S27 cold run's tarball; launches 3 and 6 (the COLD plan-(A) runs) start only after it passes and is read.
-                        4: ("W_RS_281",), 6: ("W_281_SOFT",)}}
+                        4: ("W_RS_281",), 6: ("W_281_SOFT",)},
+                   # BATCH 87, the clinically sized clot at the Murray-law Y (design 2026-11-09-case-y-mm-clot.md rev. 2 + Amendment 2.1; case-engineer 11): TWO launches on the 1-core runtime, no reference library, in the generator's matrix
+                   # order. Launch 1 = MM_STEADY then MM_GATE (cold only; MM_GATE starts from MM_STEADY's field inside the launch); launch 2 = the MM_LT chain (RESTART_OPTIONAL and SEED_LAUNCHES: session 1 seeded from launch 1's tarball, every later
+                   # session restarted from the previous one), ONLY AFTER /debug-run SAYS READY ON LAUNCH 1.
+                   87: {1: ("MM_STEADY", "MM_GATE"), 2: ("MM_LT",)}}
 # SESSION_SHARERS: two children that MUST run in the SAME cold launch (one Colab session, hence one CPU by construction): BATCH 83's continuous arm and the restarted arm's leg 1 (BATCH 82 was VOID because leg 1 ran on an AMD EPYC and
 # the continuous arm, run in another session, on an Intel Xeon). Each must be in exactly one cold launch, the same one; a restart launch is not a cold launch.
 SESSION_SHARERS = {83: ("Y80_RT_A", "Y80_RT86_B")}
 ONE_CORE_ONE_SESSION = (78, 79)
-ONE_CORE_LIBRARY_LAUNCHES = {76: {1: ["baseline"], 2: [], 3: []}, 78: {1: ["baseline"]}, 79: {1: []}, 80: {1: [], 2: []}, 81: {1: [], 2: []}, 82: {1: [], 2: []}, 83: {1: [], 2: []}, 84: {1: [], 2: []}, 86: {1: [], 3: [], 4: [], 6: []}}
+ONE_CORE_LIBRARY_LAUNCHES = {76: {1: ["baseline"], 2: [], 3: []}, 78: {1: ["baseline"]}, 79: {1: []}, 80: {1: [], 2: []}, 81: {1: [], 2: []}, 82: {1: [], 2: []}, 83: {1: [], 2: []}, 84: {1: [], 2: []}, 86: {1: [], 3: [], 4: [], 6: []}, 87: {1: [], 2: []}}
 # A launch that IS a restart (the runner's --restart-from, RESTART_FROM in the notebook): its children are children of an EARLIER launch of the same batch, so it is exempt from "the launches partition the batch".
 # The notebook's own RESTART_LAUNCHES (inside the launch_plan block, where launch_plan reads it) must be this dict.
 RESTART_LAUNCHES = {80: (2,), 82: (2,), 83: (2,)}
@@ -122,7 +126,10 @@ PROBE_LAUNCHES = {86: (4,)}
 STAGED = (81,)
 # RESTART_OPTIONAL: the launches of a CHAIN of sessions: each is run once per session, cold (RESTART_FROM empty) for session 1 and restarted for every later one; launch_plan accepts both. The notebook's own
 # RESTART_OPTIONAL (inside the launch_plan block) must be this dict. A launch here is NOT a RESTART_LAUNCH (those are children of an EARLIER launch).
-RESTART_OPTIONAL = {81: (1, 2), 86: (3, 6)}
+RESTART_OPTIONAL = {81: (1, 2), 86: (3, 6), 87: (2,)}
+# SEED_LAUNCHES (Y_MM, BATCH 87): the launches whose FIRST session is a SEEDED cold start (the runner's --seed-from; SEED_FROM in the notebook): launch_plan needs exactly one of SEED_FROM / RESTART_FROM there and refuses SEED_FROM elsewhere.
+# The notebook's own SEED_LAUNCHES (inside the launch_plan block) must be this dict.
+SEED_LAUNCHES = {87: (2,)}
 # RETIRED: the batches whose children left the live controls (BATCH 85, the S26.1 smoke: its S261_* children were removed, DECISIONS 2026-10-19). The notebook's RETIRED_BATCHES must name exactly these; the children are DERIVED from the notebook's own
 # BATCHES entry (not spelt here), and none may be in the controls; a retired batch is in no live table and launch_plan refuses it.
 RETIRED = (85,)
@@ -130,6 +137,7 @@ WIDE_BATCH = 86      # the wide clot in the Y without friction: its gate / dry-r
 WIDE_CHAIN_LAUNCHES = (3, 6)      # the production chains in the controls' order of modulus (W_281, then its 10x softer child W_281_SOFT); the probe is launch 4
 RESTART_ASSEMBLY = "(['--restart-from', RESTART_FROM] if RESTART_FROM else [])"      # how the notebook appends the flag after launch_plan; the restarted builds below mirror it
 FAKE_RESTART = "/content/drive/MyDrive/launch1/case-after-run-FAKE.tar.gz"
+FAKE_SEED = "/content/drive/MyDrive/launch1/case-after-run-FAKE-GATE.tar.gz"      # Y_MM: the tarball of the session that ran MM_GATE, the seeded start of MM_LT (--seed-from)
 FAKE_SOLVER = "/content/openfoam-blood-ref/user-applications/phaseClotAxisymmetricFluid"
 FAKE_BASE = ["--package", "/content/package.zip", "--repo-digest", "0" * 64]
 
@@ -289,6 +297,8 @@ def check_launches(cell: str, controls: Path = CONTROLS, selected: int | None = 
         raise LaunchError(f"the notebook's STAGED_BATCHES {tuple(names['STAGED_BATCHES'])!r} is not the selector's STAGED {STAGED!r}: a staged batch could be selected as the default, or an unstaged one held back")
     if fn.get("RESTART_OPTIONAL") != RESTART_OPTIONAL:
         raise LaunchError(f"the notebook's RESTART_OPTIONAL {fn.get('RESTART_OPTIONAL')!r} is not the selector's {RESTART_OPTIONAL!r}: a chain launch would be refused a RESTART_FROM, or accept none")
+    if fn.get("SEED_LAUNCHES") != SEED_LAUNCHES:
+        raise LaunchError(f"the notebook's SEED_LAUNCHES {fn.get('SEED_LAUNCHES')!r} is not the selector's {SEED_LAUNCHES!r}: a seeded start (MM_LT from the gate) would be run unseeded, or refused its seed")
     if fn.get("PROBE_LAUNCHES") != PROBE_LAUNCHES:
         raise LaunchError(f"the notebook's PROBE_LAUNCHES {fn.get('PROBE_LAUNCHES')!r} is not the selector's {PROBE_LAUNCHES!r}: a restart probe would be run cold, or a cold launch refused a RESTART_FROM")
     known_ids = known
@@ -378,9 +388,11 @@ def check_launches(cell: str, controls: Path = CONTROLS, selected: int | None = 
         concurrency = names["LAUNCH_CONCURRENCY"].get(b, names["CONCURRENCY"])
         for lnum in sorted(launches.get(b, {1: None})):
             lines: list = []
+            seeded = lnum in SEED_LAUNCHES.get(b, ())      # Y_MM: session 1 of this chain is a SEEDED cold start (SEED_FROM), refused without it
             try:
                 plan = fn["launch_plan"](b, lnum, batches, launches, by_batch, by_launch, concurrency, say=lines.append, one_core=one_core,
-                                         restart_from=FAKE_RESTART if lnum in RESTART_LAUNCHES.get(b, ()) or lnum in PROBE_LAUNCHES.get(b, ()) else "")
+                                         restart_from=FAKE_RESTART if lnum in RESTART_LAUNCHES.get(b, ()) or lnum in PROBE_LAUNCHES.get(b, ()) else "",
+                                         seed_from=FAKE_SEED if seeded else "")
             except ValueError as error:
                 raise LaunchError(f"BATCH {b} launch {lnum}: the notebook refuses it: {error}")
             if not plan["only"].split():
@@ -391,6 +403,14 @@ def check_launches(cell: str, controls: Path = CONTROLS, selected: int | None = 
             extra = fn["library_args"](plan["library"], FAKE_SOLVER) if plan["library"] else []
             argv = fn["runner_argv"]("/content/project/cases/AM2020_planar_mural_detachment/scripts/run_main_case_colab.py",
                                      "20261008-000000-am2020-main-case", FAKE_BASE + extra + plan["runner_args"], plan["only"])
+            if seeded:
+                try:
+                    fn["launch_plan"](b, lnum, batches, launches, by_batch, by_launch, concurrency, say=lambda _l: None, one_core=one_core, restart_from="", seed_from="")
+                except ValueError:
+                    pass
+                else:
+                    raise LaunchError(f"BATCH {b} launch {lnum} is a SEEDED start (SEED_LAUNCHES) and launch_plan ACCEPTED it with SEED_FROM and RESTART_FROM both empty: MM_LT would start with no gate state")
+                argv = argv + ["--seed-from", FAKE_SEED]
             probe = lnum in PROBE_LAUNCHES.get(b, ())
             if probe:
                 # S28 R5: a restart probe REQUIRES its tarball. The cold build is refused by launch_plan, and the restarted build carries the flag exactly as the notebook appends it.
@@ -402,6 +422,8 @@ def check_launches(cell: str, controls: Path = CONTROLS, selected: int | None = 
                     raise LaunchError(f"BATCH {b} launch {lnum} is a RESTART PROBE (PROBE_LAUNCHES) and launch_plan ACCEPTED it with RESTART_FROM empty: it would run cold and wait for a step stop that never comes")
                 argv = argv + ["--restart-from", FAKE_RESTART]
             args = runner_accepts(argv, controls)
+            if seeded and args.seed_from != FAKE_SEED:
+                raise LaunchError(f"BATCH {b} launch {lnum}: the runner reads --seed-from {args.seed_from!r}, not {FAKE_SEED!r}")
             if probe and args.restart_from != FAKE_RESTART:
                 raise LaunchError(f"BATCH {b} launch {lnum}: the runner reads --restart-from {args.restart_from!r}, not {FAKE_RESTART!r}")
             if args.only.strip() != plan["only"]:
@@ -873,7 +895,7 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 72) -> list:
         ("BATCH 81 given a reference library by launch", lambda: check_launches(
             mutate(cell, r"^    \(78, 1\): True,", "    (78, 1): True,\n    (81, 1): True,"), controls, selected), "which REFERENCE_LIBRARY_BY_BATCH does not"),
         ("the notebook's RESTART_OPTIONAL drops launch 2 (the YS850 chain could not be restarted)", lambda: check_launches(
-            _replace_all(cell, "RESTART_OPTIONAL = {81: (1, 2), 86: (3, 6)}", "RESTART_OPTIONAL = {81: (1,), 86: (3, 6)}", 1), controls, selected), "RESTART_OPTIONAL"),
+            _replace_all(cell, "RESTART_OPTIONAL = {81: (1, 2), 86: (3, 6), 87: (2,)}", "RESTART_OPTIONAL = {81: (1,), 86: (3, 6), 87: (2,)}", 1), controls, selected), "RESTART_OPTIONAL"),
         ("a restarted BATCH 81 launch that does not say it is a restart", lambda: check_launches(
             _replace_all(cell, "a RESTARTED session from {restart_from}", "a session from {restart_from}", 1), controls, selected), "RESTARTED session from the tarball"),
         ("a cold BATCH 81 launch that does not say it is a cold start", lambda: check_launches(
@@ -1001,9 +1023,9 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 72) -> list:
         ("BATCH 86 at LAUNCH 7", lambda: fn_launch80(cell, 7, controls, batch=86), "has launches [1, 3, 4, 6]"),
         ("BATCH 86 at CONCURRENCY 2", lambda: fn_launch80(cell, 1, controls, batch=86, concurrency=2), "CONCURRENCY must be 1"),
         ("the notebook's RESTART_OPTIONAL drops BATCH 86 launch 3 (the W_281 chain could not be restarted)", lambda: check_launches(
-            _replace_all(cell, "RESTART_OPTIONAL = {81: (1, 2), 86: (3, 6)}", "RESTART_OPTIONAL = {81: (1, 2), 86: (6,)}", 1), controls, selected), "RESTART_OPTIONAL"),
+            _replace_all(cell, "RESTART_OPTIONAL = {81: (1, 2), 86: (3, 6), 87: (2,)}", "RESTART_OPTIONAL = {81: (1, 2), 86: (6,), 87: (2,)}", 1), controls, selected), "RESTART_OPTIONAL"),
         ("the notebook's RESTART_OPTIONAL drops BATCH 86 launch 6 (the soft chain could not be restarted)", lambda: check_launches(
-            _replace_all(cell, "RESTART_OPTIONAL = {81: (1, 2), 86: (3, 6)}", "RESTART_OPTIONAL = {81: (1, 2), 86: (3,)}", 1), controls, selected), "RESTART_OPTIONAL"),
+            _replace_all(cell, "RESTART_OPTIONAL = {81: (1, 2), 86: (3, 6), 87: (2,)}", "RESTART_OPTIONAL = {81: (1, 2), 86: (3,), 87: (2,)}", 1), controls, selected), "RESTART_OPTIONAL"),
         ("a restarted BATCH 86 chain session that does not say it is a restart", lambda: check_launches(
             _replace_all(cell, "a RESTARTED chain session from {restart_from}", "a chain session from {restart_from}", 1), controls, selected), "RESTARTED session from the tarball"),
         ("a cold BATCH 86 chain session that does not say it is a cold start", lambda: check_launches(

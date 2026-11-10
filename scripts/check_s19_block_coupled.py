@@ -230,6 +230,16 @@ SOURCE_MUTATIONS = [
     ("S19a log loses numericPeakGB (CE, verification 05)",
      [('            << " numericPeakGB=" << st.numericPeakGB\n', "")],
      "S19a log carries G6's and G9's keys"),
+    # Y_MM (design 2026-11-09-case-y-mm-clot section 1): p admitted by class, so fanPressure passes.
+    ("Y_MM: the p test is the type-name string again",
+     [("!isA<fixedValueFvPatchScalarField>(pp)", 'pp.type() != "fixedValue"')],
+     "Y_MM: p is admitted if derived from fixedValue, or zeroGradient"),
+    ("Y_MM: the fixedValue-derived clause removed",
+     [("!isA<fixedValueFvPatchScalarField>(pp) && ", "")],
+     "Y_MM: p is admitted if derived from fixedValue, or zeroGradient"),
+    ("Y_MM: zeroGradient p no longer admitted",
+     [(' && pp.type() != "zeroGradient"', "")],
+     "Y_MM: p is admitted if derived from fixedValue, or zeroGradient"),
     # S19b section 3: the switch, its refusals and the new log keys.
     # S21: the default, value-refusal, outside-key and config-echo mutations
     # retired with their pins (hunks b15, c38, c39, c43 above).
@@ -619,6 +629,9 @@ def source_pins(src: str | None = None, ktext: str | None = None) -> list[str]:
         ("lagged non-orthogonal correction refused", "blockCoupledlagsthenon-orthogonal"),
         ("run-time bond refusal", "blockCoupledisforfreeclots"),
         ("UMFPACK status refusal", "UMFPACKstatus"),
+        ("Y_MM: p is admitted if derived from fixedValue, or zeroGradient",
+         'if(!isA<fixedValueFvPatchScalarField>(pp)&&pp.type()!="zeroGradient")'
+         '{FatalErrorInFunction<<"momentumPressureCouplingblockCoupled:ponpatch"'),
         ("R3 refused under segregated", "momentumPressureCouplingblockCoupled:R3isunstable"),
         ("R3 boundary weights zeroed", "blockCoupled::r3ZeroBoundaryWeights(coef.bNu3w);"),
         ("F16: R3's diagonal in A_s of the face inverse, R3 only",

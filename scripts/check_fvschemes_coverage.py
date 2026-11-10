@@ -194,9 +194,10 @@ def generated_schemes(target: Path):
 
     tmp = Path(tempfile.mkdtemp(prefix="fvschemes-check-"))
     try:
-        scratch = tmp / target.name
+        # The whole cases/ tree: the main-case generator reads its sibling gates.
+        scratch = tmp / target.parent.name / target.name
         shutil.copytree(
-            target, scratch,
+            target.parent, scratch.parent,
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "runs",
                                           "postProcessing", "log.*"),
         )
@@ -249,6 +250,15 @@ def application_of(fv_schemes: Path) -> str:
         return app.group(1)
     solver = re.search(r"^\s*solver\s+(\S+)\s*;", text, re.M)
     return solver.group(1) if solver else "phaseClotAxisymmetricFluid"
+
+
+# STOCK OPENFOAM-13 MODULES, whose source is not in this repo. Pinned from the
+# OpenFOAM-13 source (re-read 2026-11-10). incompressibleFluid asks only for
+# div(phi,U), at momentumPredictor.C:38 `fvm::div(phi, U)`. Its
+# correctPressure.C:93 fvc::div(phiHbyA) is a bare surface integral, and
+# laminar linearViscousStress.C:82/108 uses fvc::dotInterpolate, not a div
+# scheme. The steady Y_MM child (mm_role steady) is the only case that runs it.
+STOCK_REQUESTS = {"incompressibleFluid": {"div(phi,U)"}}
 
 
 def requests_by_application(root: Path) -> tuple[dict, list[str]]:
@@ -386,8 +396,22 @@ def self_test(solver: Path) -> int:
         print("  FAIL the anchor for the direct-lookup case is gone; fix this test")
         cases.append(False)
 
+    # The stock steady child: its `default none` dictionary must name div(phi,U).
+    steady = "divSchemes\n{\n    default none;\n    div(phi,U) bounded Gauss limitedLinearV 1;\n}\n"
+    for label, text, expect_missing in (
+            ("a stock incompressibleFluid case with div(phi,U) passes", steady, False),
+            ("... and one without it is caught", steady.replace("div(phi,U)", "div(phiX,U)"), True)):
+        with tempfile.NamedTemporaryFile("w", delete=False) as handle:
+            handle.write(text)
+            path = Path(handle.name)
+        entries, _ = scan_case(path)
+        path.unlink()
+        ok = bool(STOCK_REQUESTS["incompressibleFluid"] - entries) == expect_missing
+        cases.append(ok)
+        print(f"  {'ok  ' if ok else 'FAIL'} {label}")
+
     blanked = blank_cpp_comments(source)
-    offsets = len(blanked) == len(source) and blanked.count("\n") == source.count("\n")
+    offsets =len(blanked) == len(source) and blanked.count("\n") == source.count("\n")
     cases.append(offsets)
     print(f"  {'ok  ' if offsets else 'FAIL'} line numbers are preserved")
 
@@ -408,6 +432,8 @@ def main() -> int:
         return self_test(source)
 
     by_app, problems = requests_by_application(root)
+    for name, requested in STOCK_REQUESTS.items():
+        by_app.setdefault(name, requested)
     for name in sorted(by_app):
         print(f"{name} requests div schemes: {sorted(by_app[name]) or '(none)'}")
 
@@ -430,7 +456,19 @@ def main() -> int:
         if not target.is_dir():
             print(f"check_fvschemes_coverage.py: not a directory: {target}")
             return 2
-        found = sorted(target.glob("**/system/fvSchemes"))
+        # runs/ on disk is whatever was generated last, not what ships: the
+        # workspace's was 128 children from 2026-09-05, and Y_MM's stock-solver
+        # child passed here unchecked while a fresh clone failed. With a
+        # generator and a template, check the template plus the generated set.
+        found = sorted(p for p in target.glob("**/system/fvSchemes")
+                       if "runs" not in p.relative_to(target).parts)
+        if found and (target / "scripts" / "create_cases.py").is_file():
+            generated = generated_schemes(target)
+            if generated is None:
+                print(f"check_fvschemes_coverage.py: {target} generator produced no fvSchemes")
+                return 2
+            print(f"{target.name}: generated {len(generated)} fvSchemes to check")
+            found += generated
         if not found:
             # The gate cases have no fvSchemes on disk: scripts/create_cases.py
             # writes system/ at run time. That is precisely why nothing offline

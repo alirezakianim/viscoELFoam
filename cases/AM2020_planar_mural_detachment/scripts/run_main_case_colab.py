@@ -822,6 +822,40 @@ def stage_restart(restart_from: str, child_ids: list, driver_path: Path, dest: P
     return {"restart_from": restart_from, "source": str(source), "chosen": chosen, "extracted": extracted}
 
 
+def stage_seed(seed_from: str, restarting: bool, child_ids: list, controls: Path, starter_path: Path, dest: Path):
+    """Y_MM (design 2026-11-09-case-y-mm-clot.md Amendment 2.1 #5). A selected child whose controls name `mm_seed_child` (MM_GATE from MM_STEADY, MM_LT from MM_GATE) COLD-STARTS from that child's last
+    state. When the seed child is selected in the SAME launch, Allrun reads it from runs/ and nothing is staged here. When it is not (MM_LT alone: the gate ran in an earlier session),
+    `seed_from` is that session's case-after-run-*.tar.gz (its last usable state is extracted into dest/<seed child>/: y_mm_start.extract_from_tarball) or a directory laid out dest-style;
+    it is REQUIRED then (refused here, at minute 3, not by Allrun after the compile) and REFUSED when nothing needs it (it would be silently inert). A RESTART session (restarting) takes its
+    state from the child's own write, which supersedes the seed: --seed-from is refused with it. Exports AM2020_SEED_FROM for Allrun. -> the record, or None when no seed is staged."""
+    starter = load_module("y_mm_start_for_runner", starter_path)
+    needed = starter.needed_seeds(child_ids, controls)
+    if restarting:
+        if seed_from:
+            raise RuntimeError("--seed-from together with --restart-from: a restart takes its state from the child's own write, so the seed would be silently inert")
+        return None
+    if needed and not seed_from:
+        raise RuntimeError(f"the selected children {child_ids} are seeded from {sorted(needed)}, which this launch does not run: pass --seed-from <the session's case-after-run tarball that ran it>")
+    if seed_from and not needed:
+        raise RuntimeError(f"--seed-from {seed_from!r} is given but no selected child {child_ids} is seeded from outside this launch: it would be silently inert")
+    if not needed:
+        return None
+    src = Path(seed_from)
+    try:
+        if src.is_file():
+            records = {child: starter.extract_from_tarball(src, child, role, dest) for child, role in needed.items()}
+            source = dest
+        elif src.is_dir():
+            records = {child: {"directory": str(src / child), "state": starter.pick_source(src / child, role).name} for child, role in needed.items()}
+            source = src
+        else:
+            raise RuntimeError(f"--seed-from {seed_from!r} is neither a tarball nor a directory")
+    except starter.StartError as error:
+        raise RuntimeError(f"Y_MM seed: {error}") from error
+    os.environ["AM2020_SEED_FROM"] = str(source)
+    return {"seed_from": seed_from, "source": str(source), "needed": needed, "records": records}
+
+
 def reference_libraries_needed(series_filter: str, controls: Path) -> set:
     """The solver_library names of the children this launch will build (all of them with no
     filter), read from the controls. A child is selected by its id or its series, as Allrun and
@@ -1032,6 +1066,13 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--seed-from", default="",
+        help=(
+            "Y_MM (Amendment 2.1 #5): the case-after-run-*.tar.gz of the session that ran the child whose last state seeds a selected child (MM_LT from MM_GATE). Required when a selected child is "
+            "seeded from a child this launch does not run, refused otherwise and with --restart-from. Empty (the default) seeds from this session's runs/ (MM_GATE from MM_STEADY) or not at all."
+        ),
+    )
+    parser.add_argument(
         "--restart-from", default="",
         help=(
             "S25 (OI-65): restart every selected child from its last FULL write (restart_driver.py; never "
@@ -1150,6 +1191,17 @@ def main() -> int:
                 CONTENT / "restart_source")
             result["restart"] = restart_record
             print(f"[main-case] S25: restarting from {restart_record['chosen']} ({restart_record['source']})", flush=True)
+        # Y_MM: the seed of a clot child (a cold start from another child's last state), staged like a restart and refused where it would be inert (stage_seed)
+        os.environ.pop("AM2020_SEED_FROM", None)
+        seed_record = stage_seed(
+            args.seed_from, bool(args.restart_from),
+            selected_child_ids(series_filter, PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment" / "constant" / "mainCaseControls.json"),
+            PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment" / "constant" / "mainCaseControls.json",
+            PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment" / "scripts" / "y_gate" / "y_mm_start.py",
+            CONTENT / "seed_source")
+        if seed_record:
+            result["seed"] = seed_record
+            print(f"[main-case] Y_MM: seeding from {seed_record['needed']} ({seed_record['source']})", flush=True)
         s22_env = s22_mkl_environment(args.mkl_threads, args.mkl_cbwr.strip())
         result["s22_mkl_installed"] = s22_env["mkl_installed"]
         solver = PROJECT_LOCAL / "user-applications" / "phaseClotAxisymmetricFluid"

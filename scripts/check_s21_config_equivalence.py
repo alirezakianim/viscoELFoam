@@ -396,7 +396,8 @@ def difflines(a: Path, b: Path):
 def check_new_all(new_runs):
     bad = []
     for d in sorted(p for p in new_runs.iterdir() if p.is_dir()):
-        text = (d / "constant" / "phaseClotProperties").read_text()
+        stock = '"mm_role": "steady"' in (d / "child.json").read_text()   # the stock-solver steady child has no clot dictionary
+        text = "" if stock else (d / "constant" / "phaseClotProperties").read_text()
         for key in sorted(GONE):
             if re.search(rf"\b{key}\b", text):
                 bad.append(f"{d.name}: dictionary contains {key}")

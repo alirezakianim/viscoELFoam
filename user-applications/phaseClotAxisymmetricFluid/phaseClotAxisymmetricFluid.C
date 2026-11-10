@@ -16435,13 +16435,15 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
                 << fp.name() << " is coupled; the block is serial over this "
                 << "series' patches (S19 section 2)." << exit(FatalError);
         }
-        if (pp.type() != "fixedValue" && pp.type() != "zeroGradient")
+        // Any fixedValue-derived p (fanPressure included) has fixedValue's coefficients, which are all the block reads.
+        if (!isA<fixedValueFvPatchScalarField>(pp) && pp.type() != "zeroGradient")
         {
             FatalErrorInFunction
                 << "momentumPressureCoupling blockCoupled: p on patch "
                 << fp.name() << " is " << pp.type() << "; the block's "
-                << "continuity face takes fixedValue or zeroGradient p only "
-                << "(S19 section 2 boundary table)." << exit(FatalError);
+                << "continuity face takes p derived from fixedValue, or "
+                << "zeroGradient p, only (S19 section 2 boundary table)."
+                << exit(FatalError);
         }
         if
         (

@@ -65,10 +65,14 @@ fi
 
 run_child() {
     local child_id="$1"
-    local case setup_code
+    local case setup_code mm_steady
     case="$gate/runs/$child_id"
 
     setup_code=0
+    # Y_MM (design 2026-11-09-case-y-mm-clot.md): the steady child is a STOCK-solver case (child.json mm_role "steady": foamRun runs `solver incompressibleFluid` from its controlDict). It has no clot
+    # fields, so the cell-centre writes, the clot initialiser and the content seeding below are skipped for it; its mesh gate, solver and log are the other children's. Every other child: mm_steady 0.
+    mm_steady=0
+    if grep -q '"mm_role": "steady"' "$case/child.json" 2>/dev/null; then mm_steady=1; fi
     ( cd "$case" && blockMesh > log.blockMesh 2>&1 ) || setup_code=$?
     # THE THROAT IS APPLIED HERE, BETWEEN blockMesh AND EVERYTHING ELSE.
     # apply_throat.py scales every point in y by H(x)/H, so it must run
@@ -90,6 +94,7 @@ run_child() {
     if [ "$setup_code" -eq 0 ] && [ -f "$case/constant/yGate.json" ]; then
         ( cd "$case" && python3 "$gate/scripts/y_gate/y_mesh_gate.py" . --blockmesh-exit "$setup_code" > log.yMeshGate 2>&1 ) || setup_code=$?
     fi
+    if [ "$mm_steady" -eq 0 ]; then
     [ "$setup_code" -eq 0 ] && ( cd "$case" && postProcess -func writeCellCentres -time 0 > log.writeCellCentres 2>&1 ) || setup_code=$?
     [ "$setup_code" -eq 0 ] && ( cd "$case" && postProcess -func writeCellVolumes -time 0 > log.writeCellVolumes 2>&1 ) || setup_code=$?
     # The Y gate has no clot: its own initialiser (c = +1 everywhere); every other child runs the mural gate's.
@@ -107,6 +112,20 @@ run_child() {
     # constant/throatProfile.json exists only for throat children; for every other child this is a no-op.
     if [ "$setup_code" -eq 0 ] && [ -f "$case/constant/seedTheta.json" ]; then
         ( cd "$case" && python3 "$gate/scripts/seed_theta_peak.py" . > log.seedThetaPeak 2>&1 ) || setup_code=$?
+    fi
+    fi
+    # Y_MM (design 2026-11-09-case-y-mm-clot.md Amendment 2.1 #5): a child whose child.json names mm_seed_child (the gate and the clot child of the Y_MM series) COLD-STARTS from another child's last state:
+    # scripts/y_gate/y_mm_start.py copies U and p (the source's own tokens) from <source>/<mm_seed_child>/<last usable time> into 0/ and, for the clot child, plants Vs = v_bar in the clot
+    # cells. The source is $AM2020_SEED_FROM (the runner's --seed-from: an earlier session's tarball, its seed state extracted there) or, unset, THIS session's runs/ (the gate from the steady child,
+    # serial: at AM2020_CONCURRENCY > 1 the seed child may still be running, so that is refused). Exit 2 (no usable source state), 3 (size or units mismatch) or 4 (bad input) is a setup failure:
+    # the child is NOT solved. A RESTART session (AM2020_RESTART_FROM set) takes its state from the child's own write, which supersedes the seed: no seeding then. Every other child: a no-op.
+    if [ "$setup_code" -eq 0 ] && [ -z "${AM2020_RESTART_FROM:-}" ] && grep -q '"mm_seed_child"' "$case/child.json" 2>/dev/null; then
+        if [ -z "${AM2020_SEED_FROM:-}" ] && [ "$jobs_max" -gt 1 ]; then
+            echo "y_mm_start: the seed child's state is read from runs/ and AM2020_CONCURRENCY is $jobs_max: the seed child may still be running" > "$case/log.mmStart"
+            setup_code=4
+        else
+            ( cd "$case" && python3 "$gate/scripts/y_gate/y_mm_start.py" . --source "${AM2020_SEED_FROM:-$gate/runs}" > log.mmStart 2>&1 ) || setup_code=$?
+        fi
     fi
     # S25 section 2C (OI-65): THE RESTART DRIVER. AM2020_RESTART_FROM is exported by the runner only for
     # --restart-from and names a directory <child>/<time dirs>, constant/, system/ (a previous session's
@@ -210,15 +229,18 @@ run_child() {
       # console is readable too. Serial output is left byte-identical: no
       # extra pipeline stage at all, rather than a pass-through `cat` that
       # would add block buffering to a stream that currently flushes.
+      # Y_MM's stock steady child logs to log.foamRun (the name y_mm_gates.py reads for it); every other child: log.phaseClotAxisymmetricFluid, unchanged.
+      solver_log=log.phaseClotAxisymmetricFluid
+      [ "$mm_steady" -eq 1 ] && solver_log=log.foamRun
       # ${PIPESTATUS[0]} is read inside each branch, immediately after its own
       # pipeline, so it is always foamRun's status and never awk's.
       if [ "$jobs_max" -gt 1 ]; then
-        foamRun 2>&1 | tee log.phaseClotAxisymmetricFluid | grep --line-buffered -E \
+        foamRun 2>&1 | tee "$solver_log" | grep --line-buffered -E \
           '^Time =|^deltaT =|PHASE_CLOT_FSI |PHASE_CLOT_COST|PHASE_CLOT_DEBOND|PHASE_CLOT_RELEASED|PHASE_CLOT_BODY_VELOCITY|PHASE_CLOT_SKELETON_DIVERGED|PHASE_CLOT_SKELETON_TERMINAL|PHASE_CLOT_MATERIAL_VELOCITY|PHASE_CLOT_DETACHMENT|^ExecutionTime =|^End$' \
           | awk -v id="$child_id" '{ print "[" id "] " $0; fflush() }'
         code=${PIPESTATUS[0]}
       else
-        foamRun 2>&1 | tee log.phaseClotAxisymmetricFluid | grep --line-buffered -E \
+        foamRun 2>&1 | tee "$solver_log" | grep --line-buffered -E \
           '^Time =|^deltaT =|PHASE_CLOT_FSI |PHASE_CLOT_COST|PHASE_CLOT_DEBOND|PHASE_CLOT_RELEASED|PHASE_CLOT_BODY_VELOCITY|PHASE_CLOT_SKELETON_DIVERGED|PHASE_CLOT_SKELETON_TERMINAL|PHASE_CLOT_MATERIAL_VELOCITY|PHASE_CLOT_DETACHMENT|^ExecutionTime =|^End$'
         code=${PIPESTATUS[0]}
       fi

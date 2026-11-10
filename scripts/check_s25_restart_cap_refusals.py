@@ -192,7 +192,7 @@ def P_cases_time_scale(f):
 
     def walk(o):
         if isinstance(o, dict):
-            if "child_id" in o or ("id" in o and "series" not in o):
+            if ("child_id" in o or ("id" in o and "series" not in o)) and o.get("mm_role") != "steady":      # Y_MM's steady child runs the stock solver: no clot dictionary, no timeScale
                 ts = o.get("time_scale")
                 if not (isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts > 0):
                     bad.append(o.get("child_id") or o.get("id"))
@@ -268,9 +268,21 @@ def cases_mut(f):
     return {**f, "J": json.dumps(j)}
 
 
+def cases_mut_mm(f):
+    j = json.loads(f["J"])
+    hit = [ch for ch in j["children"] if ch.get("child_id") == "MM_GATE"]
+    assert len(hit) == 1, "no MM_GATE child to plant the negative on"
+    hit[0].pop("time_scale")
+    return {**f, "J": json.dumps(j)}
+
+
+TIME_SCALE_PROPS = [("every child states a positive time_scale", P_cases_time_scale, cases_mut),
+                    ("a y_mm clot child (MM_GATE) states a positive time_scale: only the steady stock child is exempt", P_cases_time_scale, cases_mut_mm)]
+
+
 def run(f, label):
     bad = 0
-    for name, pred, _ in PROPS + [("every child states a positive time_scale", P_cases_time_scale, cases_mut)]:
+    for name, pred, _ in PROPS + TIME_SCALE_PROPS:
         try:
             pred(f)
             print(f"PASS {label}{name}")
@@ -284,7 +296,7 @@ def main():
     f = files()
     bad = run(f, "")
     if "--self-test" not in sys.argv:
-        print(f"check_s25_restart_cap_refusals: {'FAIL' if bad else 'OK'} ({len(PROPS) + 1} properties, {bad} failed)")
+        print(f"check_s25_restart_cap_refusals: {'FAIL' if bad else 'OK'} ({len(PROPS) + len(TIME_SCALE_PROPS)} properties, {bad} failed)")
         return 1 if bad else 0
     if bad:
         print("self-test needs a passing live tree")
@@ -298,7 +310,7 @@ def main():
         except AssertionError as e:
             miss += 1
             print(f"SELF-TEST FAIL: no-op control broke {name}: {e}")
-    for name, pred, mut in PROPS + [("every child states a positive time_scale", P_cases_time_scale, cases_mut)]:
+    for name, pred, mut in PROPS + TIME_SCALE_PROPS:
         try:
             g = mut(f)
         except AssertionError as e:

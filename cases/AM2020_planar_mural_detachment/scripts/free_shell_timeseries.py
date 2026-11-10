@@ -441,18 +441,34 @@ def field_states(case: Path, mesh: Mesh) -> list[dict]:
     return sorted(states, key=lambda s: s["time_s"])
 
 
+def drive_of(case: Path, child: dict, card: dict | None = None) -> tuple[float, float]:
+    """(dp, q0) of the case: the drive the solver RAN. 0/p inlet fixedValue (child.json does not carry it; batch 63, 2026-10-03): q0 scales the recorded reference with dp. A fanPressure inlet (case
+    Y_MM) has no pinned value to scale: dp and Q0 are the SCORER CARD's (y_gate/y_mm_gates.fan_drive), and without a filled card the case is REFUSED (y_mm_gates.Refused), never read at 9e-15."""
+    p_text = (case / "0" / "p").read_text()
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "y_gate"))
+    import y_mm_gates
+    if y_mm_gates.inlet_is_fan(p_text):
+        d = y_mm_gates.fan_drive(card, p_text)
+        return d["p_in_m2_s2"], d["q0_m3_s"]
+    _m = re.search(r"inlet\s*\{[^}]*?value\s+uniform\s+([-+0-9.eE]+)", p_text)
+    dp = float(child["inlet_pressure_m2_s2"]) if "inlet_pressure_m2_s2" in child else float(_m.group(1))
+    return dp, Q0_REF_M3_S * dp / Q0_REF_DP
+
+
 def main() -> int:
     if len(sys.argv) >= 2 and sys.argv[1] == "--self-test":
         return self_test(sys.argv[2] if len(sys.argv) > 2 else None)
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: free_shell_timeseries.py <case_dir> | --self-test [batch63_dense.csv]")
-    case = Path(sys.argv[1]).resolve()
+    argv = sys.argv[1:]
+    card = None
+    if "--card" in argv:
+        i = argv.index("--card")
+        card = json.loads(Path(argv[i + 1]).read_text())
+        del argv[i:i + 2]
+    if len(argv) != 1:
+        raise SystemExit("usage: free_shell_timeseries.py <case_dir> [--card <scorer card>] | --self-test [batch63_dense.csv]")
+    case = Path(argv[0]).resolve()
     child = json.loads((case / "child.json").read_text())
-    # The drive the solver RAN: 0/p inlet fixedValue (child.json does not carry it;
-    # batch 63, 2026-10-03). outlet p = 0 (design S2).
-    _m = re.search(r"inlet\s*\{[^}]*?value\s+uniform\s+([-+0-9.eE]+)", (case / "0" / "p").read_text())
-    dp = float(child["inlet_pressure_m2_s2"]) if "inlet_pressure_m2_s2" in child else float(_m.group(1))
-    q0 = Q0_REF_M3_S * dp / Q0_REF_DP
+    dp, q0 = drive_of(case, child, card)
 
     flux = read_surface_field_value(case, "outletFlux", "orientedSum(phi)")
     locs, p_rows = read_probes(case, "p")
@@ -612,7 +628,32 @@ def self_test(csv_path: str | None) -> int:
         print(f"{'OK ' if ok else 'BAD'} batch 63 dense CSV ({len(states)} writes, last {last['time_s']:.5g} s, "
               f"LE {last['leading_edge_x_m']*1e6:.1f} um, TE {last['trailing_edge_x_m']*1e6:.1f} um): "
               f"{got['outcome']} (want entered, not passes)")
-    print(f"self-test: {len(cases) + bool(csv_path) - bad} of {len(cases) + bool(csv_path)} as expected")
+    # the drive readers (case Y_MM, 08-red-team-reviewer #2): a fixedValue inlet is read as before; a fanPressure inlet only through a filled scorer card, else refused
+    import tempfile
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "y_gate"))
+    import y_mm_gates as ym
+    drive_cases = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for label, p_text, card, want in (
+                ("fixedValue inlet: q0 scales the recorded reference with dp", "boundaryField { inlet { type fixedValue; value uniform 0.0737066; } }", None,
+                 (0.0737066, Q0_REF_M3_S * 0.0737066 / Q0_REF_DP)),
+                ("fanPressure with a filled card: p_in and Q0 are the card's", ym._p_text(), ym._card(), (6.35e-3, 5.86e-13)),
+                ("fanPressure without a card is refused", ym._p_text(), None, None),
+                ("fanPressure with an unfilled card (Q0 null) is refused", ym._p_text(), ym._card(q0=None), None),
+                ("fanPressure with a card for another case is refused", ym._p_text(P=6.5e-3), ym._card(), None)):
+            d = Path(tmp) / f"c{drive_cases}"
+            (d / "0").mkdir(parents=True)
+            (d / "0" / "p").write_text(p_text)
+            drive_cases += 1
+            try:
+                got = drive_of(d, {}, card)
+            except ym.Refused:
+                got = None
+            ok = (got is None) if want is None else (got is not None and all(math.isclose(g, w, rel_tol=1e-12) for g, w in zip(got, want)))
+            bad += not ok
+            print(f"{'OK ' if ok else 'BAD'} drive reader: {label}: {got}")
+    n = len(cases) + bool(csv_path) + drive_cases
+    print(f"self-test: {n - bad} of {n} as expected")
     return 1 if bad else 0
 
 

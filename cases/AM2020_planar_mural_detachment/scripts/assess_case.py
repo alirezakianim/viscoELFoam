@@ -3974,7 +3974,7 @@ def case_relative_error(exc: BaseException, case: Path | None) -> str:
     return text
 
 
-def s19_report(text: str, spec: dict | None = None, case: Path | None = None) -> dict:
+def s19_report(text: str, spec: dict | None = None, case: Path | None = None, card: dict | None = None) -> dict:
     """S19 sections 7 and 12, read from PHASE_CLOT_S19 (one record per step):
     - G0 engagement: a record with mode=blockCoupled at every step (every
       "Time =" line) and no "Solving for p" line;
@@ -4081,16 +4081,26 @@ def s19_report(text: str, spec: dict | None = None, case: Path | None = None) ->
                    (re.search(r"\blinearSolver=(\w+)", ln) for ln in lines)]
     out["g22_backend"] = (None if not s22_log or not rows else
                           all(v == solver for v in rec_solvers))
-    # G4: Q0 and the logged patch fluxes come from the module G2 uses.
+    # G4: Q0 and the logged patch fluxes come from the module G2 uses. A fanPressure inlet (case Y_MM) has no pinned inlet value: its Q0 and p_in are read ONLY from the scorer card
+    # (y_gate/y_mm_gates.fan_drive), and the case is REFUSED without a filled card (g4 False, never None / never the 9e-15 a fixedValue formula would give: 08-red-team-reviewer #2).
     q0 = None
     logged = {}
+    g4_refused = False
     try:
-        import free_shell_timeseries as fst  # numpy; present on Colab
         if case is not None:
-            m = re.search(r"inlet\s*\{[^}]*?value\s+uniform\s+([-+0-9.eE]+)",
-                          (case / "0" / "p").read_text())
-            dp = float(spec["inlet_pressure_m2_s2"]) if "inlet_pressure_m2_s2" in spec else float(m.group(1))
-            q0 = fst.Q0_REF_M3_S * dp / fst.Q0_REF_DP
+            p_text = (case / "0" / "p").read_text()
+            sys.path.insert(0, str(Path(__file__).resolve().parent / "y_gate"))
+            import y_mm_gates
+            fan = y_mm_gates.inlet_is_fan(p_text)
+            if fan:
+                g4_refused = True                       # cleared only when fan_drive returns (stdlib: refused with or without numpy)
+                q0 = y_mm_gates.fan_drive(card, p_text)["q0_m3_s"]
+                g4_refused = False
+            import free_shell_timeseries as fst  # numpy; present on Colab
+            if not fan:
+                m = re.search(r"inlet\s*\{[^}]*?value\s+uniform\s+([-+0-9.eE]+)", p_text)
+                dp = float(spec["inlet_pressure_m2_s2"]) if "inlet_pressure_m2_s2" in spec else float(m.group(1))
+                q0 = fst.Q0_REF_M3_S * dp / fst.Q0_REF_DP
             for name in ("inletFlux", "outletFlux"):
                 logged[name] = dict(fst.read_surface_field_value(case, name, "orientedSum(phi)"))
     except Exception as exc:  # the report says why rather than guessing
@@ -4109,7 +4119,7 @@ def s19_report(text: str, spec: dict | None = None, case: Path | None = None) ->
                 bad_flux.append({"time": r.get("time"), "key": key, "q": r.get(key), "logged": ref})
     out["flux_mismatches"] = len(bad_flux)
     out["first_flux_mismatch"] = bad_flux[:1]
-    out["g4"] = (None if not rows or not q0 or not logged else
+    out["g4"] = (False if g4_refused else None if not rows or not q0 or not logged else
                  bool(len(cr) == len(rows) and max(cr) <= S19_CONTRES_MAX and not bad_flux))
     # S19b section 4: C1 on the identityRows control, D1 on the default.
     lumen = str(want.get("blockCoupledLumen", "eliminate")) if block else None
@@ -4851,7 +4861,7 @@ def xu2017_report(case: Path, text: str, spec: dict, result: dict) -> dict:
 
 def xu2017_table(children: dict) -> dict:
     rows = []
-    for c in sorted(children.values(), key=lambda r: r["wall_shear_rate_1_s"]):
+    for c in sorted(children.values(), key=lambda r: r["wall_shear_rate_1_s"] or 0.0):      # `or`: Y_MM's steady child carries no shear rate (None)
         if c["series"] != XU_SERIES_NAME:
             continue
         x = c.get("xu2017") or {}
@@ -6034,6 +6044,17 @@ def is_s262_child(spec: dict) -> bool:
     return spec.get("series") in S262_SERIES_NAMES or spec.get("child_id") in S262_CHILD_IDS
 
 
+# Case Y_MM (design 2026-11-09-case-y-mm-clot rev. 2 + 2.1; docket 20261109-1436-case-y-mm-clot, 12-case-engineer): MM_STEADY (the stock steady solve), MM_GATE (the clot solver, no clot) and MM_LT
+# (the clinically sized clot), routed to y_mm_child with its own early return. The gates G1-G5 and the MM_LT verdicts are scripts/y_gate/y_mm_gates.py's (pure python, self-tested with a mutated
+# input per gate); what needs the scorer card (G4's row offset, G5's inlet area, G3's MM_STEADY value, Q0) is scored offline with `y_mm_gates.py --card`, and says INCOMPLETE here without it.
+Y_MM_SERIES_NAMES = ("y_mm",)
+Y_MM_ROLES = ("steady", "gate", "lt")
+
+
+def is_y_mm_child(spec: dict) -> bool:
+    return spec.get("series") in Y_MM_SERIES_NAMES or spec.get("mm_role") is not None
+
+
 def stop_step_of_child(case: Path, spec: dict):
     """The step a child stops after: stop_after_step, or for a Y restart-test B child ({leg1, leg2}) the leg this case ran (leg 2 when it holds restart.json,
     which restart_driver --apply writes; scripts/step_stop_watcher.py chooses the same way)."""
@@ -6130,6 +6151,35 @@ def s262_child(case: Path, spec: dict, text: str, exit_code, wall_seconds, concu
     }
 
 
+def y_mm_child(case: Path, spec: dict, text: str, exit_code, wall_seconds, concurrency, times: list, watcher_stop, stopped_by_watcher: bool) -> dict:
+    """A Y_MM child (the block comment at Y_MM_SERIES_NAMES). The common keys are s262_child's (a wide-clot-shaped child; the S26 gates read the log with .get); `y_mm` carries the gates of its role
+    from the child's own postProcessing and 0/p. A role the spec does not name is refused, not defaulted."""
+    role = spec.get("mm_role")
+    if role not in Y_MM_ROLES:
+        raise ValueError(f"{spec.get('child_id')}: a y_mm child without mm_role in {Y_MM_ROLES} (got {role!r})")
+    # MM_STEADY has no end time (its `time` is the iteration): s262_child reads spec["end_time_s"], so it is given the last logged iteration; its completion is decided below
+    base = s262_child(case, {**spec, "end_time_s": spec.get("end_time_s", times[-1] if times else 0.0)} if role == "steady" else spec,
+                      text, exit_code, wall_seconds, concurrency, times, watcher_stop, stopped_by_watcher)
+    base["s262"] = None
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "y_gate"))
+    import y_mm_gates
+    if role == "steady":
+        # stock foamRun: its log is log.foamRun (the clot log name is read as a fallback); it ends at its iteration cap or at residualControl, both with "End"
+        stext = next((p.read_text(errors="replace") for n in ("log.foamRun", "log.phaseClotAxisymmetricFluid") if (p := case / n).is_file()), "")
+        done = bool(exit_code == 0 and any(k in stext for k in COMPLETED) and watcher_stop is None and not stopped_by_watcher)
+        base.update(completed=done, status="COMPLETE" if done else "INCOMPLETE", admissible=done, bounded=done,
+                    bounds_reason=None if done else f"MM_STEADY did not finish: exit code {exit_code}")
+    try:
+        res = y_mm_gates.assess_dir(case, role)
+    except Exception as exc:  # the report says why rather than guessing
+        res = {"role": role, "verdict": "ERROR", "error": case_relative_error(exc, case)}
+    res["scored_offline"] = ("python3 -B scripts/y_gate/y_mm_gates.py --card <the Y_MM scorer card> --steady D --gate D [--lt D --lt-measures J]: G3 needs MM_STEADY's dP_dom, G4 the dry run's "
+                             "row offset, G5 the inlet area, and every Q/Q0 the card's Q0 (MM_GATE's last Q_inlet)")
+    base["y_mm"] = res
+    base["y_mm_verdict"] = res["verdict"]
+    return base
+
+
 def y_plug_block(case: Path, spec: dict, controls, text: str, stop) -> dict:
     """The child's `y_plug` block: an RT child (stop is a step) is scored by y_rt_report and keeps NOT_ASSESSED; a clot child carries the plug assessor's result."""
     if stop is not None or controls is None:
@@ -6199,7 +6249,8 @@ def y_gate_child(case: Path, spec: dict, text: str, exit_code, wall_seconds, con
 
 
 def assess_child(case: Path, spec: dict, controls: dict) -> dict:
-    log = case / "log.phaseClotAxisymmetricFluid"
+    # Y_MM's stock steady child logs to log.foamRun (Allrun); every other child to the clot log, which is read first
+    log = next((p for n in ("log.phaseClotAxisymmetricFluid", "log.foamRun") if (p := case / n).is_file()), case / "log.phaseClotAxisymmetricFluid")
     text = log.read_text(errors="replace") if log.is_file() else ""
     exit_path = case / "run-exit-code.txt"
     exit_code = int(exit_path.read_text().strip()) if exit_path.is_file() else None
@@ -6222,7 +6273,7 @@ def assess_child(case: Path, spec: dict, controls: dict) -> dict:
     times = [float(v) for v in TIME_LINE.findall(text)]
     completed = bool(
         exit_code == 0 and any(k in text for k in COMPLETED) and times
-        and math.isclose(max(times), spec["end_time_s"], rel_tol=1e-6)
+        and math.isclose(max(times), spec.get("end_time_s", math.nan), rel_tol=1e-6)   # .get: MM_STEADY ends at an iteration cap or residualControl, not an end time
     )
 
     # S25 B76-RT: an RT-1 child stops by design after step stop_after_step (stopAfterStep, scripts/step_stop_watcher.py), not at its
@@ -6271,6 +6322,8 @@ def assess_child(case: Path, spec: dict, controls: dict) -> dict:
                             watcher_verdict, stopped_by_watcher, controls)
     if is_s262_child(spec):
         return s262_child(case, spec, text, exit_code, wall_seconds, concurrency, times, watcher_stop, stopped_by_watcher)
+    if is_y_mm_child(spec):
+        return y_mm_child(case, spec, text, exit_code, wall_seconds, concurrency, times, watcher_stop, stopped_by_watcher)
 
     sweeps = [
         {"iterations": int(m[1]), "residual": float(m[3]),
@@ -7242,7 +7295,7 @@ def growth_table(children: dict, controls: dict) -> dict:
     # height (clot_reference); a growth child there is refused in main(), and cannot be scored here either.
     if controls["_geometry"] is None and any(c["series"] == "growth" for c in children.values()):
         raise ValueError("growth_table: growth children but no clot reference")
-    for c in sorted(children.values(), key=lambda r: r["wall_shear_rate_1_s"]):
+    for c in sorted(children.values(), key=lambda r: r["wall_shear_rate_1_s"] or 0.0):      # `or`: Y_MM's steady child carries no shear rate (None)
         if c["series"] != "growth":
             continue
         if not c["admissible"]:
@@ -7926,7 +7979,7 @@ def carries_reference_clot(spec: dict) -> bool:
     (shape "none") and the free occlusive plug of the Y81 children (y_plug.PLUG_KEYS: width, radii, length, gap, shift;
     no height) are both outside it, and so is any future shape that has none. Every clot of the earlier series
     (semisphere, halfEllipseDome, disc) carries height_m, so for them this is the former "shape != none"."""
-    return isinstance(spec["clot"].get("height_m"), (int, float))
+    return isinstance((spec.get("clot") or {}).get("height_m"), (int, float))      # .get: Y_MM's stock steady child has no clot block
 
 
 def clot_reference(matrix: list, own_geometry: set):
@@ -8038,6 +8091,8 @@ def main() -> int:
     y_rt = y_rt_report(runs, children, controls)
     s25_stab = {cid: (c.get("s25_stability") or {}).get("verdict") for cid, c in children.items() if c.get("s25_stability")}
     y_gate = {cid: {"verdict": c["y_gate_verdict"], "failing": c["y_gate"]["failing"]} for cid, c in children.items() if c.get("y_gate")}
+    y_mm = {cid: {"role": c["y_mm"].get("role"), "verdict": c["y_mm_verdict"], "gates": {g: v.get("verdict") for g, v in (c["y_mm"].get("gates") or {}).items() if v}}
+            for cid, c in children.items() if c.get("y_mm")}
     # The plug assessor's one-line summary per clot child that has anything to report (no key, no print, when no clot child wrote a full write: every earlier report is unchanged).
     y_plug = {cid: {"status": c["y_plug"].get("status"), "verdict": c["y_plug"]["verdict"], "final": (c["y_plug"].get("assessor") or {}).get("final"),
                     "fired": (c["y_plug"].get("assessor") or {}).get("fired")}
@@ -8059,6 +8114,7 @@ def main() -> int:
         "s25_stability_gate": s25_stab,
         "y_gate": y_gate,
         **({"y_plug": y_plug} if y_plug else {}),
+        **({"y_mm": y_mm} if y_mm else {}),
         "s25_stability_failures": sorted(cid for cid, v in s25_stab.items() if v == "FAIL"),
         "growth_vs_flow": growth_table(children, controls),
         "required_strength": required_strength_table(children),
@@ -8103,6 +8159,7 @@ def main() -> int:
         "s25_stability": s25_stab,
         "y_gate": y_gate,
         **({"y_plug": y_plug} if y_plug else {}),
+        **({"y_mm": y_mm} if y_mm else {}),
         "growth_exponent": result["growth_vs_flow"]["flow_dependence"]["exponent"],
         "required_strength_rows": len(result["required_strength"]["rows"]),
         "demonstration": [
