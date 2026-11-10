@@ -16,7 +16,11 @@ WHAT IT DOES (the child starts at time 0 on the SAME mesh, so nothing is interpo
   * postProcessing/mmStart.json records the source, its time directory, the copied sizes and the steady log's convergence line (if any), and the sha256 of the copied statements.
 The solver's phi is NOT copied: it is rebuilt from the copied U at the start (the verifier must show that and that step 1's mass balance matches the gate's last step: Amendment 2.1 #5).
 
-EXIT: 0 ok; 2 the source state is missing or unusable; 3 a size, dimension or count mismatch; 4 bad input.
+  * AMENDMENT 3.1 C4 (docket research/investigations/20261110-1700-20261110-mm-steady-diverged/): a gate is seeded from a STEADY child only if that child's run-exit-code.txt is 0 AND y_mm_gates.assess_dir(seed, "steady")
+    is PASS (G1: p_in > 0, and residuals converged below 1e-6, or on a plateau below 1e-4 with p_in and the daughter split settled; D3). A steady that exited 136 (the diverged launch 1) or that stopped at its iteration cap or wall budget with exit 0 and residuals of 0.1 is
+    refused, exit 2: Allrun records it as a setup failure and MM_GATE is NOT solved. The convergence line is still recorded in mmStart.json, with the exit code and the G1 numbers.
+
+EXIT: 0 ok; 2 the source state is missing or unusable (or the steady seed is not a converged run); 3 a size, dimension or count mismatch; 4 bad input.
 """
 from __future__ import annotations
 
@@ -31,10 +35,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
 import restart_driver as rd  # noqa: E402  (scripts/restart_driver.py: choose / classify / FOOTER)
+import y_mm_gates  # noqa: E402  (stdlib only: assess_dir(seed, "steady") is the seed's G1)
 
 SOLVER_LOGS = ("log.foamRun", "log.phaseClotAxisymmetricFluid")   # the steady (stock) child logs to the first, every other child to the second
 FIELDS = (("U", "vector"), ("p", "scalar"))
+STEADY_SERIES = ("inletFlux", "outletFlux1", "inletP", "outletP")     # the function-object tables assess_dir(seed, "steady") reads (G1: p_in, the split q_d1/q_in; dP_dom)
 STATEMENT = re.compile(r"internalField\s+nonuniform\s+List<(\w+)>\s+(\d+)\s*\(")
 
 
@@ -95,6 +102,24 @@ def pick_source(src: Path, role: str) -> Path:
     return last
 
 
+def steady_seed_check(seed_dir: Path) -> dict:
+    """Amendment 3.1 C4: the steady seed's run-exit-code.txt is 0 AND y_mm_gates.assess_dir(seed, "steady") is PASS, else StartError(2). -> {"exit_code": 0, "g1": the G1 numbers}."""
+    code = seed_dir / "run-exit-code.txt"
+    if not code.is_file():
+        raise StartError(2, f"the seed child's {code} is absent: a steady state that was not seen to finish is not a start")
+    text = code.read_text().strip()
+    if text != "0":
+        raise StartError(2, f"the seed child exited with code {text!r}, not 0: its fields are not a solved state (docket 20261110-1700, C4)")
+    try:
+        res = y_mm_gates.assess_dir(seed_dir, "steady")
+    except (OSError, ValueError, KeyError, y_mm_gates.Refused) as error:
+        raise StartError(2, f"the seed child's G1 could not be scored ({type(error).__name__}: {error}): its postProcessing tables or log are absent or unreadable") from error
+    g1 = res["gates"]["G1"]
+    if res["verdict"] != y_mm_gates.PASS:
+        raise StartError(2, f"the seed child exited 0 but its G1 is {res['verdict']}: {g1.get('why')} (a steady that has not converged is not a start; docket 20261110-1700, C4)")
+    return {"exit_code": 0, "g1": {k: g1[k] for k in ("verdict", "p_in_last", "dp_rel_100", "spread_rel_100", "split_spread_rel_100", "res_last", "res_plateau_max") if k in g1}}
+
+
 def needed_seeds(selected: list, controls: Path) -> dict:
     """{seed child: the role it has} for the SELECTED children (ids) whose mm_seed_child is not itself selected: that state must come from an earlier session (the runner's --seed-from).
     The seed of a gate is the steady child, the seed of an lt is the gate. Pure controls reading."""
@@ -144,7 +169,9 @@ def extract_from_tarball(tarball: Path, child: str, role: str, dest: Path) -> di
             if not (m.isfile() and hit and hit.group(1) == child):
                 continue
             rel = hit.group(2)
-            if rel.split("/")[0] != pick and rel not in SOLVER_LOGS:
+            parts_ = rel.split("/")
+            seed_state = role == "steady" and (rel == "run-exit-code.txt" or (parts_[0] == "postProcessing" and len(parts_) > 2 and parts_[1] in STEADY_SERIES))   # C4: what steady_seed_check reads
+            if parts_[0] != pick and rel not in SOLVER_LOGS and not seed_state:
                 continue
             out = (dest / child / rel).resolve()
             if dest not in out.parents:
@@ -163,8 +190,9 @@ def start(case: Path, source_root: Path) -> dict:
         raise StartError(4, f"child.json: mm_role {role!r} / mm_seed_child {seed!r}: only a gate or lt child is seeded")
     # the source's role: the gate is seeded from the steady child (stock directories), the lt from the gate (the clot solver's full writes)
     src_dir = pick_source(source_root / seed, "steady" if role == "gate" else "gate")
+    seed_check = steady_seed_check(source_root / seed) if role == "gate" else None        # C4: only a steady seed (the lt's seed, the gate, is judged by its own scoring)
     n = int(json.loads((case / "constant" / "yGate.json").read_text())["mesh"]["counts"]["nCells"])
-    out = {"child": spec["child_id"], "role": role, "seed_child": seed, "source_dir": str(src_dir), "source_time": src_dir.name, "nCells": n, "fields": {}}
+    out = {"child": spec["child_id"], "role": role, "seed_child": seed, "source_dir": str(src_dir), "source_time": src_dir.name, "nCells": n, "fields": {}, "seed_check": seed_check}
     new = {}
     for name, kind in FIELDS:
         s_text = (src_dir / name).read_text()
@@ -247,6 +275,24 @@ def _field(cls: str, name: str, dims: str, kind: str, values, boundary: str = "i
     return t + (FOOT if closed_ else "")
 
 
+def _steady_seed_state(seed_root: Path, exit_code: str = "0", res: float = 1e-8, p_slope: float = 0.0, split_slope: float = 0.0, tables: bool = True) -> None:
+    """The steady seed's evidence (C4) in seed_root (= <source>/MM_STEADY): run-exit-code.txt, log.foamRun with 150 iterations of initial residual `res`, and the four function-object tables (inletFlux,
+    outletFlux1, inletP, outletP) of 150 rows; p_in and the split q_d1/q_in drift by p_slope / split_slope per iteration (0 = settled)."""
+    seed_root.mkdir(parents=True, exist_ok=True)
+    if exit_code is not None:
+        (seed_root / "run-exit-code.txt").write_text(f"{exit_code}\n")
+    its = range(1, 151)
+    (seed_root / "log.foamRun").write_text("".join(
+        f"Time = {k}\n\nsmoothSolver:  Solving for Ux, Initial residual = {res!r}, Final residual = 1e-9, No Iterations 1\nsmoothSolver:  Solving for Uy, Initial residual = {res!r}, Final residual = 1e-9, No Iterations 1\n"
+        f"GAMG:  Solving for p, Initial residual = {res!r}, Final residual = 1e-9, No Iterations 1\n\n" for k in its) + "End\n")
+    if tables:
+        for name, f in (("inletFlux", lambda k: -5.857e-13), ("outletFlux1", lambda k: 0.5 * 5.857e-13 * (1 + split_slope * k)), ("inletP", lambda k: 8.6e-5 * (1 + p_slope * k)), ("outletP", lambda k: 0.0)):
+            d = seed_root / "postProcessing" / name / "0"
+            d.mkdir(parents=True, exist_ok=True)
+            col = "areaAverage(p)" if name.endswith("P") else "orientedSum(phi)"
+            (d / "surfaceFieldValue.dat").write_text(f"# Surface field value\n# Time\t{col}\n" + "".join(f"{float(k)!r}\t{f(k)!r}\n" for k in its))
+
+
 def _make(root: Path, role: str, n: int = 4, mutate=None) -> tuple:
     """-> (case, source_root) for a gate (seeded from a steady dir) or an lt (seeded from a gate dir with a full write)."""
     case = root / "case"
@@ -267,6 +313,8 @@ def _make(root: Path, role: str, n: int = 4, mutate=None) -> tuple:
     src.mkdir(parents=True)
     (src / "U").write_text(_field("volVectorField", "U", "[0 1 -1 0 0 0 0]", "vector", [f"({i}.123456789012345678 0 0)" for i in range(n)]))
     (src / "p").write_text(_field("volScalarField", "p", "[0 2 -2 0 0 0 0]", "scalar", [f"{i}e-3" for i in range(n)]))
+    if role == "gate":
+        _steady_seed_state(root / "src" / seed)                         # a settled steady that exited 0 (C4): the seed the copy tests start from
     if role == "lt":
         for f in ("w", "phiSkel"):
             (src / f).write_text(_field("volScalarField", f, "[0 0 0 0 0 0 0]", "scalar", ["1"] * n))
@@ -304,6 +352,11 @@ def self_test() -> None:
             else:
                 assert not (case / "0" / "Vs").exists()
     print("copy ok: U and p tokens exact, the fanPressure inlet untouched, Vs = v_bar in the 2 clot cells (lt only)")
+    with tempfile.TemporaryDirectory(prefix="ymmstart-") as tmp:
+        case, srcroot = _make(Path(tmp), "gate")
+        rec = start(case, srcroot)
+        assert rec["seed_check"]["exit_code"] == 0 and rec["seed_check"]["g1"]["verdict"] == "PASS", rec["seed_check"]
+    print("seed check ok: a steady seed that exited 0 with G1 PASS is accepted, and mmStart.json records its exit code and G1 numbers")
 
     expect("no seed directory", "gate", 2, "does not exist", lambda c, s: shutil.rmtree(s))
     expect("no time directory > 0", "gate", 2, "no time directory", lambda c, s: shutil.rmtree(s / "12"))
@@ -320,6 +373,15 @@ def self_test() -> None:
            lambda c, s: (c / "postProcessing" / "initialisation" / "summary.json").write_text(json.dumps({"solid_cells": 3})))
     expect("lt: no clot cell at all (c >= 0 everywhere)", "lt", 3, "at least one",
            lambda c, s: ((c / "0" / "c").write_text(_field("volScalarField", "c", "[0 0 0 0 0 0 0]", "scalar", ["1"] * 4)), (c / "postProcessing" / "initialisation" / "summary.json").write_text(json.dumps({"solid_cells": 0}))))
+
+    # C4 (Amendment 3.1): the steady seed must have exited 0 AND be G1 PASS
+    expect("C4: the steady seed exited 136 (the diverged launch 1)", "gate", 2, "exited with code '136'", lambda c, s: (s / "run-exit-code.txt").write_text("136\n"))
+    expect("C4: the steady seed has no run-exit-code.txt", "gate", 2, "is absent", lambda c, s: (s / "run-exit-code.txt").unlink())
+    expect("C4: the steady seed exited 0 at its cap with residuals of 0.1 (unconverged)", "gate", 2, "exited 0 but its G1 is FAIL", lambda c, s: _steady_seed_state(s, res=0.1))
+    expect("C4: the steady seed exited 0 on a 5e-5 residual plateau, p_in still drifting 2e-5 per 100 iterations", "gate", 2, "p_in moves", lambda c, s: _steady_seed_state(s, p_slope=2e-7, res=5e-5))
+    expect("C4: the steady seed exited 0, on a 5e-5 residual plateau, the daughter split drifting 1e-4 per 100 iterations", "gate", 2, "split q_d1/q_in spreads", lambda c, s: _steady_seed_state(s, res=5e-5, split_slope=1e-6))
+    expect("C4: the steady seed exited 0 but has no postProcessing tables (G1 cannot be scored)", "gate", 2, "could not be scored", lambda c, s: shutil.rmtree(s / "postProcessing"))
+    expect("C4: the steady seed exited 0 with only 50 iterations logged (INCOMPLETE is not PASS)", "gate", 2, "G1 is INCOMPLETE", lambda c, s: _steady_seed_state(s, res=1e-8) or (s / "log.foamRun").write_text("".join(f"Time = {k}\n\nGAMG:  Solving for p, Initial residual = 1e-8, Final residual = 1e-9, No Iterations 1\n\n" for k in range(1, 51)) + "End\n"))
 
     def steady_role(c, s):
         sp = json.loads((c / "child.json").read_text())
@@ -362,6 +424,27 @@ def self_test() -> None:
                 print(f"negative refused: {label}: exit {error.code}")
             else:
                 raise AssertionError(f"{label}: NOT refused")
+        # C4 through the tarball path: a steady seed's run-exit-code.txt and its four tables travel with the fields; the guard then reads the extracted copy
+        def steady_tar(tag: str, **kw) -> Path:
+            tr = root / f"tar-{tag}"
+            _steady_seed_state(tr / "MM_STEADY", **kw)
+            mem = {"MM_STEADY/12/U": ufield, "MM_STEADY/12/p": pfield}
+            for f in [x for x in (tr / "MM_STEADY").rglob("*") if x.is_file()]:
+                mem[f"MM_STEADY/{f.relative_to(tr / 'MM_STEADY')}"] = f.read_text()
+            (root / f"tarroot-{tag}").mkdir()
+            return tar_of(root / f"tarroot-{tag}", "steady", mem)
+        for tag, kw, ok in (("good", {}, True), ("unconv", {"res": 0.1}, False)):
+            rec = extract_from_tarball(steady_tar(tag, **kw), "MM_STEADY", "steady", root / f"dest-{tag}")
+            d = root / f"dest-{tag}" / "MM_STEADY"
+            assert (d / "run-exit-code.txt").is_file() and all((d / "postProcessing" / n / "0" / "surfaceFieldValue.dat").is_file() for n in STEADY_SERIES) and (d / "log.foamRun").is_file(), rec
+            try:
+                chk = steady_seed_check(d)
+            except StartError as error:
+                assert not ok and error.code == 2 and "exited 0 but its G1 is FAIL" in str(error), (tag, error)
+                print(f"negative refused: tarball: an unconverged steady seed extracted with its evidence: exit {error.code}: {str(error)[:100]}")
+            else:
+                assert ok and chk["g1"]["verdict"] == "PASS", (tag, chk)
+                print("tarball ok: a steady seed's run-exit-code.txt, tables and log are extracted with its fields and G1 PASS reads from the copy")
         # needed_seeds: the lt alone needs the gate from outside, the pair together needs nothing
         ctl = root / "controls.json"
         ctl.write_text(json.dumps({"children": [{"child_id": "S", "mm_role": "steady"}, {"child_id": "G", "mm_role": "gate", "mm_seed_child": "S"}, {"child_id": "L", "mm_role": "lt", "mm_seed_child": "G"}]}))

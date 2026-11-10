@@ -2,11 +2,13 @@
 """The scoring side of the Y_MM series (design research/designs/2026-11-09-case-y-mm-clot.md section 4 and section 5 item 2a; docket research/investigations/20261109-1436-case-y-mm-clot/12-case-engineer.md).
 PURE PYTHON, STANDARD LIBRARY ONLY (assess_case.py on Colab, the dry run and the offline scorer import it under plain python3).
 
-    G1  MM_STEADY   the change in Q_inlet per 100 iterations < 1e-7 (RELATIVE to |Q_inlet|: Q is ~6e-13 m3/s, an absolute 1e-7 would be 1e5 x Q and pass anything), AND the initial residuals of
-                    U and p < 1e-6 at the last iteration OR a residual plateau < 1e-4 over the last 100 iterations (08 finding 8: a TVD limiter switches)
+    G1  MM_STEADY   AMENDMENT 3 item 2 + 3.1 C3 (the steady inlet is a VELOCITY, so Q_inlet is fixed by construction and is no longer read): the area-mean p_in moves < 1e-5 per 100 iterations (RELATIVE
+                    to the window's LAST p_in, never to P: P is 75x the domain's p_in), AND the daughter split q_d1/q_in spreads < 1e-5 (relative) over the last 100 iterations, AND the initial residuals
+                    of U and p < 1e-6 at the last iteration OR a residual plateau < 1e-4 over the last 100 iterations (08 finding 8: a TVD limiter switches)
     G2  MM_GATE     |dq_i/q_i| < 1e-4 per 0.5 t_tr over the last t_tr (parent inletFlux, daughters outletFlux1 / outletFlux2) AND no periodic amplitude (max-min)/(2|mean|) >= 1e-4 (a period of
                     0.5 t_tr has a zero 0.5 t_tr difference, so the difference alone cannot see it)
-    G3  MM_GATE     dP_dom (area-mean inletP - outletP, last row) within 2% of MM_STEADY's
+    G3  MM_GATE     dP_dom (area-mean inletP - outletP, last row) within 2% of MM_STEADY's AT MATCHED FLOW (Amendment 3.1 C2): with r = |Q_gate| / |Q_steady| (last inletFlux rows), PASS iff
+                    dP_gate / dP_steady lies in [min(r, r^2) / 1.02, max(r, r^2) x 1.02] (the dP scales between r and r^2 with the flow; r = 1 is the old +-2%)
     G4  MM_GATE/LT  the BC identity: inletP + 0.5 inletU2 = P - R Q to 1e-6 of P at every row after the offset, Q taken `offset` rows earlier (06 section 1: fanPressure reads phi of the
                     previous step); the offset is the DRY RUN's (card `g4_row_offset`), never guessed here
     G5  MM_GATE     v_bar = |Q_inlet| / A_in within 3% of 0.344 m/s x U_r (sim 1.004e-2 m/s); Q alone is not a gate (06 section 4)
@@ -33,7 +35,7 @@ import y_mm  # noqa: E402  (fan_parse: the written inlet entry)
 PASS, FAIL, INCOMPLETE, NOT_MEASURED = "PASS", "FAIL", "INCOMPLETE", "NOT_MEASURED"
 FLUX_NAMES = {"q_in": "inletFlux", "q_d1": "outletFlux1", "q_d2": "outletFlux2"}                 # create_cases.py WIDE_ZONE_FLUX_OBJECTS + the existing inletFlux
 PINS = {   # every number and its source: design section 4 (MM_STEADY G1, MM_GATE G2-G5, MM_LT) unless noted
-    "g1_dq_rel_100": 1e-7, "g1_window": 100, "g1_res_final": 1e-6, "g1_res_plateau": 1e-4,
+    "g1_p_rel_100": 1e-5, "g1_split_rel_100": 1e-5, "g1_window": 100, "g1_res_final": 1e-6, "g1_res_plateau": 1e-4,   # Amendment 3 item 2 / 3.1 C3: 1e-7 x R Q / dP_dom (72.9) rounded up to 1e-5; the split is G2's 1e-4 tightened 10x
     "g2_rel": 1e-4, "g3_rel": 0.02, "g4_rel_of_P": 1e-6, "g5_rel": 0.03, "g4_offsets": (0, 1, 2),
     "t_tr_sim_s": 5.810e-3,                    # D0_sim 58.333 um / v_bar_sim 1.004e-2 m/s (design section 2; y_mm_units t_tr_sim_s, asserted there to 1e-3)
     "v_bar_sim_m_s": 1.004e-2,                 # 0.344 m/s x U_r 0.029186 (design section 2)
@@ -129,10 +131,11 @@ def join(series: dict, names: tuple) -> list:
 
 
 def steady_residuals(text: str) -> list:
-    """[(iteration, {'Ux':r, 'Uy':r, 'p':r})]: the FIRST `Solving for` initial residual of each field in each `Time = n` block of a stock foamRun log"""
+    """[(iteration, {'Ux':r, 'Uy':r, 'p':r})]: the FIRST `Solving for` initial residual of each field in each `Time = n` block of a stock foamRun log (OpenFOAM-13 prints `Time = 6075s`: the
+    unit suffix is read past; the returned run 20261110-122752 has that form and the first version of this reader raised on it)"""
     out = []
     for blk in re.split(r"(?m)^Time = ", text)[1:]:
-        n = re.match(r"\s*(\S+)", blk).group(1)
+        n = re.match(r"\s*([-+0-9.eE]+)", blk).group(1)
         r = {}
         for f, v in re.findall(r"Solving for (Ux|Uy|p), Initial residual = ([-+0-9.eE]+|nan)", blk):
             r.setdefault(f, float(v))
@@ -146,24 +149,43 @@ def _rel(a: float, b: float) -> float:
     return abs(a) / abs(b) if b else math.inf
 
 
-def g1(q_series: list, residuals: list) -> dict:
-    """MM_STEADY: q_series [(iteration, Q_inlet)]; residuals steady_residuals(log)"""
+def ratio_series(q_in: list, q_d1: list) -> list:
+    """[(t, q_d1 / q_in)] over the rows both series share (the daughter split); a row with q_in == 0 carries NaN (g1 fails on it), never a ZeroDivisionError"""
+    rows = join({"a": q_in, "b": q_d1}, ("a", "b"))
+    return [(t, b / a if a else math.nan) for t, a, b in rows]
+
+
+def g1(p_series: list, split_series: list, residuals: list) -> dict:
+    """MM_STEADY (Amendment 3 item 2, 3.1 C3): p_series [(iteration, area-mean p_in)]; split_series [(iteration, q_d1/q_in)] (ratio_series); residuals steady_residuals(log). Both clauses divide by the
+    window's LAST value (the denominator is guarded), and each reads the spread (max - min) as well as the endpoint change, which sees an oscillation of period 100 whose endpoints agree."""
     w = PINS["g1_window"]
-    out = {"gate": "G1", "window": w, "n_q": len(q_series), "n_res": len(residuals)}
-    if len(q_series) < w + 1 or len(residuals) < w:
-        return {**out, "verdict": INCOMPLETE, "why": f"fewer than {w + 1} Q_inlet rows or {w} residual blocks"}
-    last = [v for _, v in q_series[-(w + 1):]]
-    out["dq_rel_100"] = _rel(last[-1] - last[0], last[-1])
-    out["spread_rel_100"] = _rel(max(last) - min(last), last[-1])        # >= |dq|: also sees an oscillation of period 100 whose endpoints agree
+    out = {"gate": "G1", "window": w, "n_p": len(p_series), "n_split": len(split_series), "n_res": len(residuals)}
+    if len(p_series) < w + 1 or len(split_series) < w + 1 or len(residuals) < w:
+        return {**out, "verdict": INCOMPLETE, "why": f"fewer than {w + 1} p_in / split rows or {w} residual blocks"}
+    lp = [v for _, v in p_series[-(w + 1):]]
+    ls = [v for _, v in split_series[-(w + 1):]]
+    if any(math.isnan(v) for v in ls + lp):
+        return {**out, "verdict": FAIL, "why": "a NaN p_in or a zero / missing Q_inlet (no split) in the last 100 iterations"}
+    out["p_in_last"] = lp[-1]
+    out["dp_rel_100"] = _rel(lp[-1] - lp[0], lp[-1])
+    out["spread_rel_100"] = _rel(max(lp) - min(lp), lp[-1])              # >= |dp|: also sees an oscillation of period 100 whose endpoints agree
+    out["split_last"] = ls[-1]
+    out["split_spread_rel_100"] = _rel(max(ls) - min(ls), ls[-1])
     res = [max((r.get(f, math.nan) for f in ("Ux", "Uy", "p")), default=math.nan) for _, r in residuals]
     if any(math.isnan(x) for x in res[-w:]):
         return {**out, "verdict": FAIL, "why": "a missing or NaN initial residual in the last 100 iterations"}
     out["res_last"], out["res_plateau_max"] = res[-1], max(res[-w:])
-    q_ok = out["dq_rel_100"] < PINS["g1_dq_rel_100"] and out["spread_rel_100"] < PINS["g1_dq_rel_100"]
-    r_ok = out["res_last"] < PINS["g1_res_final"] or out["res_plateau_max"] < PINS["g1_res_plateau"]
-    why = [m for ok, m in ((q_ok, f"Q_inlet moves {out['spread_rel_100']:.3g} (relative) in the last 100 iterations, limit 1e-7"),
+    p_ok = out["dp_rel_100"] < PINS["g1_p_rel_100"] and out["spread_rel_100"] < PINS["g1_p_rel_100"]
+    s_ok = out["split_spread_rel_100"] < PINS["g1_split_rel_100"]
+    converged = out["res_last"] < PINS["g1_res_final"]    # the residualControl stop: a converged field; its convergence tail's drift is not judged (docket 20261110-1700 D3)
+    plateau = out["res_plateau_max"] < PINS["g1_res_plateau"]
+    r_ok = converged or plateau
+    p_pos = out["p_in_last"] > 0                           # a fixed inflow needs a positive pressure drop (outlet p 0)
+    ok = p_pos and (converged or (plateau and p_ok and s_ok))
+    why = [] if ok else [m for ok, m in ((p_pos, f"p_in {out['p_in_last']:.3g} is not positive (a fixed inflow with no pressure drop)"), (p_ok, f"p_in moves {out['spread_rel_100']:.3g} (relative to its last value) in the last 100 iterations, limit 1e-5"),
+                           (s_ok, f"the split q_d1/q_in spreads {out['split_spread_rel_100']:.3g} (relative) in the last 100 iterations, limit 1e-5"),
                            (r_ok, f"residuals: last {out['res_last']:.3g}, plateau max {out['res_plateau_max']:.3g}")) if not ok]
-    return {**out, "verdict": PASS if q_ok and r_ok else FAIL, "why": "; ".join(why) or "steady"}
+    return {**out, "verdict": PASS if ok else FAIL, "why": "; ".join(why) or ("converged" if converged else "steady on a residual plateau")}
 
 
 def _interp(series: list, t: float):
@@ -200,10 +222,16 @@ def dp_dom(series: dict) -> float:
     return rows[-1][1] - rows[-1][2]
 
 
-def g3(dp_gate: float, dp_steady: float) -> dict:
-    r = _rel(dp_gate - dp_steady, dp_steady)
-    return {"gate": "G3", "dp_gate": dp_gate, "dp_steady": dp_steady, "rel": r, "verdict": PASS if r <= PINS["g3_rel"] else FAIL,
-            "why": f"dP_dom differs from MM_STEADY's by {r:.3g} (limit 0.02)"}
+def g3(dp_gate: float, dp_steady: float, q_gate: float, q_steady: float) -> dict:
+    """Amendment 3.1 C2: dP_dom at MATCHED FLOW. r = |q_gate| / |q_steady| (the last inletFlux rows of the two children); the ratio dP_gate / dP_steady must lie in
+    [min(r, r^2) / 1.02, max(r, r^2) x 1.02] (the dP follows the flow between linearly and quadratically; r = 1 is +-2%). A zero reference dP or Q fails (guarded denominators)."""
+    out = {"gate": "G3", "dp_gate": dp_gate, "dp_steady": dp_steady, "q_gate": q_gate, "q_steady": q_steady}
+    if not dp_steady or not q_steady:
+        return {**out, "verdict": FAIL, "why": "MM_STEADY's dP_dom or Q_inlet is zero: no reference"}
+    r, ratio = abs(q_gate) / abs(q_steady), dp_gate / dp_steady
+    lo, hi = min(r, r * r) / (1.0 + PINS["g3_rel"]), max(r, r * r) * (1.0 + PINS["g3_rel"])
+    return {**out, "r_flow": r, "ratio": ratio, "lo": lo, "hi": hi, "rel": abs(ratio - 1.0), "verdict": PASS if lo <= ratio <= hi else FAIL,
+            "why": f"dP_gate/dP_steady {ratio:.6g} at flow ratio r {r:.6g}: allowed [{lo:.6g}, {hi:.6g}] (min(r, r^2)/1.02 .. max(r, r^2) x 1.02)"}
 
 
 def g4(series: dict, p_m2_s2: float, r_fan: float, offset) -> dict:
@@ -349,15 +377,17 @@ def read_gate_series(case: Path) -> dict:
     return s
 
 
-def assess_dir(case: Path, role: str, card=None, steady_dp=None, offset=None) -> dict:
-    """role 'steady' | 'gate' | 'lt'. Gates that need the card (G4's offset, G5's area, G3's MM_STEADY value) say INCOMPLETE without it; nothing is guessed."""
+def assess_dir(case: Path, role: str, card=None, steady_dp=None, offset=None, steady_q=None) -> dict:
+    """role 'steady' | 'gate' | 'lt'. Gates that need the card (G4's offset, G5's area) or MM_STEADY's last dP_dom and Q_inlet (G3, at matched flow) say INCOMPLETE without them; nothing is guessed."""
     case = Path(case)
     if role == "steady":
         text = next((p.read_text(errors="replace") for n in ("log.foamRun", "log.incompressibleFluid", "log.phaseClotAxisymmetricFluid") if (p := case / n).is_file()), "")
         q = read_dat(case, "inletFlux", "orientedSum(phi)")
-        r = g1(q, steady_residuals(text))
+        p_in = read_dat(case, "inletP", "areaAverage(p)")
+        r = g1(p_in, ratio_series(q, read_dat(case, FLUX_NAMES["q_d1"], "orientedSum(phi)")), steady_residuals(text))
+        r["q_in_last"] = q[-1][1]                                               # MM_STEADY's flow, for G3's matched-flow ratio
         try:
-            r["dp_dom"] = dp_dom({"p_in": read_dat(case, "inletP", "areaAverage(p)"), "p_out": read_dat(case, "outletP", "areaAverage(p)")})
+            r["dp_dom"] = dp_dom({"p_in": p_in, "p_out": read_dat(case, "outletP", "areaAverage(p)")})
         except (FileNotFoundError, ValueError, Refused) as e:
             r["dp_dom_error"] = str(e)
         return {"role": role, "gates": {"G1": r}, "verdict": r["verdict"]}
@@ -374,7 +404,8 @@ def assess_dir(case: Path, role: str, card=None, steady_dp=None, offset=None) ->
         offset = card["drive"].get("g4_row_offset", offset)
     out["gates"]["G4"] = g4({"q_in": s["q_in"], "p_in": s["p_in"], "u2_in": s["u2_in"]}, fan["a0"], -fan["a1"], offset)
     if role == "gate":
-        out["gates"]["G3"] = g3(out["dp_dom"], steady_dp) if steady_dp else {"gate": "G3", "verdict": INCOMPLETE, "why": "MM_STEADY's dP_dom was not given"}
+        out["gates"]["G3"] = (g3(out["dp_dom"], steady_dp, q_last, steady_q) if steady_dp and steady_q else
+                              {"gate": "G3", "verdict": INCOMPLETE, "why": "MM_STEADY's dP_dom and last Q_inlet were not both given (G3 is judged at matched flow)"})
         a_in = (card or {}).get("geometry", {}).get("A_in_m2") if card else None
         out["gates"]["G5"] = g5(q_last, a_in) if a_in else {"gate": "G5", "verdict": INCOMPLETE, "why": "card geometry.A_in_m2 absent"}
     vs = [g["verdict"] for g in out["gates"].values() if g]
@@ -408,21 +439,39 @@ def self_test() -> int:
             check(True, what)
         else:
             check(False, what + " (not refused)")
-    # -- G1 --
+    # -- G1 (Amendment 3 item 2 / 3.1 C3): p_in and the daughter split, each relative to the window's last value; the residual clause is unchanged --
     q0 = 5.86e-13
-    qs = lambda f: [(k, -q0 * f(k)) for k in range(1, 501)]
+    P_IN = 8.6e-5                                                              # ~ dP_dom in simulation units (the red team's 8.600e-05): p_in at the inlet of a steady with a velocity inlet
+    ps = lambda f: [(float(k), P_IN * f(k)) for k in range(1, 501)]
+    sp = lambda f: [(float(k), 0.5 * f(k)) for k in range(1, 501)]            # q_d1 / q_in of a symmetric Y
     res = lambda f: [(float(k), {"Ux": f(k), "Uy": f(k), "p": f(k)}) for k in range(1, 501)]
-    good_q, good_r = qs(lambda k: 1 + 1e-10 * math.exp(-k / 30)), res(lambda k: 1e-8)
-    check(g1(good_q, good_r)["verdict"] == PASS, "G1 good: converged Q, residuals 1e-8")
-    check(g1(qs(lambda k: 1 + 1e-10 * math.exp(-k / 30)), res(lambda k: 5e-5))["verdict"] == PASS, "G1 good: residual plateau 5e-5 (below 1e-4) with a converged Q")
-    check(g1(qs(lambda k: 1 + 2e-9 * k), good_r)["verdict"] == FAIL, "G1 mutated: Q drifting 2e-9 relative per iteration (2e-7 per 100)")
-    check(g1(qs(lambda k: 1 + 1e-7 * math.sin(2 * math.pi * k / 100)), good_r)["verdict"] == FAIL, "G1 mutated: Q oscillating with period 100 (endpoints agree; the spread sees it)")
-    check(g1(good_q, res(lambda k: 3e-4))["verdict"] == FAIL, "G1 mutated: residual plateau 3e-4 (above 1e-4)")
-    check(g1(good_q[:50], good_r)["verdict"] == INCOMPLETE, "G1: 50 Q rows is INCOMPLETE, never PASS")
-    check(g1([(k, 0.0) for k in range(1, 501)], good_r)["verdict"] == FAIL, "G1 mutated: Q_inlet identically 0 (guarded denominator, FAIL)")
+    conv = lambda k: 1 + 1e-10 * math.exp(-k / 30)
+    good_p, good_s, good_r = ps(conv), sp(conv), res(lambda k: 1e-8)
+    plat_r = res(lambda k: 5e-5)                                               # a residual plateau: the only case in which G1 judges p_in and the split (D3)
+    check(g1(good_p, good_s, good_r)["verdict"] == PASS, "G1 good: converged p_in and split, residuals 1e-8")
+    check(g1(good_p, good_s, res(lambda k: 5e-5))["verdict"] == PASS, "G1 good: residual plateau 5e-5 (below 1e-4) with a converged p_in and split")
+    check(g1(ps(lambda k: 1 + 5e-8 * k), good_s, plat_r)["verdict"] == PASS, "G1 bracket: p_in drifting 5e-6 per 100 iterations (below the 1e-5 line) passes")
+    r = g1(ps(lambda k: 1 + 2e-7 * k), good_s, plat_r)
+    check(r["verdict"] == FAIL and "p_in moves" in r["why"], "G1 mutated: p_in drifting 2e-5 per 100 iterations (above the 1e-5 line) FAILS and says p_in")
+    check(abs(r["p_in_last"] * r["dp_rel_100"]) / 6.4171e-3 < PINS["g1_p_rel_100"] < r["dp_rel_100"],
+          f"G1 denominator: that drift is {r['dp_rel_100']:.3g} of the window's last p_in (FAIL) but {abs(r['p_in_last'] * r['dp_rel_100']) / 6.4171e-3:.3g} of P (a PASS): the pin divides by p_in, never by P")
+    check(g1(ps(lambda k: 1 + 1e-5 * math.sin(2 * math.pi * k / 100)), good_s, plat_r)["verdict"] == FAIL, "G1 mutated: p_in oscillating with period 100 (endpoints agree; the spread sees it)")
+    r = g1(ps(lambda k: 1 + 1e-6 * k / 500), sp(lambda k: 1 + 1e-6 * k), plat_r)
+    check(r["verdict"] == FAIL and "split" in r["why"] and "p_in moves" not in r["why"],
+          f"G1 mutated (3.1 C3): p_in constant to 1e-6 with q_d1/q_in drifting 1e-4 per 100 iterations FAILS on the split alone ({r['split_spread_rel_100']:.3g})")
+    check(g1(good_p, sp(lambda k: 1 + 5e-8 * k), plat_r)["verdict"] == PASS, "G1 bracket: the split drifting 5e-6 per 100 iterations passes")
+    check(g1(ps(lambda k: 1 + 2e-7 * k), sp(lambda k: 1 + 1e-6 * k), good_r)["verdict"] == PASS, "G1 (D3): residuals converged to 1e-8, so a 2e-5 p_in and 1e-4 split tail drift is the convergence tail and PASSES")
+    check(g1(good_p, good_s, res(lambda k: 3e-4))["verdict"] == FAIL, "G1 mutated: residual plateau 3e-4 (above 1e-4)")
+    check(g1(good_p[:50], good_s, good_r)["verdict"] == INCOMPLETE and g1(good_p, good_s[:50], good_r)["verdict"] == INCOMPLETE, "G1: 50 p_in or split rows is INCOMPLETE, never PASS")
+    check(g1([(float(k), 0.0) for k in range(1, 501)], good_s, good_r)["verdict"] == FAIL, "G1 mutated: p_in identically 0 (guarded denominator, FAIL)")
+    zero = [(float(k), 0.0) for k in range(1, 501)]
+    check(g1(good_p, ratio_series(zero, zero), good_r)["verdict"] == FAIL, "G1 mutated: Q_inlet identically 0, so no split (NaN, FAIL, no ZeroDivisionError)")
+    check(ratio_series([(1.0, -4.0), (2.0, -2.0)], [(1.0, 2.0), (2.0, 1.0)]) == [(1.0, -0.5), (2.0, -0.5)], "ratio_series: q_d1 / q_in on the shared rows")
     log = "".join(f"Time = {k}\n\nsmoothSolver:  Solving for Ux, Initial residual = 1e-{k % 9 + 1}, Final residual = 1e-9, No Iterations 1\nGAMG:  Solving for p, Initial residual = 3e-4, Final residual = 1e-6, No Iterations 2\n"
                   "GAMG:  Solving for p, Initial residual = 9e-9, Final residual = 1e-10, No Iterations 2\n" for k in range(1, 4))
     pr = steady_residuals(log)
+    pr_s = steady_residuals(log.replace("Time = 1\n", "Time = 1s\n").replace("Time = 2\n", "Time = 2s\n").replace("Time = 3\n", "Time = 3s\n"))
+    check(pr_s == pr and [k for k, _ in pr_s] == [1.0, 2.0, 3.0], "steady_residuals: OpenFOAM-13's `Time = 1s` (unit suffix) reads as iteration 1, same blocks as `Time = 1`")
     check(len(pr) == 3 and pr[0][1] == {"Ux": 1e-2, "p": 3e-4}, "steady_residuals: first initial residual per field per block (the corrector's second p solve is not read)")
     # -- G2 --
     T = PINS["t_tr_sim_s"]
@@ -435,8 +484,23 @@ def self_test() -> int:
     bd = mk(); bd["q_d2"] = [(t, v * (1 + 6e-4 * t / T)) for t, v in bd["q_d2"]]
     check(g2(bd)["verdict"] == FAIL and "q_d2" in g2(bd)["why"], "G2 mutated: a drift in daughter 2 only is named")
     check(g2({k: v[:200] for k, v in mk().items()})["verdict"] == INCOMPLETE, "G2: under 1.5 t_tr of rows is INCOMPLETE")
+    # Amendment 3.1 C1: the seed runs at v_bar A, Q relaxes to the fan's operating point with tau = L/(R A) = 0.2425 t_tr; a 1% offset must fail a 2 t_tr hold and pass a 3 t_tr one (threshold unchanged)
+    tau = 0.2425 * T
+    relax = lambda n: {"q_in": [(k * T / 300, -q0 * (1 + 0.01 * math.exp(-(k * T / 300) / tau))) for k in range(1, n + 1)],
+                       "q_d1": [(k * T / 300, -0.5 * q0 * (1 + 0.01 * math.exp(-(k * T / 300) / tau))) for k in range(1, n + 1)],
+                       "q_d2": [(k * T / 300, -0.5 * q0 * (1 + 0.01 * math.exp(-(k * T / 300) / tau))) for k in range(1, n + 1)]}
+    r2, r3 = g2(relax(600)), g2(relax(900))
+    d2, d3 = r2["per"]["q_in"]["drift_max"], r3["per"]["q_in"]["drift_max"]
+    check(r2["verdict"] == FAIL and 0.9e-3 < d2 < 1.3e-3, f"G2 C1: a 1% offset decaying at 0.2425 t_tr FAILS a 2 t_tr hold (worst drift {d2:.3g}, predicted 0.111 x 0.01 = 1.1e-3)")
+    check(r3["verdict"] == PASS and 0.5e-5 < d3 < 3e-5, f"G2 C1: the same offset PASSES a 3 t_tr hold (worst drift {d3:.3g}, predicted 0.0018 x 0.01 = 1.8e-5)")
     # -- G3 --
-    check(g3(1.00, 1.015)["verdict"] == PASS and g3(1.00, 1.03)["verdict"] == FAIL and g3(1.0, 0.0)["verdict"] == FAIL, "G3: 1.5% passes, 3% fails, a zero reference fails")
+    check(g3(1.015, 1.0, 1.0, 1.0)["verdict"] == PASS and g3(1.03, 1.0, 1.0, 1.0)["verdict"] == FAIL and g3(1.0, 0.0, 1.0, 1.0)["verdict"] == FAIL and g3(1.0, 1.0, 1.0, 0.0)["verdict"] == FAIL,
+          "G3 at r = 1: 1.5% passes, 3% fails, a zero reference dP or Q fails")
+    r = g3(1.0201, 1.0, 1.01, 1.0)
+    check(r["verdict"] == PASS and r["rel"] > PINS["g3_rel"], f"G3 C2: r 1.01 with ratio 1.0201 PASSES (the old +-2% form gave {r['rel']:.4g} and FAILED)")
+    check(g3(1.021, 1.0, 1.00, 1.0)["verdict"] == FAIL, "G3 C2: r 1.00 with ratio 1.021 FAILS")
+    check(g3(1.0, 1.0, 1.03, 1.0)["verdict"] == FAIL and g3(1.0609, 1.0, 1.03, 1.0)["verdict"] == PASS, "G3 C2: 3% more flow with an UNCHANGED dP FAILS (it should rise by 3% to 6.1%); r^2 = 1.0609 passes")
+    check(g3(0.9605, 1.0, 0.99, 1.0)["verdict"] == FAIL and g3(0.962, 1.0, 0.99, 1.0)["verdict"] == PASS, "G3 C2: r 0.99 brackets the lower edge 0.9801 / 1.02 = 0.96088")
     # -- G4: rows built from the identity at row offset 1 (the dry run's number) --
     P, R = 6.4171e-3, 1.0706e10
     nrow = 60
@@ -527,9 +591,9 @@ def main() -> int:
     rep, rc = {}, 0
     if a.steady:
         rep["steady"] = assess_dir(Path(a.steady), "steady")
-    dps = (rep.get("steady") or {}).get("gates", {}).get("G1", {}).get("dp_dom")
+    g1r = (rep.get("steady") or {}).get("gates", {}).get("G1", {})
     if a.gate:
-        rep["gate"] = assess_dir(Path(a.gate), "gate", card, dps)
+        rep["gate"] = assess_dir(Path(a.gate), "gate", card, g1r.get("dp_dom"), steady_q=g1r.get("q_in_last"))
     if a.lt:
         m = json.loads(Path(a.lt_measures).read_text()) if a.lt_measures else {}
         m.setdefault("q_series", [[t, v] for t, v in read_dat(Path(a.lt), "inletFlux", "orientedSum(phi)")])

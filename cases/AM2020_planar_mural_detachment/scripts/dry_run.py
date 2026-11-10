@@ -4945,7 +4945,9 @@ def s262_checks(only: str | None = None) -> None:
 
 
 # ---- BATCH 87, THE Y_MM SERIES (design research/designs/2026-11-09-case-y-mm-clot.md rev. 2 + Amendments 2.1, 2.2; docket research/investigations/20261109-1436-case-y-mm-clot/; case-engineer 11, 13) ----
-# Run alone: python3 -B -c "import dry_run; dry_run.ymm_checks('<section>')"   (sections: units, scoring, mesh, start, gen, expect, batch87, runner)
+# Run alone: python3 -B -c "import dry_run; dry_run.ymm_checks('<section>')"   (sections: units, scoring, mesh, start, gen, inlet, cap, expect, batch87, runner)
+#   inlet     Amendment 3.1 C5: the WRITTEN MM_STEADY inlet is U fixedValue uniform (v_bar 0 0) along the parent axis and p zeroGradient, child.json mm.inlet "fixedValue", and the blockMeshDict's inlet faces give a
+#             predicted iteration-1 orientedSum(phi) = -v_bar A_in; five planted defects in the written files and a flipped inlet face are each refused.
 #   units     scripts/y_gate/y_mm_units.py (the design's own table reproduced, four negatives each refused), exit 0.
 #   scoring   y_gate/y_mm_gates.py --self-test and scripts/check_y_mm_scoring.py, each exit 0 (G1-G5 and the MM_LT verdict on mutated inputs; the stock steady child read from log.foamRun).
 #   mesh      scripts/check_saddle_mesh.py --series y_mm: exit 0, every NEGATIVE REFUSED, the "2 fluid rows" one among them.
@@ -4955,11 +4957,12 @@ def s262_checks(only: str | None = None) -> None:
 #             four defects planted in a PATCHED generator copy are refused by the read-back (a fixedValue fan entry, no limitedLinearV, no permeabilityFloor, no magSqrU / inletU2).
 #   expect    the three children carry design section 4 and Amendment 2.1 VERBATIM (every non-blank line of the quoted ranges), the failing-run and source keys; each plant (a line removed, a word altered, an
 #             empty key, a missing key, a missing child) is refused.
-#   batch87   the newest batch is 87 and BATCH 86 stays launchable; the launches {1: MM_STEADY MM_GATE 9.0 h, 2: MM_LT 9.7 h} on the 1-core runtime; each launch's notebook filter generates by itself in the notebook's
+#   batch87   the newest batch is 87 and BATCH 86 stays launchable; the launches {1: MM_STEADY MM_GATE 9.5 h, 2: MM_LT 9.7 h} on the 1-core runtime; each launch's notebook filter generates by itself in the notebook's
 #             order; the exact argv (launch 1 cold, no seed; launch 2 --seed-from, or --restart-from, never both).
 #   runner    scripts/check_runner_staging.py (run, and its own self-test) exit 0: foamRun + incompressibleFluid needs no phaseClotProperties.
 YMM_DESIGN = "research/designs/2026-11-09-case-y-mm-clot.md"
-YMM_LINES = {"MM_STEADY": ((63, 63), (65, 65), (121, 128)), "MM_GATE": ((63, 63), (67, 71), (121, 128)), "MM_LT": ((63, 63), (73, 89), (121, 128))}
+# Amendments 3 and 3.1 (lines 151-193, appended at the end: lines <= 149 are unchanged) are carried by MM_STEADY (its inlet, G1, the seed guard) and MM_GATE (C1 the 3 t_tr hold, C2 G3 at matched flow); MM_LT is byte-identical.
+YMM_LINES = {"MM_STEADY": ((63, 63), (65, 65), (121, 128), (151, 193)), "MM_GATE": ((63, 63), (67, 71), (121, 128), (151, 193)), "MM_LT": ((63, 63), (73, 89), (121, 128))}
 YMM_CHILDREN = ["MM_STEADY", "MM_GATE", "MM_LT"]
 YMM_STOCK_CHILDREN = ["MM_STEADY"]           # runs the stock foamRun: no phaseClotProperties, no clot dictionaries
 YMM_SCRIPTS = Path(__file__).resolve().parent
@@ -5016,7 +5019,9 @@ def _ymm_start_section() -> None:
     assert r.returncode == 0, f"y_mm_start.py --self-test exit {r.returncode}: {(r.stdout + r.stderr)[-400:]}"
     refused = [ln for ln in r.stdout.splitlines() if ln.startswith("negative refused")]
     assert len(refused) >= 15, f"y_mm_start.py --self-test refused {len(refused)} negatives, expected at least 15"
-    print(f"   ymm start: y_mm_start.py --self-test exit 0, {len(refused)} negatives refused")
+    c4 = [ln for ln in refused if "C4:" in ln or "unconverged steady seed" in ln]
+    assert len(c4) >= 7 and any("residuals of 0.1" in ln and "exited 0 but its G1 is FAIL" in ln for ln in c4), f"the C4 seed-guard negatives are missing or do not name the exit-0 unconverged seed: {c4}"
+    print(f"   ymm start: y_mm_start.py --self-test exit 0, {len(refused)} negatives refused, {len(c4)} of them the C4 seed guard (exit 136, no exit file, exit 0 unconverged, p_in or split still moving, no tables, 50 iterations)")
 
 
 def _ymm_gen_section() -> None:
@@ -5075,6 +5080,12 @@ def _ymm_gen_section() -> None:
             ("permeabilityFloor not written", ["MM_GATE"], '            add_or_replace_entry(props, "permeabilityFloor", repr(float(series["y_mm"]["permeability_floor_m2"])))', "            pass",
              "writes permeabilityFloor 0 times, not once"),
             ("magSqrU / inletU2 not written (the gate)", ["MM_GATE"], "                    functions_body += y_mm.function_objects()", "                    pass", "wide controlDict must hold exactly one magSqrU function object"),
+            ("the steady U inlet written along y, (0 v_bar 0), not along the parent axis", ["MM_STEADY"], '    u_inlet = f"    inlet {{ type fixedValue; value uniform ({float(v_bar)!r} 0 0); }}\\n"',
+             '    u_inlet = f"    inlet {{ type fixedValue; value uniform (0 {float(v_bar)!r} 0); }}\\n"', "0/U inlet value is"),
+            ("the steady U inlet left zeroGradient (the launch-1 form)", ["MM_STEADY"], '    u_inlet = f"    inlet {{ type fixedValue; value uniform ({float(v_bar)!r} 0 0); }}\\n"',
+             '    u_inlet = "    inlet { type zeroGradient; }\\n"', "0/U patch inlet is 'zeroGradient', the table says 'fixedValue'"),
+            ("the steady p inlet written as a fixedValue (the table says zeroGradient)", ["MM_STEADY"], '    p_inlet = "    inlet { type zeroGradient; }\\n"',
+             '    p_inlet = "    inlet { type fixedValue; value uniform 6.4e-3; }\\n"', "0/p patch inlet is 'fixedValue', the table says 'zeroGradient'"),
             ("magSqrU / inletU2 not written (the steady child)", ["MM_STEADY"], "    fo = y_gate_function_objects() + y_wide_plane_flux_objects(ext) + y_mm.function_objects()",
              "    fo = y_gate_function_objects() + y_wide_plane_flux_objects(ext)", "the steady controlDict declares the function objects")):
         rc, _b, last = filtered_generation(flt, patch_generator=(old, new))
@@ -5082,9 +5093,87 @@ def _ymm_gen_section() -> None:
         print(f"   ymm gen: refused, a patched generator that omits {label}: ...{last[-90:]}")
 
 
+def ymm_steady_inlet_defects(runs: Path, controls: dict, mesh_text: str) -> list:
+    """Amendment 3.1 C5: the WRITTEN MM_STEADY inlet. 0/U inlet = fixedValue uniform (v_bar 0 0) with v_bar the series' v_bar_sim (controls y_mm.units), along the parent axis (+x); 0/p inlet zeroGradient;
+    child.json mm.inlet "fixedValue" and mm.v_bar_sim_m_s the same number; and the predicted iteration-1 orientedSum(phi) at the inlet = v_bar x (sum of the inlet faces' outward area vectors . x), from the
+    blockMeshDict's own inlet faces (right-hand rule on the listed vertices), equal to -v_bar A_in with A_in = D0 x depth to 1e-9 relative (an axis, sign or area error shows here, before Colab). [] = as designed."""
+    out = []
+    vbar = controls["series"]["y_mm"]["y_mm"]["units"]["v_bar_sim_m_s"]
+    u = (runs / "MM_STEADY" / "0" / "U").read_text()
+    p = (runs / "MM_STEADY" / "0" / "p").read_text()
+    spec = json.loads((runs / "MM_STEADY" / "child.json").read_text())
+    want_u = f"inlet {{ type fixedValue; value uniform ({vbar!r} 0 0); }}"
+    if want_u not in u:
+        out.append(f"0/U does not carry `{want_u}`")
+    if "inlet { type zeroGradient; }" not in p or "fanPressure" in p:
+        out.append("0/p inlet is not a plain zeroGradient (or a fanPressure is still written)")
+    if spec["mm"]["inlet"] != "fixedValue" or spec["mm"]["v_bar_sim_m_s"] != vbar:
+        out.append(f"child.json mm.inlet {spec['mm']['inlet']!r} / v_bar {spec['mm']['v_bar_sim_m_s']!r}, wanted 'fixedValue' / {vbar!r}")
+    verts = [tuple(float(x) for x in m) for m in re.findall(r"\(\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s*\)\s*//\s*\d+\s+\w+", mesh_text)]
+    blk = re.search(r"(?s)\binlet\s*\{\s*type\s+patch;\s*faces\s*\((.*?)\)\s*;\s*\}", mesh_text)
+    faces = [tuple(int(i) for i in f.split()) for f in re.findall(r"\(([\d\s]+)\)", blk.group(1))]
+    ax = ay = az = 0.0
+    for f in faces:
+        v = [verts[i] for i in f]
+        for k in range(1, len(v) - 1):          # fan triangulation of the (planar) quad: the area vector is 1/2 of the cross product
+            a = tuple(v[k][j] - v[0][j] for j in range(3))
+            b = tuple(v[k + 1][j] - v[0][j] for j in range(3))
+            ax += 0.5 * (a[1] * b[2] - a[2] * b[1])
+            ay += 0.5 * (a[2] * b[0] - a[0] * b[2])
+            az += 0.5 * (a[0] * b[1] - a[1] * b[0])
+    ext = spec["y_gate"]["geometry_sim"]
+    a_in = ext["D0_m"] * ext["depth_m"]
+    q1 = vbar * ax                              # sum(phi) over the inlet at iteration 1 for U = (v_bar 0 0): U . S summed
+    if abs(ay) > 1e-9 * abs(ax) or abs(az) > 1e-9 * abs(ax) or abs(q1 + vbar * a_in) > 1e-9 * vbar * a_in:
+        out.append(f"the inlet faces' area vector is ({ax:.6g} {ay:.6g} {az:.6g}) against A_in {a_in:.6g}: the predicted orientedSum(phi) {q1:.6g} is not -v_bar A_in {-vbar * a_in:.6g}")
+    return out
+
+
+def _ymm_inlet_section() -> None:
+    """The written MM_STEADY inlet (Amendment 3.1 C5), then each defect planted in the written files or the mesh, each REFUSED."""
+    import copy
+    controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
+    mesh_text = (CASE / "constant" / "yGate" / "mm_blockMeshDict_YS794_L914").read_text()
+    seen = {}
+
+    def inspect(root):
+        runs = root / "runs"
+        assert ymm_steady_inlet_defects(runs, controls, mesh_text) == [], ymm_steady_inlet_defects(runs, controls, mesh_text)
+        vbar = controls["series"]["y_mm"]["y_mm"]["units"]["v_bar_sim_m_s"]
+        seen["u"], seen["p"] = (runs / "MM_STEADY" / "0" / "U").read_text(), (runs / "MM_STEADY" / "0" / "p").read_text()
+        seen["spec"] = (runs / "MM_STEADY" / "child.json").read_text()
+        seen["vbar"] = vbar
+        # plants: each on a COPY of the written case
+        for label, fn, why in (
+                ("U along y", lambda r: (r / "MM_STEADY" / "0" / "U").write_text(seen["u"].replace(f"({vbar!r} 0 0)", f"(0 {vbar!r} 0)")), "0/U does not carry"),
+                ("U reversed", lambda r: (r / "MM_STEADY" / "0" / "U").write_text(seen["u"].replace(f"({vbar!r} 0 0)", f"({-vbar!r} 0 0)")), "0/U does not carry"),
+                ("U 1% off", lambda r: (r / "MM_STEADY" / "0" / "U").write_text(seen["u"].replace(f"({vbar!r} 0 0)", f"({vbar * 1.01!r} 0 0)")), "0/U does not carry"),
+                ("p back to fanPressure", lambda r: (r / "MM_STEADY" / "0" / "p").write_text(seen["p"].replace("inlet { type zeroGradient; }", "inlet { type fanPressure; }")), "0/p inlet is not a plain zeroGradient"),
+                ("child.json mm.inlet stale (fanPressure)", lambda r: (r / "MM_STEADY" / "child.json").write_text(seen["spec"].replace('"inlet": "fixedValue"', '"inlet": "fanPressure"')), "child.json mm.inlet")):
+            cp = Path(tempfile.mkdtemp(prefix="ymm-inlet-", dir=root))
+            shutil.copytree(runs / "MM_STEADY", cp / "MM_STEADY")
+            fn(cp)
+            d = ymm_steady_inlet_defects(cp, controls, mesh_text)
+            assert any(why in x for x in d), (label, d)
+            print(f"   ymm inlet: refused, {label}: {d[0][:100]}")
+    rc, built, last = filtered_generation(["MM_STEADY"], inspect=inspect)
+    assert rc == 0 and built == ["MM_STEADY"], (rc, built, last)
+    print(f"   ymm inlet: the written MM_STEADY inlet is U fixedValue uniform ({seen['vbar']!r} 0 0), p zeroGradient, child.json mm.inlet fixedValue; the blockMeshDict's inlet faces give a predicted iteration-1 Q_in = -v_bar A_in to 1e-9")
+    # the mesh: an inlet face listed the other way round flips the normal (U would point out of the domain): refused
+    flipped = re.sub(r"\(0 2 28 26\)", "(0 26 28 2)", mesh_text, count=1)
+    assert flipped != mesh_text
+
+    def inspect2(root):
+        d = ymm_steady_inlet_defects(root / "runs", controls, flipped)
+        assert any("not -v_bar A_in" in x for x in d), d
+        print(f"   ymm inlet: refused, an inlet face listed the other way round (its normal +x: the inflow would be an outflow): {d[0][:100]}")
+    rc, _b, last = filtered_generation(["MM_STEADY"], inspect=inspect2)
+    assert rc == 0, last
+
+
 def _ymm_cap_section() -> None:
     """The output caps of the Y_MM series, each refusal on its own (DECISIONS D3: MM_LT alone carries 4.0 GiB, the others 3.0, the batch 8.0; the full writes are priced at the 24 B per component
-    bound, 146.5 / 104.6 x the measured size, verification 14 A2). Prices at this cadence: MM_LT 3.586 GiB (11 full sets), MM_GATE 0.612, MM_STEADY 0.577; one clock-stop set is 0.248 GiB."""
+    bound, 146.5 / 104.6 x the measured size, verification 14 A2). Prices at this cadence: MM_LT 3.586 GiB (11 full sets), MM_GATE 0.623 (3 t_tr hold, 1350 steps upper; 0.612 before Amendment 3.1), MM_STEADY 0.577; one clock-stop set is 0.248 GiB."""
     def ser(c):
         return c["series"]["y_mm"]
 
@@ -5128,7 +5217,7 @@ def _ymm_cap_section() -> None:
             ("MM_LT's child_cap_gib 3.0 (not above the series')", ["MM_LT"], setc("MM_LT", "child_cap_gib", 3.0), "must lie in (3.0, 4.0] GiB"),
             ("MM_GATE carrying child_cap_gib 4.0", ["MM_GATE"], setc("MM_GATE", "child_cap_gib", 4.0), "is read only for the lt child"),
             ("MM_STEADY carrying child_cap_gib 4.0", ["MM_STEADY"], setc("MM_STEADY", "child_cap_gib", 4.0), "stray ['child_cap_gib']"),
-            ("MM_GATE priced above 3.0 GiB (10 restart sets: 3.09 GiB)", ["MM_GATE"], sets("MM_GATE", 10), "MM_GATE: writes 3.0"),
+            ("MM_GATE priced above 3.0 GiB (10 restart sets: 3.103 GiB at the 3 t_tr hold, Amendment 3.1 C1)", ["MM_GATE"], sets("MM_GATE", 10), "MM_GATE: writes 3.103"),
             ("MM_STEADY priced above 3.0 GiB (purge_write 16: 17 kept directories, 3.01 GiB)", ["MM_STEADY"], purge(16), "over the 3.0 GiB per-child cap"),
             ("the batch above 8 GiB with every child under its own cap (LT 3.586 + GATE 9 sets 2.84 + STEADY purge 15 2.83 = 9.26 GiB)", ["MM_LT"],
              both(sets("MM_GATE", 9), purge(15)), "over the 8.0 GiB batch cap"),
@@ -5152,7 +5241,7 @@ def _ymm_expect_section() -> None:
     base = ymm_expectation_defects(controls, text)
     assert base == [], base
     lines = text.split("\n")
-    print(f"   ymm expect: the three children hold design lines 63, 65, 67-71, 73-89 and Amendment 2.1's 121-128 verbatim, and the failing-run and source keys")
+    print(f"   ymm expect: the three children hold design lines 63, 65, 67-71, 73-89 and Amendment 2.1's 121-128 verbatim (MM_STEADY and MM_GATE also Amendments 3 and 3.1, 151-193), and the failing-run and source keys")
 
     def edit(cid, fn):
         c = copy.deepcopy(controls)
@@ -5163,6 +5252,9 @@ def _ymm_expect_section() -> None:
             ("a line of section 4 removed from MM_LT", edit("MM_LT", lambda x: x.update(expectation=x["expectation"].replace(line_73, ""))), "MM_LT: expectation does not hold design line 73 verbatim"),
             ("one word altered in MM_GATE's expectation (line 67)", edit("MM_GATE", lambda x: x.update(expectation=x["expectation"].replace(lines[66].strip(), lines[66].strip().replace("above", "below", 1)))), "MM_GATE: expectation does not hold design line 67"),
             ("Amendment 2.1 removed from MM_STEADY", edit("MM_STEADY", lambda x: x.update(expectation=x["expectation"].replace(lines[120].strip(), ""))), "MM_STEADY: expectation does not hold design line 121"),
+            ("Amendment 3.1 C4 (the seed guard) removed from MM_STEADY", edit("MM_STEADY", lambda x: x.update(expectation=x["expectation"].replace(lines[189].strip(), ""))), "MM_STEADY: expectation does not hold design line 190"),
+            ("one word altered in MM_GATE's C2 (line 187: matched flow)", edit("MM_GATE", lambda x: x.update(expectation=x["expectation"].replace(lines[186].strip(), lines[186].strip().replace("matched flow", "equal flow", 1)))), "MM_GATE: expectation does not hold design line 187"),
+            ("Amendment 3 (line 151) removed from MM_GATE", edit("MM_GATE", lambda x: x.update(expectation=x["expectation"].replace(lines[150].strip(), ""))), "MM_GATE: expectation does not hold design line 151"),
             ("MM_GATE's failing-run key emptied", edit("MM_GATE", lambda x: x.update(_what_a_failing_run_looks_like="")), "MM_GATE: _what_a_failing_run_looks_like is empty"),
             ("MM_LT's source key removed", edit("MM_LT", lambda x: x.pop("_every_number_and_its_source")), "MM_LT: _every_number_and_its_source is empty"),
             ("MM_STEADY removed", (lambda c: (c.update(children=[x for x in c["children"] if x["child_id"] != "MM_STEADY"]), c)[1])(copy.deepcopy(controls)), "the y_mm children are")):
@@ -5181,7 +5273,7 @@ def _ymm_batch87_section() -> None:
     assert batch == max(batches) == 87 and 86 in batches, (batch, max(batches))
     assert batches[87].split() == YMM_CHILDREN, batches[87]
     names = nbsel.notebook_names(nbsel.launch_cell(nbp))
-    assert names["LAUNCHES"][87] == {1: ("MM_STEADY MM_GATE", 9.0), 2: ("MM_LT", 9.7)}, names["LAUNCHES"][87]
+    assert names["LAUNCHES"][87] == {1: ("MM_STEADY MM_GATE", 9.5), 2: ("MM_LT", 9.7)}, names["LAUNCHES"][87]    # launch 1 = 4.6 + 4.86 = 9.46 h of child wall time at the caps (Amendment 3.1 C1)
     assert 87 in names["ONE_CORE_BATCHES"], "BATCH 87 must run on the 1-core runtime"
     launch_filters_generate(nbsel, 87, filtered_generation)
     records = nbsel.check_launches(nbsel.launch_cell(nbp), CASE / "constant" / "mainCaseControls.json", 72)
@@ -5199,7 +5291,7 @@ def _ymm_batch87_section() -> None:
     assert "--seed-from" in a2c and "--restart-from" not in a2c, ("launch 2 session 1 is seeded from launch 1's tarball", a2c)
     assert "--restart-from" in a2r and "--seed-from" not in a2r, ("launch 2 later sessions are restarted, never seeded", a2r)
     assert any("ONLY AFTER" in ln.upper() and "READY ON LAUNCH 1" in ln.upper() for ln in by[(2, "cold")]["printed"]), "launch 2 does not print that it starts only after launch 1 is READY"
-    print(f"   ymm batch87: the newest batch is {batch} and BATCH 86 stays launchable; launches {{1: MM_STEADY MM_GATE 9.0 h, 2: MM_LT 9.7 h}} on the 1-core runtime; launch 1 cold with no seed, launch 2 session 1 --seed-from, "
+    print(f"   ymm batch87: the newest batch is {batch} and BATCH 86 stays launchable; launches {{1: MM_STEADY MM_GATE 9.5 h, 2: MM_LT 9.7 h}} on the 1-core runtime; launch 1 cold with no seed, launch 2 session 1 --seed-from, "
           "later sessions --restart-from (never both); the notebook's filters generate by themselves in the notebook's order")
 
 
@@ -5211,7 +5303,7 @@ def _ymm_runner_section() -> None:
 
 
 def ymm_checks(only: str | None = None) -> None:
-    sections = (("units", _ymm_units_section), ("scoring", _ymm_scoring_section), ("mesh", _ymm_mesh_section), ("start", _ymm_start_section), ("gen", _ymm_gen_section), ("cap", _ymm_cap_section),
+    sections = (("units", _ymm_units_section), ("scoring", _ymm_scoring_section), ("mesh", _ymm_mesh_section), ("start", _ymm_start_section), ("gen", _ymm_gen_section), ("inlet", _ymm_inlet_section), ("cap", _ymm_cap_section),
                 ("expect", _ymm_expect_section), ("batch87", _ymm_batch87_section), ("runner", _ymm_runner_section))
     ran = 0
     for name, fn in sections:
@@ -5629,7 +5721,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
 
 
 
-def filtered_generation(filt, mutate_controls=None, patch_generator=None):
+def filtered_generation(filt, mutate_controls=None, patch_generator=None, inspect=None):
     with tempfile.TemporaryDirectory(prefix="am2020-launch-") as tmp:
         root = build_case(Path(tmp))
         shutil.rmtree(root / "runs")
@@ -5650,6 +5742,8 @@ def filtered_generation(filt, mutate_controls=None, patch_generator=None):
         built = ([e["child_id"] for e in json.loads((root / "runs" / "matrix.json").read_text())]
                  if done.returncode == 0 else None)
         lines = (done.stdout + done.stderr).strip().splitlines()
+        if inspect is not None and done.returncode == 0:
+            inspect(root)                       # the written case, before the temporary copy is removed
         return done.returncode, built, (lines[-1] if lines else "")
 
 

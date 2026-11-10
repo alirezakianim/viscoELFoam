@@ -3,6 +3,27 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release e2810dd5 (2026-11-10): BATCH 87, a velocity inlet for MM_STEADY
+
+### Cases and pipeline
+
+- `MM_STEADY` now drives its inlet with a fixed mean velocity (the series'
+  v̄, 1.004e-2 m/s) and a zero-gradient pressure. The steady SIMPLE run with
+  the flux-dependent `fanPressure` inlet diverged from the first iteration.
+  `MM_GATE` and `MM_LT` keep the resistive inlet.
+- `MM_GATE` holds for three transit times, so the fan inlet can relax from
+  the steady seed. Its gate on the clot-free flow (G3) is judged at matched
+  flow.
+- G1, the gate on `MM_STEADY`, reads the inlet pressure and the daughter
+  flow split. It passes when the inlet pressure is positive and either the
+  residuals converge below 1e-6, or they sit on a plateau below 1e-4 with
+  the pressure and the split settled.
+- `MM_GATE` starts only from a `MM_STEADY` that exited 0 and passes G1.
+- `MM_STEADY`'s wall budget is 4.6 h (measured 0.73 s per iteration), so
+  launch 1 (`MM_STEADY` then `MM_GATE`) fits one session.
+- `Allrun`'s live log echo also shows the continuity errors, the crash stack,
+  `FOAM FATAL` and the steady convergence line.
+
 ## Release 50c6b72f (2026-11-10): BATCH 87, the millimetre-scale Y
 
 ### Cases and pipeline

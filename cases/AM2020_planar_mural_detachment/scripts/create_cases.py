@@ -2541,6 +2541,10 @@ Y_WIDE_BCS["U"]["outlet"] = "zeroGradient"
 Y_MM_BCS = {f: dict(b) for f, b in Y_WIDE_BCS.items()}
 Y_MM_BCS["p"]["inlet"] = "fanPressure"
 Y_MM_STEADY_BCS = {"U": dict(Y_MM_BCS["U"]), "p": dict(Y_MM_BCS["p"])}
+# AMENDMENT 3 (docket research/investigations/20261110-1700-20261110-mm-steady-diverged/, DECISIONS D1): the STEADY child takes a VELOCITY inlet, U fixedValue uniform (v_bar 0 0) and p zeroGradient (launch 1's
+# fanPressure steady diverged from iteration 1). MM_GATE and MM_LT keep Y_MM_BCS (p fanPressure, U zeroGradient). The inlet U is read back against v_bar by y_gate_readback_fields(inlet_u=...).
+Y_MM_STEADY_BCS["U"]["inlet"] = "fixedValue"
+Y_MM_STEADY_BCS["p"]["inlet"] = "zeroGradient"
 
 
 def _sha256_file(path: Path) -> str:
@@ -3586,12 +3590,13 @@ def y_gate_configure_fields(case: Path, u_mean: float, spec: dict) -> None:
         fb(case / "0" / name, "    inlet { type zeroGradient; }\n    outlet { type zeroGradient; }\n    wall { type zeroGradient; }\n" + empties)
 
 
-def y_gate_readback_fields(case: Path, child_id: str, wide: bool = False, bcs: dict | None = None, fan: tuple | None = None) -> None:
+def y_gate_readback_fields(case: Path, child_id: str, wide: bool = False, bcs: dict | None = None, fan: tuple | None = None, inlet_u: float | None = None) -> None:
     """Every generated 0/ field read back from the WRITTEN file against Y_GATE_BCS (Y_WIDE_BCS for the wide series: U zeroGradient at the outlets too): exactly the five patches, each with the
     declared type; the Us wall carries adhesiveStrength > 0, sigma sigmaElastic, q, and injury and bonded uniform 0 (no clot, no bond at the wall). The inlet p is read back as a number:
     positive, and equal to the case's own p_in (constant/yGate.json carries none; child.json is written later, so the generator compares it with the child's value in main)."""
     import y_gate_report as yr
-    # `fan` = (P, R) of a Y_MM child: the table is Y_MM_BCS (p inlet fanPressure) and the written entry is read back against P and R; `bcs` overrides the table (MM_STEADY: U and p only)
+    # `fan` = (P, R) of a Y_MM child: the table is Y_MM_BCS (p inlet fanPressure) and the written entry is read back against P and R; `bcs` overrides the table (MM_STEADY: U and p only);
+    # `inlet_u` = v_bar of MM_STEADY (Amendment 3): the U inlet is fixedValue uniform (inlet_u 0 0), read back from the written file, and a zeroGradient p inlet has no value to read (the "positive" read applies to a fixed or fan inlet only)
     for field, want in (bcs if bcs is not None else Y_MM_BCS if fan is not None else Y_WIDE_BCS if wide else Y_GATE_BCS).items():
         f = case / "0" / field
         if not f.is_file():
@@ -3619,10 +3624,18 @@ def y_gate_readback_fields(case: Path, child_id: str, wide: bool = False, bcs: d
                 raise ValueError(f"{child_id}: 0/Us wall: injury and bonded must be `uniform 0` (no clot, no bond)")
             if not re.search(r"sigma\s+sigmaElastic\s*;", blk) or not float(re.search(r"adhesiveStrength\s+([-+0-9.eE]+)", blk).group(1)) > 0:
                 raise ValueError(f"{child_id}: 0/Us wall: sigma must be sigmaElastic and adhesiveStrength > 0")
+        if field == "U" and inlet_u is not None:
+            mu = re.search(r"inlet\s*\{[^}]*value\s+uniform\s+\(\s*(\S+)\s+(\S+)\s+(\S+)\s*\)", body)
+            if mu is None:
+                raise ValueError(f"{child_id}: 0/U inlet carries no `value uniform (u 0 0)` (Amendment 3: the steady inlet is a velocity)")
+            got_u = tuple(float(g) for g in mu.groups())
+            if not (math.isclose(got_u[0], inlet_u, rel_tol=1e-12) and got_u[1] == 0.0 and got_u[2] == 0.0):
+                raise ValueError(f"{child_id}: 0/U inlet value is {got_u!r}, it must be ({inlet_u!r} 0 0): v_bar_sim along the parent axis (Amendment 3)")
         if field == "p":
-            v = float(re.search(r"inlet\s*\{[^}]*value\s+uniform\s+([-+0-9.eE]+)", body).group(1))
-            if v <= 0:
-                raise ValueError(f"{child_id}: 0/p inlet {v!r} must be positive")
+            if want["inlet"] != "zeroGradient":
+                v = float(re.search(r"inlet\s*\{[^}]*value\s+uniform\s+([-+0-9.eE]+)", body).group(1))
+                if v <= 0:
+                    raise ValueError(f"{child_id}: 0/p inlet {v!r} must be positive")
             v0 = float(re.search(r"outlet\s*\{[^}]*value\s+uniform\s+([-+0-9.eE]+)", body).group(1))
             if v0 != 0.0:
                 raise ValueError(f"{child_id}: 0/p outlet {v0!r} must be 0 (the drive is the inlet pressure alone)")
@@ -3698,6 +3711,8 @@ def y_gate_controldict_apply(control: Path, child_id: str, child: dict, series: 
 # foamRun incompressibleFluid, steadyState SIMPLE; y_mm_build_steady below). What differs from the s262 children, each READ below or REFUSED (no silently inert key):
 #   * the drive is a RESISTIVE inlet: p fanPressure (p_in = P - R Q - |U|^2/2), written from the series block `y_mm` through scripts/y_gate/y_mm_units.py (the formula, asserted against
 #     every number the design prints) and scripts/y_gate/y_mm.py (the entry and its read-back); no child carries inlet_pressure_m2_s2;
+#   * AMENDMENT 3 (D1, docket 20261110-1700): the STEADY child's inlet is a VELOCITY (U fixedValue uniform (v_bar 0 0), p zeroGradient: Y_MM_STEADY_BCS, y_mm_steady_fields), because the fanPressure steady diverged;
+#     the gate and the lt keep the fanPressure inlet; the MM_GATE hold is 3 t_tr (Amendment 3.1 C1);
 #   * the momentum divergence schemes are `bounded Gauss limitedLinearV 1` (y_mm.apply_schemes), the written fvSchemes read back;
 #   * the material is the design's section 2 in simulation units (every child number is compared with the units module's derivation), time_scale 0.6662, permeabilityFloor 1e-20;
 #   * two more function objects (magSqrU, inletU2) that make the boundary identity of gate G4 measurable from stock instruments;
@@ -3886,10 +3901,13 @@ def y_mm_steady_price(child: dict, series: dict, cells: int) -> dict:
             "form": "steady: (purge_write + 1) time directories at the upper size of one clot-solver full write, plus the log and the function-object tables"}
 
 
-def y_mm_steady_fields(case: Path, child_id: str, d: dict) -> None:
-    """0/U and 0/p of the stock steady case: the patch x field table of the wide series for these two fields (U zeroGradient at the inlet and the outlet, noSlip at the wall; p fanPressure /
-    fixedValue 0 / zeroGradient), through the mural gate's field_boundary(); uniform zero interior (the template's 0.0075 is not inherited). Read back from the WRITTEN files by y_gate_readback_fields."""
-    import y_mm
+def y_mm_steady_fields(case: Path, child_id: str, v_bar: float, ext: dict) -> None:
+    """0/U and 0/p of the stock steady case (Amendment 3, D1): U fixedValue uniform (v_bar 0 0) at the inlet (v_bar = the series' v_bar_sim, along the parent axis, which must be +x as in y_mm_start's Vs), zeroGradient
+    at the outlet, noSlip at the wall; p zeroGradient at the inlet, fixedValue 0 at the outlet, zeroGradient at the wall; through the mural gate's field_boundary(); uniform zero interior (the template's 0.0075 is
+    not inherited). Read back from the WRITTEN files by y_gate_readback_fields."""
+    ang = ext["geometry_sim"]["axes_deg"]["parent"]
+    if ang != 0.0:
+        raise ValueError(f"{child_id}: the parent axis is at {ang!r} deg: the steady inlet velocity is written (v_bar 0 0), which is the +x axis only")
     fb = mural_gen.field_boundary
     empties = "    front { type empty; }\n    back { type empty; }"
     shutil.copyfile(TEMPLATE / "0" / "U", case / "0" / "U")
@@ -3899,13 +3917,15 @@ def y_mm_steady_fields(case: Path, child_id: str, d: dict) -> None:
     if n != 1:
         raise ValueError(f"{child_id}: the template's 0/U has no uniform internalField to zero")
     (case / "0" / "U").write_text(u)
-    fb(case / "0" / "U", "    inlet { type zeroGradient; }\n    outlet { type zeroGradient; }\n    wall { type noSlip; }\n" + empties)
-    fb(case / "0" / "p", y_mm.fan_entry(d["P_m2_s2"], d["R_fan"]) + "\n    outlet { type fixedValue; value uniform 0; }\n    wall { type zeroGradient; }\n" + empties)
+    u_inlet = f"    inlet {{ type fixedValue; value uniform ({float(v_bar)!r} 0 0); }}\n"
+    fb(case / "0" / "U", u_inlet + "    outlet { type zeroGradient; }\n    wall { type noSlip; }\n" + empties)
+    p_inlet = "    inlet { type zeroGradient; }\n"
+    fb(case / "0" / "p", p_inlet + "    outlet { type fixedValue; value uniform 0; }\n    wall { type zeroGradient; }\n" + empties)
 
 
 def y_mm_build_steady(child: dict, series: dict, ext: dict, cells: int) -> dict:
     """MM_STEADY: a stock `foamRun -solver incompressibleFluid` case on the series' mesh (byte-for-byte dictionary + constant/yGate.json, so Allrun's mesh gate runs on it), the series' nu, the
-    fanPressure inlet and limitedLinearV (y_mm.py writes and reads back every dictionary). No clot field, no initialiser. -> the child.json / matrix entry."""
+    velocity inlet (U fixedValue (v_bar 0 0), p zeroGradient: Amendment 3) and limitedLinearV (y_mm.py writes and reads back every dictionary). No clot field, no initialiser. -> the child.json / matrix entry."""
     import y_mm
     cid = child["child_id"]
     s = child["steady"]
@@ -3914,8 +3934,9 @@ def y_mm_build_steady(child: dict, series: dict, ext: dict, cells: int) -> dict:
     for sub in ("system", "constant", "0"):
         (case / sub).mkdir(parents=True)
     y_gate_install_mesh(case, ext)
-    y_mm_steady_fields(case, cid, d)
-    y_gate_readback_fields(case, cid, bcs=Y_MM_STEADY_BCS, fan=(d["P_m2_s2"], d["R_fan"]))
+    v_bar = series["y_mm"]["units"]["v_bar_sim_m_s"]
+    y_mm_steady_fields(case, cid, v_bar, ext)
+    y_gate_readback_fields(case, cid, bcs=Y_MM_STEADY_BCS, inlet_u=v_bar)
     fo = y_gate_function_objects() + y_wide_plane_flux_objects(ext) + y_mm.function_objects()
     budget_s = int(round(float(s["wall_budget_h"]) * 3600.0))
     (case / "system" / "controlDict").write_text(y_mm.steady_controldict(s, fo, budget_s))
@@ -3943,9 +3964,9 @@ def y_mm_build_steady(child: dict, series: dict, ext: dict, cells: int) -> dict:
 
 
 def y_mm_child_json(series: dict, d: dict, role: str, seed_child) -> dict:
-    """child.json `mm`: what the field copies, the scorer card and the assessor read: the role, the seed, the drive P and R as written, and the units map. NO per-child `inlet_pressure_m2_s2` exists
+    """child.json `mm`: what the field copies, the scorer card and the assessor read: the role, the seed, the drive P and R as the gate and the lt write them (the steady child's inlet is a velocity, `inlet` "fixedValue": U (v_bar 0 0), p zeroGradient, Amendment 3; its P and R are the fan the gate will apply), and the units map. NO per-child `inlet_pressure_m2_s2` exists
     for a fanPressure child (RT08 #2): Q0 is MM_GATE's last Q_inlet, written on the scorer card."""
-    return {"role": role, "seed_child": seed_child, "inlet": "fanPressure", "P_m2_s2": d["P_m2_s2"], "R_fan_s_per_m3": d["R_fan"], "A_patch_m2": d["A_patch_m2"],
+    return {"role": role, "seed_child": seed_child, "inlet": "fixedValue" if role == "steady" else "fanPressure", "P_m2_s2": d["P_m2_s2"], "R_fan_s_per_m3": d["R_fan"], "A_patch_m2": d["A_patch_m2"],
             "v_bar_sim_m_s": series["y_mm"]["units"]["v_bar_sim_m_s"], "v_bar_phys_m_s": series["y_mm"]["units"]["v_bar_phys_m_s"], "t_tr_sim_s": d["t_tr_sim_s"],
             "units": {k: d[k] for k in ("length_ratio", "velocity_ratio", "time_ratio", "stress_ratio")}, "momentum_scheme": series["y_mm"]["momentum_scheme"],
             "permeability_floor_m2": series["y_mm"]["permeability_floor_m2"], "P_star_phys_pa": series["y_mm"]["drive"]["P_star_phys_pa"]}

@@ -65,13 +65,18 @@ def gate_case(root: Path, name: str, r_written=R, depth=DEPTH) -> Path:
     return case
 
 
-def steady_case(root: Path, name: str, q_of, res_of) -> Path:
+P_IN_STEADY = 8.6e-5          # ~ dP_dom (sim units) of a steady with a velocity inlet: p_in is what G1 reads (Amendment 3 item 2)
+
+
+def steady_case(root: Path, name: str, p_of, res_of, split_of=lambda k: 1.0) -> Path:
+    """a MM_STEADY case (Amendment 3: U fixedValue (v_bar 0 0), p zeroGradient inlet): Q_inlet is v_bar A by construction; G1 reads p_in (p_of(k) x P_IN_STEADY) and the split q_d1/q_in (0.5 x split_of(k))"""
     case = root / name
     (case / "0").mkdir(parents=True)
-    (case / "0" / "p").write_text(G._p_text())
+    (case / "0" / "p").write_text("internalField uniform 0;\nboundaryField\n{\n    inlet { type zeroGradient; }\n    outlet { type fixedValue; value uniform 0; }\n}\n")
     its = list(range(1, 401))
-    write_dat(case, "inletFlux", "orientedSum(phi)", [(float(k), -Q0 * q_of(k)) for k in its])
-    write_dat(case, "inletP", "areaAverage(p)", [(float(k), 6.0e-3) for k in its])
+    write_dat(case, "inletFlux", "orientedSum(phi)", [(float(k), -Q0) for k in its])
+    write_dat(case, "outletFlux1", "orientedSum(phi)", [(float(k), 0.5 * Q0 * split_of(k)) for k in its])
+    write_dat(case, "inletP", "areaAverage(p)", [(float(k), P_IN_STEADY * p_of(k)) for k in its])
     write_dat(case, "outletP", "areaAverage(p)", [(float(k), 0.0) for k in its])
     (case / "run-exit-code.txt").write_text("0\n")
     (case / "log.foamRun").write_text("".join(f"Time = {k}\n\nsmoothSolver:  Solving for Ux, Initial residual = {res_of(k)!r}, Final residual = 1e-9, No Iterations 1\n"
@@ -114,9 +119,12 @@ def main() -> int:
         st = steady_case(root, "steady", lambda k: 1 + 1e-10 * math.exp(-k / 30), lambda k: 1e-8)
         c = A.assess_child(st, child_spec("MM_STEADY", "steady", None), {})
         check(c["y_mm_verdict"] == "PASS" and c["completed"] and c["y_mm"]["gates"]["G1"]["verdict"] == "PASS", f"assess_child: a converged MM_STEADY is PASS and complete ({c['y_mm_verdict']})")
-        st2 = steady_case(root, "steady_drift", lambda k: 1 + 4e-9 * k, lambda k: 1e-8)
+        st2 = steady_case(root, "steady_drift", lambda k: 1 + 4e-7 * k, lambda k: 5e-5)
         c2 = A.assess_child(st2, child_spec("MM_STEADY", "steady", None), {})
-        check(c2["y_mm_verdict"] == "FAIL", f"assess_child: MM_STEADY with Q drifting 4e-7 per 100 iterations is FAIL ({c2['y_mm']['gates']['G1']['why']})")
+        check(c2["y_mm_verdict"] == "FAIL", f"assess_child: MM_STEADY with p_in drifting 4e-5 per 100 iterations on a 5e-5 residual plateau is FAIL ({c2['y_mm']['gates']['G1']['why']})")
+        st4 = steady_case(root, "steady_split", lambda k: 1 + 1e-10 * math.exp(-k / 30), lambda k: 5e-5, split_of=lambda k: 1 + 1e-6 * k)
+        c4 = A.assess_child(st4, child_spec("MM_STEADY", "steady", None), {})
+        check(c4["y_mm_verdict"] == "FAIL" and "split" in c4["y_mm"]["gates"]["G1"]["why"], f"assess_child: MM_STEADY with a constant p_in and the split drifting 1e-4 per 100 iterations is FAIL ({c4['y_mm']['gates']['G1']['why']})")
         st3 = steady_case(root, "steady_res", lambda k: 1 + 1e-10 * math.exp(-k / 30), lambda k: 4e-4)
         check(A.assess_child(st3, child_spec("MM_STEADY", "steady", None), {})["y_mm_verdict"] == "FAIL", "assess_child: MM_STEADY with residuals plateaued at 4e-4 is FAIL")
         gc = gate_case(root, "gate")
@@ -128,17 +136,28 @@ def main() -> int:
         check(math.isclose(c["y_mm"]["q0_last_m3_s"], -Q0), "assess_child: the child reports its last Q_inlet, the number the card takes as Q0")
         full = {"drive": {"inlet": "fanPressure", "P_m2_s2": P, "R_fan_s_per_m3": R, "Q0_m3_s": -Q0, "p_in_m2_s2": P - R * Q0 - 0.5 * (1.5e-2) ** 2, "t_tr_sim_s": T, "g4_row_offset": 1},
                 "geometry": {"A_in_m2": D0 * DEPTH}}
-        res = G.assess_dir(gc, "gate", full, steady_dp=P - R * Q0 - 0.5 * (1.5e-2) ** 2 + 1e-5 * P)
+        res = G.assess_dir(gc, "gate", full, steady_dp=P - R * Q0 - 0.5 * (1.5e-2) ** 2 + 1e-5 * P, steady_q=-Q0)
         check(res["verdict"] == "PASS" and all(g["verdict"] == "PASS" for g in res["gates"].values()), f"assess_dir: MM_GATE with the card scores G2-G5 PASS ({ {k: v['verdict'] for k, v in res['gates'].items()} })")
         # G4 on a 1e-6 m depth error: R written for a depth of 2e-6 m (= DEPTH + 1e-6) while the flow follows the true R
         r_bad = R * DEPTH / (DEPTH + 1e-6)
         gb = gate_case(root, "gate_depth", r_written=r_bad)
-        res = G.assess_dir(gb, "gate", full, steady_dp=P - R * Q0 - 0.5 * (1.5e-2) ** 2)
+        res = G.assess_dir(gb, "gate", full, steady_dp=P - R * Q0 - 0.5 * (1.5e-2) ** 2, steady_q=-Q0)
         check(res["gates"]["G4"]["verdict"] == "FAIL" and res["gates"]["G4"]["err_max"] > 0.1, f"G4 on a 1e-6 m depth error in R: FAIL (err {res['gates']['G4']['err_max']:.3g} of P, limit 1e-6)")
-        res = G.assess_dir(gc, "gate", {**full, "geometry": {"A_in_m2": D0 * (DEPTH + 1e-6)}}, steady_dp=P - R * Q0 - 0.5 * (1.5e-2) ** 2)
+        res = G.assess_dir(gc, "gate", {**full, "geometry": {"A_in_m2": D0 * (DEPTH + 1e-6)}}, steady_dp=P - R * Q0 - 0.5 * (1.5e-2) ** 2, steady_q=-Q0)
         check(res["gates"]["G5"]["verdict"] == "FAIL", f"G5 on a 1e-6 m depth error in the inlet area: FAIL ({res['gates']['G5']['why']})")
-        res = G.assess_dir(gc, "gate", full, steady_dp=1.5 * (P - R * Q0))
+        res = G.assess_dir(gc, "gate", full, steady_dp=1.5 * (P - R * Q0), steady_q=-Q0)
         check(res["gates"]["G3"]["verdict"] == "FAIL" and res["verdict"] == "FAIL", "G3 against a MM_STEADY dP_dom 50% off: FAIL")
+        res = G.assess_dir(gc, "gate", full, steady_dp=P - R * Q0 - 0.5 * (1.5e-2) ** 2)
+        check(res["gates"]["G3"]["verdict"] == "INCOMPLETE" and res["verdict"] == "INCOMPLETE", "G3 without MM_STEADY's Q_inlet: INCOMPLETE (matched flow cannot be judged; r is never assumed 1)")
+        # matched flow end to end: MM_STEADY at 1% less flow than the gate (r = 1.0101) with its dP 1.0201 times lower than the gate's: PASS; the same dP at equal flow (2.01% apart) FAILS
+        dpg = P - R * Q0 - 0.5 * (1.5e-2) ** 2
+        res = G.assess_dir(gc, "gate", full, steady_dp=dpg / 1.0201, steady_q=-Q0 / 1.0101)
+        check(res["gates"]["G3"]["verdict"] == "PASS", f"G3 at matched flow end to end (r {res['gates']['G3']['r_flow']:.5g}, ratio {res['gates']['G3']['ratio']:.5g}): PASS")
+        res = G.assess_dir(gc, "gate", full, steady_dp=dpg / 1.0201, steady_q=-Q0)
+        check(res["gates"]["G3"]["verdict"] == "FAIL", "G3 at equal flow with the dP 2.01% apart: FAIL")
+        # the steady's G1 report carries the two numbers G3 needs (dP_dom and the last Q_inlet), and main() passes both
+        g1r = G.assess_dir(st, "steady")["gates"]["G1"]
+        check(math.isclose(g1r["dp_dom"], P_IN_STEADY) and math.isclose(g1r["q_in_last"], -Q0), "assess_dir steady: G1 carries dp_dom and q_in_last for G3")
     tpl = json.loads((ROOT / "research/investigations/20261109-1436-case-y-mm-clot/ymm_card.template.json").read_text())
     G.load_card(tpl)
     check(tpl["drive"]["Q0_m3_s"] is None and tpl["drive"]["p_in_m2_s2"] is None and tpl["drive"]["g4_row_offset"] is None, "scorer card template: Q0, p_in and the row offset are unfilled")

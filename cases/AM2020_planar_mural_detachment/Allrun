@@ -229,6 +229,8 @@ run_child() {
       # console is readable too. Serial output is left byte-identical: no
       # extra pipeline stage at all, rather than a pass-through `cat` that
       # would add block buffering to a stream that currently flushes.
+      # THE LIVE ECHO (what Colab shows) passes the divergence and crash evidence too (docket 20261110-1700, D1): the continuity-error line (one per step), the stack frames `#n  `, FOAM FATAL and the
+      # SIMPLE convergence line; the residual lines (5 per iteration) are not echoed. The log file holds everything. (`Floating point exception` is printed by the shell, not foamRun: the stack lines catch the crash.)
       # Y_MM's stock steady child logs to log.foamRun (the name y_mm_gates.py reads for it); every other child: log.phaseClotAxisymmetricFluid, unchanged.
       solver_log=log.phaseClotAxisymmetricFluid
       [ "$mm_steady" -eq 1 ] && solver_log=log.foamRun
@@ -236,12 +238,12 @@ run_child() {
       # pipeline, so it is always foamRun's status and never awk's.
       if [ "$jobs_max" -gt 1 ]; then
         foamRun 2>&1 | tee "$solver_log" | grep --line-buffered -E \
-          '^Time =|^deltaT =|PHASE_CLOT_FSI |PHASE_CLOT_COST|PHASE_CLOT_DEBOND|PHASE_CLOT_RELEASED|PHASE_CLOT_BODY_VELOCITY|PHASE_CLOT_SKELETON_DIVERGED|PHASE_CLOT_SKELETON_TERMINAL|PHASE_CLOT_MATERIAL_VELOCITY|PHASE_CLOT_DETACHMENT|^ExecutionTime =|^End$' \
+          '^Time =|^deltaT =|PHASE_CLOT_FSI |PHASE_CLOT_COST|PHASE_CLOT_DEBOND|PHASE_CLOT_RELEASED|PHASE_CLOT_BODY_VELOCITY|PHASE_CLOT_SKELETON_DIVERGED|PHASE_CLOT_SKELETON_TERMINAL|PHASE_CLOT_MATERIAL_VELOCITY|PHASE_CLOT_DETACHMENT|^ExecutionTime =|^End$|^time step continuity errors|^#[0-9]+ |FOAM FATAL|^SIMPLE solution converged' \
           | awk -v id="$child_id" '{ print "[" id "] " $0; fflush() }'
         code=${PIPESTATUS[0]}
       else
         foamRun 2>&1 | tee "$solver_log" | grep --line-buffered -E \
-          '^Time =|^deltaT =|PHASE_CLOT_FSI |PHASE_CLOT_COST|PHASE_CLOT_DEBOND|PHASE_CLOT_RELEASED|PHASE_CLOT_BODY_VELOCITY|PHASE_CLOT_SKELETON_DIVERGED|PHASE_CLOT_SKELETON_TERMINAL|PHASE_CLOT_MATERIAL_VELOCITY|PHASE_CLOT_DETACHMENT|^ExecutionTime =|^End$'
+          '^Time =|^deltaT =|PHASE_CLOT_FSI |PHASE_CLOT_COST|PHASE_CLOT_DEBOND|PHASE_CLOT_RELEASED|PHASE_CLOT_BODY_VELOCITY|PHASE_CLOT_SKELETON_DIVERGED|PHASE_CLOT_SKELETON_TERMINAL|PHASE_CLOT_MATERIAL_VELOCITY|PHASE_CLOT_DETACHMENT|^ExecutionTime =|^End$|^time step continuity errors|^#[0-9]+ |FOAM FATAL|^SIMPLE solution converged'
         code=${PIPESTATUS[0]}
       fi
       elapsed_seconds=$((SECONDS - start_seconds))
