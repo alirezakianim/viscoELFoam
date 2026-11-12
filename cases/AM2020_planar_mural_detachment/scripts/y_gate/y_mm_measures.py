@@ -1,0 +1,632 @@
+#!/usr/bin/env python3
+"""The MM_LT adapter: scripts/s262_wideclot_compare.py's field instruments on a returned MM_LT case dir -> the JSON that `y_mm_gates.py --lt CASE --lt-measures JSON --card CARD` reads
+(design research/designs/2026-11-09-case-y-mm-clot.md L138-142; docket research/investigations/20261110-2302-20261110-mm-gate-g3/, 05-case-engineer-1.md).
+OFFLINE ONLY (never on Colab). STANDARD LIBRARY ONLY (s262 is stdlib).
+
+    y_mm_measures.py CASE [--out JSON] [--window-s S] [--card CARD]     writes the measures, prints one line per lt_verdict key: its value and its instrument, or NOT_MEASURED and why
+    y_mm_measures.py --self-test                          s262's synthetic soft-child fixtures on this adapter (a moving, a stalled, a contacting and a cut clot; a clot-free case), the rebuilt-flux reader on a 2-cell mesh
+
+THE MAP (lt_verdict key <- s262 instrument; the window is the design's final 2 t_tr = 11.62 ms, not B86's 37 ms; the geometry is s262's PINNED YS794: the node at the origin, D0 58.333 um, +-41.5 deg,
+eps 3e-6 m, h 7.5e-7 m, all checked against the case's constant/yGate.json and phaseClotProperties, else refused)
+    q_series            read_dat inletFlux (the t = 0 row and the step-1 row included)           closure_step1   y_mm_gates.step1_closure of inletFlux / outletFlux1 / outletFlux2
+    t_end               the last time dir holding thetaC + thetaH (or q); no_contact = True only when frames with clot content exist and none touched the apex (design L87: class 5)     speed           s262.speed(frame_obs centroids in the final window): (|V|, SE, |V| + 2 SE) m/s
+    t_contact           the first s262.frame_obs frame with front <= eps + h                      pieces          s262.pieces(...)["pieces"] at the last frame with content
+    stall_before_contact  s262.travel(...)["stall"] is not None (20 ms at < 0.05 v_bar)           rw_before_stall s262.soft_frame(...)["drag"]["Rw"], mean over the frames up to the stall's end
+    lambda_sealed       mean of the logged lambdaClot over the SEALED rows (Q/Q0 <= 0.05) of the final 2 t_tr   q_rebuild_pred  sum(U_owner . Sf) over the inlet patch of 0/U (what the rebuilt phi gives; = the gate's t = 0 row to 17 digits)
+THE SIX FIELD PROBES (docket 08; each reads the solver's written fields or log, each is NOT_MEASURED with a reason when its evidence is absent, never a default; PROBES below quotes the design line):
+    core_median_dlam_sealed  max over the SEALED be frames of the median over core cells of (lambda1 - 1), lambda1 = sqrt(max eig be)       distal_strain  mean over the sealed be frames of the final window of 1 - sqrt(min eig be), content-weighted over the distal layer
+    J_min                    min over all be frames and body cells of sqrt(det be)                                                           core_rupt_cells_while_sealed  max over the sealed frames of the core cells the solver flags `ruptured` > 0.5 (it ruptures a cell in the step that reaches lambda_c 1.55)
+    clot_speed_max           max over all Vs frames of |Vs| over body cells                                                                  max_dg  max of the logged `maxDg=` (PHASE_CLOT_DAMAGE_DRIVER, the solver's gMax(Dg)) over the whole log
+    "sealed" = a be frame whose time has Q/Q0 <= 0.05 (PINS clog_q) at the latest inletFlux row at or before it; Q0 comes from --card (drive.Q0_m3_s); without it the three sealed keys are NOT_MEASURED.
+    core / body = s262's: body theta/phi0 >= 0.5, core = more than 2 epsilonC from that contour (core_flags). The solver's `shell` label is not used: the design's case has coreShell no (L39), so every cell is labelled shell.
+A frame with no clot content (s262.frame_obs raises Refused) is skipped and counted; a case with no frame holding content measures NOTHING frame-based (the clot-free MM_GATE stand-in).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import statistics
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[3]
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(REPO / "scripts"))
+import s262_wideclot_compare as S  # noqa: E402
+import y_mm_gates as G  # noqa: E402
+
+PROBE_KEYS = ("core_median_dlam_sealed", "distal_strain", "J_min", "core_rupt_cells_while_sealed", "clot_speed_max", "max_dg")
+LAMBDA_C = 1.55                      # design L40 (table row "lambda_c, damage onset | 1.55, 1.30", sources 62 p1765, 54 p6): the case's networkCriticalStretch must be this, else Refused
+GEOMETRY = {"geometry": {"D0_m": S.PINNED["D0_m"], "tip_m": [S.PINNED["tip_D0"] * S.PINNED["D0_m"], 0.0],
+                         "mouth_normals": [list(S.PINNED["normal"]), [S.PINNED["normal"][0], -S.PINNED["normal"][1]]], "eps_m": S.PINNED["eps_m"], "h_m": S.PINNED["h_m"]}}
+
+
+class Refused(ValueError):
+    pass
+
+
+def check_geometry(root: Path) -> None:
+    """the case must be the s262 geometry the instruments are pinned to (the node at the origin, D0, the 41.5 degree daughters, epsilonC 3e-6), else Refused"""
+    yg = root / "constant" / "yGate.json"
+    if not yg.is_file():
+        raise Refused(f"{root}: no constant/yGate.json to check the geometry against")
+    g = json.loads(yg.read_text()).get("geometry_sim") or {}
+    ax = g.get("axes_deg") or {}
+    if not (math.isclose(g.get("D0_m", math.nan), S.PINNED["D0_m"], rel_tol=1e-9) and g.get("node_m") == [0.0, 0.0] and ax.get("d1") == 41.5 and ax.get("d2") == -41.5):
+        raise Refused(f"{root}: yGate.json geometry_sim is not the pinned YS794 (D0 {S.PINNED['D0_m']}, node (0, 0), +-41.5 deg): {g.get('D0_m')}, {g.get('node_m')}, {ax}")
+    pp = (root / "constant" / "phaseClotProperties").read_text(errors="replace")
+    m = re.search(r"^\s*epsilonC\s+\[[^\]]*\]\s+(\S+?);", pp, re.M)
+    if not m or not math.isclose(float(m.group(1)), S.PINNED["eps_m"], rel_tol=1e-9):
+        raise Refused(f"{root}: epsilonC {m.group(1) if m else None} is not the pinned {S.PINNED['eps_m']}")
+
+
+def rebuild_flux(root: Path):
+    """sum(U_owner . Sf) over the inlet patch of 0/U: the flux the solver's rebuilt phi gives there at time 0 (zeroGradient inlet: U_b = the owner cell's U). Sf from the face's diagonals (planar quads).
+    -> (value, None) or (None, why): an inlet that is not zeroGradient, a binary polyMesh or a missing file measures nothing."""
+    pm = root / "constant" / "polyMesh"
+    try:
+        bd = (pm / "boundary").read_text(errors="replace")
+        m = re.search(r"\binlet\s*\{[^}]*?nFaces\s+(\d+);[^}]*?startFace\s+(\d+);", bd)
+        ut = (root / "0" / "U").read_text(errors="replace")
+        ib = re.search(r"\binlet\s*\{([^}]*)\}", ut[ut.find("boundaryField"):])
+        if not m or not ib or not re.search(r"\btype\s+zeroGradient;", ib.group(1)):
+            return None, "the inlet patch or its zeroGradient U condition is not found"
+        if any(re.search(r"format\s+binary", (pm / f).read_text(errors="replace")[:600]) for f in ("faces", "points")):
+            return None, "polyMesh is binary"
+        nf, sf = int(m.group(1)), int(m.group(2))
+        own = S.read_label_list(pm / "owner")
+        faces = re.findall(r"^4\((\d+) (\d+) (\d+) (\d+)\)", (pm / "faces").read_text(errors="replace"), re.M)
+        pts = [tuple(map(float, p.split())) for p in re.findall(r"^\(([^()\n]+)\)$", (pm / "points").read_text(errors="replace"), re.M)]
+        U = S._read_tuples(root / "0" / "U", "vector", max(own) + 1)
+    except (OSError, ValueError, S.Refused) as e:
+        return None, f"{type(e).__name__}: {e}"
+    q = 0.0
+    for f in range(sf, sf + nf):
+        a, b, c, d = (pts[int(i)] for i in faces[f])
+        u, v = [c[k] - a[k] for k in range(3)], [d[k] - b[k] for k in range(3)]
+        n = (0.5 * (u[1] * v[2] - u[2] * v[1]), 0.5 * (u[2] * v[0] - u[0] * v[2]), 0.5 * (u[0] * v[1] - u[1] * v[0]))
+        q += sum(U[own[f]][k] * n[k] for k in range(3))
+    return q, None
+
+
+# ---- the six field probes (design 2026-11-09-case-y-mm-clot.md section 4 "A FAILING run looks like", L78-L83; docket 08) -------------------------------------------------------------
+PROBES = {   # key: (design line, the definition read, the reading the design leaves open)
+    "core_median_dlam_sealed": ("L78 'sealed core-median lambda1 - 1 > 0.19 at dp <= P*'", "median over the core cells of (sqrt(max eig be) - 1), per be frame; sealed = Q/Q0 <= clog_q",
+                                "the key is the MAX of the per-frame medians over the sealed frames: one sealed frame above 0.19 fails"),
+    "distal_strain": ("L79 'distal strain < 5% or > 40%' (L74 'distal-face strain 22.3%'; physics 07 L49: nominal strain = 1 - lambda_axial)", "1 - sqrt(min eig be), content-weighted over the body cells within 2 epsilonC of the downstream extreme (x) of the body",
+                      "design names no instrument: the layer is s262's own skin width (2 epsilonC); the key is the MEAN over the sealed frames of the final window (a two-sided band needs a loaded steady value, not a worst frame)"),
+    "J_min": ("L80 'J <= 0.76'", "sqrt(det be) per body cell (the solver's own J, .C L9018-L9035: J = sqrt(det be)); minimum over all be frames and body cells", "not gated on sealed: L80 has no 'while sealed'"),
+    "core_rupt_cells_while_sealed": ("L81 'core network rupture (lambda1 >= lambda_c in core cells) while sealed'", "count of core cells with the solver's `ruptured` > 0.5 (s262 RUPT_LINE); the key is the max over the sealed frames; no `ruptured` written = NOT_MEASURED",
+                                     "the solver ruptures a cell inside the step that reaches lambda_c (.C L4203: maxIntactStretch 'is below lambda_c by construction'), so a written lambda1 >= 1.55 cannot occur: on W_281_SOFT core lambda1 saturates at 1.5499 while 1510 core cells are flagged (docket 09, defect 1). The written-be count (core_lam1_cells) and core_lam1_max are logged beside it. A flag set before sealing counts: the core is not intact while sealed"),
+    "clot_speed_max": ("L83 'a clot speed > 2 v_bar'", "max over all Vs frames of |Vs| over the body cells", "design says 'a clot speed': the fastest body cell is the conservative reading (a mean can hide a runaway cell); the content-weighted mean is logged beside it"),
+    "max_dg": ("L82 'any maxDg > 0.3 is flagged ell-limited (mesh)'", "the largest `maxDg=` on a PHASE_CLOT_DAMAGE_DRIVER line (the solver's gMax(Dg_), .C L9219) over the whole log", "the written Dg field max over the frames is logged as a lower-bound cross-check, not used"),
+}
+
+
+def det3(b) -> float:
+    xx, xy, xz, yy, yz, zz = b
+    return xx * (yy * zz - yz * yz) - xy * (xy * zz - yz * xz) + xz * (xy * yz - yy * xz)
+
+
+def eig_min(b) -> float:
+    """smallest eigenvalue of a symmetric tensor (xx xy xz yy yz zz) via s262's _eig_max on s I - b (eigenvalues s - lambda_i >= 0 for a positive tensor)"""
+    t = b[0] + b[3] + b[5]
+    return t - S._eig_max((t - b[0], -b[1], -b[2], t - b[3], -b[4], t - b[5]))
+
+
+def be_probe(c: "S.Case", nm: str, th: list, lam_c: float = None) -> dict:
+    """one written `be` frame -> its core / J / distal numbers (None where the frame holds no body)"""
+    eps = S.PINNED["eps_m"]
+    tp = [x / c.phi0 for x in th]
+    core = S.core_flags(c.C, tp, eps)                                          # {body cell: is core}
+    out = {"t": float(nm), "body_cells": len(core), "core_cells": 0, "core_median_dlam": None, "core_rupt_cells": None, "core_lam1_max": None, "core_lam1_cells": None, "J_min": None, "distal_strain": None, "distal_cells": 0}
+    if not core:
+        return out
+    be = S._read_tuples(c.root / nm / "be", "symmTensor", c.n)
+    if not all(math.isfinite(x) for i in core for x in be[i]):                 # a NaN must reach lt_verdict as NaN (it FAILS there); min/max/median would drop or misplace it
+        return {**out, **{k: math.nan for k in ("core_median_dlam", "core_lam1_max", "J_min", "distal_strain")}}
+    lam = {i: math.sqrt(S._eig_max(be[i])) for i in core}                      # s262.lambda1_obs's lambda1, per cell
+    cl = [lam[i] for i in core if core[i]]
+    out["core_cells"] = len(cl)
+    if cl:
+        out["core_median_dlam"] = statistics.median(cl) - 1.0
+        out["core_lam1_max"] = max(cl)                                          # logged: W_281_SOFT's core lambda1 saturates at 1.5499 < lambda_c 1.55 while the solver flags 1510 core cells (docket 08)
+        rp = c.root / nm / "ruptured"
+        if rp.is_file():                                                        # the solver's own rupture record (docket 09 defect 1): the count the design's clause needs
+            ru = S.read_scalar(rp, c.n)
+            out["core_rupt_cells"] = sum(1 for i in core if core[i] and not ru[i] <= S.RUPT_LINE)   # `not <=`: a NaN flag counts
+        out["core_lam1_cells"] = sum(1 for v in cl if v >= lam_c) if lam_c is not None else None
+    out["J_min"] = min(math.sqrt(max(det3(be[i]), 0.0)) for i in core)         # the solver floors J at 1e-3 only to keep log finite; a floor-level J fails the 0.76 line anyway
+    xmax = max(c.C[i][0] for i in core)
+    lay = [i for i in core if c.C[i][0] >= xmax - S.CORE_EPS * eps]
+    w = [th[i] * c.V[i] for i in lay]
+    out["distal_cells"] = len(lay)
+    if sum(w) > 0:
+        out["distal_strain"] = sum(wi * (1.0 - math.sqrt(max(eig_min(be[i]), 0.0))) for wi, i in zip(w, lay)) / sum(w)
+    return out
+
+
+def vs_probe(c: "S.Case", nm: str, th: list) -> dict:
+    """one written frame holding Vs -> the largest and the content-weighted mean |Vs| over its body cells"""
+    body = [i for i, x in enumerate(th) if x / c.phi0 >= S.BODY_LINE]
+    if not body:
+        return {"t": float(nm), "vs_max": None, "vs_mean": None}
+    vs = S._read_tuples(c.root / nm / "Vs", "vector", c.n)
+    sp = {i: math.sqrt(sum(x * x for x in vs[i])) for i in body}
+    if not all(math.isfinite(x) for x in sp.values()):
+        return {"t": float(nm), "vs_max": math.nan, "vs_mean": math.nan}
+    w = sum(th[i] * c.V[i] for i in body)
+    return {"t": float(nm), "vs_max": max(sp.values()), "vs_mean": sum(th[i] * c.V[i] * sp[i] for i in body) / w}
+
+
+def log_max_dg(log_path: Path):
+    """(largest maxDg= on a PHASE_CLOT_DAMAGE_DRIVER line, number of such lines); streamed (the log is large)"""
+    best, n = None, 0
+    with open(log_path, "rb") as f:
+        for line in f:
+            if line.startswith(b"PHASE_CLOT_DAMAGE_DRIVER "):
+                m = re.search(rb"\bmaxDg=(\S+)", line)
+                v = S._num(m.group(1).decode()) if m else None
+                if v is not None:
+                    n += 1
+                    best = v if best is None else agg(max, (best, v))
+    return best, n
+
+
+def agg(fn, xs):
+    """fn(xs), or NaN when any x is not finite (built-in min/max keep or drop a NaN depending on its position)"""
+    xs = list(xs)
+    return math.nan if any(not math.isfinite(x) for x in xs) else fn(xs)
+
+
+def q_over_q0(q_series: list, q0: float, t: float):
+    """|Q| / |Q0| at the latest inletFlux row at or before t; None before the first row"""
+    r = None
+    for tt, v in q_series:
+        if tt > t + 1e-12:
+            break
+        r = v
+    return None if r is None else abs(r) / abs(q0)
+
+
+def field_probes(root: Path, c: "S.Case", held: list, q_series: list, q0, window_s: float, sealed_line: float = None) -> tuple:
+    """-> (values, why, detail) for PROBE_KEYS"""
+    v, why, det = {}, {}, {}
+    pp = (root / "constant" / "phaseClotProperties").read_text(errors="replace")
+    mc = re.search(r"^\s*networkCriticalStretch\s+(\S+?);", pp, re.M)
+    lam_c = float(mc.group(1)) if mc else None
+    if lam_c is not None and not math.isclose(lam_c, LAMBDA_C, rel_tol=1e-9):
+        raise Refused(f"{root}: networkCriticalStretch {lam_c} is not the design's {LAMBDA_C} (design L40)")
+    line = G.PINS["clog_q"] if sealed_line is None else sealed_line               # sealed_line is for a demonstration on a real run that never sealed; the scoring path never passes it
+    bef = [(t, nm, th) for t, nm, th in held if (root / nm / "be").is_file()]
+    pf = [be_probe(c, nm, th, lam_c) for t, nm, th in bef]
+    for f in pf:
+        r = q_over_q0(q_series, q0, f["t"]) if q0 else None
+        f["q_over_q0"], f["sealed"] = r, r is not None and r <= line
+    det["be_frames"] = [{k: f[k] for k in ("t", "q_over_q0", "sealed", "core_cells", "core_median_dlam", "core_rupt_cells", "core_lam1_max", "core_lam1_cells", "J_min", "distal_strain")} for f in pf]
+    ok = [f for f in pf if f["body_cells"]]
+    if not ok:
+        for k in ("core_median_dlam_sealed", "distal_strain", "J_min", "core_rupt_cells_while_sealed"):
+            v[k], why[k] = None, "no written frame holds `be` over a clot body" + (f" ({len(bef)} be frames, none with body cells)" if bef else "")
+    else:
+        v["J_min"] = agg(min, (f["J_min"] for f in ok))
+        sealed = [f for f in ok if f["sealed"]]
+        gone = "no Q0 (give --card: drive.Q0_m3_s), so no frame can be called sealed" if not q0 else f"no be frame with Q/Q0 <= {line:g} ({len(ok)} be frames; the vessel was not sealed at a full write)"
+        cm = [f["core_median_dlam"] for f in sealed if f["core_median_dlam"] is not None]
+        v["core_median_dlam_sealed"] = agg(max, cm) if cm else None
+        if not cm:
+            why["core_median_dlam_sealed"] = gone if not sealed else "sealed frames hold no core cell (the clot is thinner than 4 epsilonC)"
+        if lam_c is None:
+            v["core_rupt_cells_while_sealed"], why["core_rupt_cells_while_sealed"] = None, "no networkCriticalStretch in constant/phaseClotProperties"
+        else:
+            rc = [f["core_rupt_cells"] for f in sealed if f["core_rupt_cells"] is not None]
+            v["core_rupt_cells_while_sealed"] = agg(max, rc) if rc else None
+            if not rc:
+                why["core_rupt_cells_while_sealed"] = gone if not sealed else "sealed frames hold no core cell"
+        t_last = ok[-1]["t"]
+        ds = [f["distal_strain"] for f in sealed if f["distal_strain"] is not None and f["t"] >= t_last - window_s - 1e-12]
+        v["distal_strain"] = statistics.fmean(ds) if ds else None
+        if not ds:
+            why["distal_strain"] = gone if not sealed else f"no sealed be frame with a distal layer in the final {window_s:.4g} s"
+    vf = []
+    for t, nm, th in held:
+        if (root / nm / "Vs").is_file():
+            r = vs_probe(c, nm, th)
+            if r["vs_max"] is not None:
+                vf.append(r)
+    v["clot_speed_max"] = agg(max, (r["vs_max"] for r in vf)) if vf else None
+    if not vf:
+        why["clot_speed_max"] = "no written frame holds Vs over a clot body"
+    else:
+        det["vs_mean_max"] = max(r["vs_mean"] for r in vf)
+        det["vs_frames"] = len(vf)
+    lp = root / "log.phaseClotAxisymmetricFluid"
+    v["max_dg"], n_dg = log_max_dg(lp)
+    if v["max_dg"] is None:
+        why["max_dg"] = "no PHASE_CLOT_DAMAGE_DRIVER line with a numeric maxDg= in the log"
+    det["dg_log_lines"] = n_dg
+    dgf = [max(S.read_scalar(root / nm / "Dg", c.n)) for t, nm, th in held if (root / nm / "Dg").is_file()]
+    det["dg_field_max"] = max(dgf) if dgf else None
+    det["lambda_c"] = lam_c
+    return v, why, det
+
+
+def measures(root: Path, window_s: float = None, q0: float = None, sealed_line: float = None) -> tuple:
+    """-> (m, why): m is the --lt-measures dict (every lt_verdict key, null where unmeasured), why = {key: reason} for each null. q0: the card's drive.Q0_m3_s (the three 'sealed' probes need it)"""
+    root = Path(root)
+    check_geometry(root)
+    window_s = G.PINS["clog_hold_t_tr"] * G.PINS["t_tr_sim_s"] if window_s is None else window_s
+    vbar = G.PINS["v_bar_sim_m_s"]
+    c = S.Case(root)
+    if c.phi0 is None:
+        raise Refused(f"{root}: no skeletonVolumeFraction in constant/phaseClotProperties")
+    m, why, frames, skipped, held = {}, {}, [], 0, []
+    for t, nm in c.times:
+        th = c.theta(nm)
+        if th is None:
+            continue
+        held.append((t, nm, th))
+        try:
+            frames.append((frame_with(c, nm, th)))
+        except S.Refused:
+            skipped += 1
+    m["q_series"] = [[t, v] for t, v in G.read_dat(root, "inletFlux", "orientedSum(phi)")]
+    try:
+        m["closure_step1"] = G.step1_closure(*(G.read_dat(root, G.FLUX_NAMES[k], "orientedSum(phi)") for k in ("q_in", "q_d1", "q_d2")))
+    except (FileNotFoundError, ValueError) as e:
+        m["closure_step1"] = None
+        why["closure_step1"] = str(e)
+    if m["closure_step1"] is None:
+        why.setdefault("closure_step1", "no row after t = 0 shared by the three flux tables, or Q_in = 0")
+    m["q_rebuild_pred"], w = rebuild_flux(root)
+    if w:
+        why["q_rebuild_pred"] = w
+    m["t_end"] = held[-1][0] if held else None
+    if not held:
+        why["t_end"] = "no time directory holds thetaC + thetaH (or q)"
+    none_why = f"no frame with clot content ({skipped} of {len(held)} frames hold none)" if held else "no frame holds theta"
+    if frames:
+        t_c = next((f["t"] for f in frames if f["contact"]), None)
+        m["t_contact"] = t_c
+        m["no_contact"] = t_c is None                                          # a MEASURED no contact (design L87, class 5): frames with clot content exist and none touched the apex
+        win = [f for f in frames if f["t"] >= frames[-1]["t"] - window_s - 1e-12]
+        sp = S.speed(win)
+        m["speed"] = list(sp) if sp else None
+        if sp is None:
+            why["speed"] = f"{len(win)} frames in the final {window_s:.4g} s (s262.speed needs 3)"
+        last = frames[-1]["t"]
+        th_last = next(th for t, nm, th in held if t == last)
+        try:
+            m["pieces"] = S.pieces([x / c.phi0 for x in th_last], th_last, c.V, c.mesh()[3])["pieces"]
+        except S.Refused as e:
+            m["pieces"] = None
+            why["pieces"] = str(e)
+        tv = S.travel(frames, 0.0, t_c, vbar)                              # MM_LT starts at time 0 (Amendment 2.1 #5)
+        m["stall_before_contact"] = tv["stall"] is not None
+        m["rw_before_stall"] = None
+        if tv["stall"] is not None:
+            rw = []
+            try:
+                for t, nm, th in held:
+                    if S.A6_OFFSET_S - 1e-12 <= t <= tv["stall"][1] + 1e-12 and all((root / nm / f).is_file() for f in ("clotDrag", "U", "Vs")):
+                        d = root / nm                                      # s262.soft_frame's drag clause (its ruptured / pieces clauses need core flags and are not wanted here)
+                        r = S.wall_drag_share(c.V, c.q(nm, th), S.read_scalar(d / "clotDrag", c.n), S._read_tuples(d / "U", "vector", c.n),
+                                              S._read_tuples(d / "Vs", "vector", c.n), c.mesh()[2], c.rho())["Rw"]
+                        if r is not None:
+                            rw.append(r)
+            except S.Refused as e:
+                why["rw_before_stall"] = str(e)
+            m["rw_before_stall"] = statistics.fmean(rw) if rw else None
+            if not rw:
+                why.setdefault("rw_before_stall", "a stall, and no movie frame (clotDrag, U, Vs) before its end gives Rw")
+    else:
+        m["no_contact"] = False
+        for k in ("t_contact", "speed", "pieces", "stall_before_contact", "rw_before_stall"):
+            m[k], why[k] = None, none_why
+    lam = [(S._num(r.get("time")), S._num(r.get("lambdaClot"))) for r in c.log["lambda"]]
+    lam = [(t, v) for t, v in lam if t is not None and v is not None]
+    m["lambda_sealed"] = None
+    win = [(t, v) for t, v in lam if t >= lam[-1][0] - window_s - 1e-12] if lam else []
+    line = G.PINS["clog_q"] if sealed_line is None else sealed_line
+    ratio = {t: q_over_q0(m["q_series"], q0, t) for t, v in win} if q0 else {}
+    sl = [v for t, v in win if ratio.get(t) is not None and ratio[t] <= line]   # design L84 is "SEALED Lambda": an open vessel is not judged (run 20261111-085242 read 0.99 at Q/Q0 0.41)
+    if sl:
+        m["lambda_sealed"] = statistics.fmean(sl)
+    elif not lam:
+        why["lambda_sealed"] = "no PHASE_CLOT_LAMBDA line with a numeric lambdaClot (a clot-free run prints lambdaClot=none)"
+    else:
+        why["lambda_sealed"] = "no Q0 (give --card: drive.Q0_m3_s), so no row can be called sealed" if not q0 else f"no logged row with Q/Q0 <= {line:g} in the final window (the vessel was not sealed)"
+    pv, pw, m["probe_detail"] = field_probes(root, c, held, m["q_series"], q0, window_s, sealed_line)
+    dom = [S._num(r.get("lambdaDom")) for r in c.log["lambda"] if S._num(r.get("time")) is not None and win and S._num(r.get("time")) >= win[0][0]]
+    dom = [v for v in dom if v is not None]
+    m["probe_detail"]["lambda_window"] = {"lambdaClot_mean": statistics.fmean(v for t, v in win) if win else None, "lambdaDom_mean": statistics.fmean(dom) if dom else None, "sealed_rows": len(sl), "rows": len(win)}
+    m.update(pv)
+    why.update(pw)
+    return m, why
+
+
+def frame_with(c: "S.Case", nm: str, th: list) -> dict:
+    return S.frame_obs(c, nm, th, GEOMETRY)
+
+
+def report(m: dict, why: dict) -> str:
+    out = []
+    for k in sorted(m):
+        v = m[k]
+        out.append(f"{k:30s} " + (f"NOT_MEASURED ({why.get(k, 'no value')})" if v is None else (f"{len(v)} rows" if k == "q_series" else (f"{len(v['be_frames'])} be frames, {v['vs_frames'] if 'vs_frames' in v else 0} Vs frames, {v['dg_log_lines']} maxDg lines" if k == "probe_detail" else str(v)))))
+    return "\n".join(out)
+
+
+# ---- self-test: s262's own synthetic fixtures through the adapter -----------------------------------------------------------------------------------------------------
+def self_test() -> int:
+    bad = []
+
+    def check(cond, what):
+        print(("ok   " if cond else "FAIL ") + what)
+        if not cond:
+            bad.append(what)
+    tmp = Path(tempfile.mkdtemp(prefix="ymm_measures_"))
+    ub, T = S.ST_UBAR["281"], S.ST_T
+    Q0 = abs(S.ST_Q0["281"])
+
+    def child(name, pos, qfn=lambda t: 1.0, **kw):
+        root = tmp / name
+        S.st_soft_child(root, pos=pos, qfn=qfn, **kw)
+        gj = {"geometry_sim": {"D0_m": S.PINNED["D0_m"], "node_m": [0.0, 0.0], "axes_deg": {"parent": 0.0, "d1": 41.5, "d2": -41.5}}}
+        (root / "constant" / "yGate.json").write_text(json.dumps(gj))
+        (root / "constant" / "phaseClotProperties").write_text("skeletonVolumeFraction 0.45;\nrho [1 -3 0 0 0 0 0] 1050;\nepsilonC [0 1 0 0 0 0 0] 3e-06;\nnetworkCriticalStretch 1.55;\n")
+        return root
+    # a clot sliding at 0.1 v_bar from x = -50 um (it stays on the 180 um grid): the window slope is 0.1 v_bar to its SE, no contact in 60 ms, above the 0.05 v_bar stall line
+    mv, wv = measures(child("move", lambda t: [(-50e-6 + 0.1 * ub * t, 0.0, 9e-6)], t_end=0.06), window_s=0.04, q0=Q0)
+    check(mv["speed"] is not None and math.isclose(mv["speed"][0], 0.1 * ub, rel_tol=0.02) and mv["t_contact"] is None and mv["stall_before_contact"] is False,
+          f"a clot sliding at 0.1 v_bar: |V| {mv['speed'][0]:.4g} (0.1 v_bar = {0.1 * ub:.4g}), no contact, no stall")
+    check(mv["pieces"] == 1 and mv["t_end"] == 0.06 and mv["lambda_sealed"] is None and "not sealed" in wv["lambda_sealed"] and mv["probe_detail"]["lambda_window"]["lambdaClot_mean"] is not None and mv["no_contact"] is True,
+          "pieces 1, t_end 0.06, an OPEN vessel's lambda_sealed is NOT_MEASURED (its window mean is only logged), a MEASURED no contact (no_contact True)")
+    # a clot at rest in the parent: |V| + 2 SE far below 0.01 v_bar, no contact; with no movie frame carrying Rw before a stall is a FAIL-side None (lt_verdict reads a stall with Rw None as FAIL)
+    ms, ws = measures(child("rest", lambda t: [(-30e-6, 0.0, 9e-6)], t_end=0.06), window_s=0.04)
+    check(ms["speed"][2] < 0.01 * ub and ms["stall_before_contact"] is True and ms["t_contact"] is None, f"a clot at rest: |V| + 2SE {ms['speed'][2]:.3g} < 0.01 v_bar, a stall before contact")
+    check(ms["rw_before_stall"] is not None, f"the stall's Rw is read from the movie frames (Rw {ms['rw_before_stall']})")
+    # a clot whose edge sits at the apex tip: contact at the first frame
+    mc, wc = measures(child("contact", lambda t: [(T[0] - 6e-6, 0.0, 9e-6)], t_end=0.06), window_s=0.04)
+    check(mc["t_contact"] == 0.01, f"a clot touching the apex: t_contact {mc['t_contact']} (the first 10 ms frame)")
+    # two pieces
+    m2, w2 = measures(child("cut", lambda t: [(-30e-6, 0.0, 9e-6)], cut_x=-31.25e-6, t_end=0.08), window_s=0.04)
+    check(m2["pieces"] == 2, f"a clot cut across at 60 ms: {m2['pieces']} pieces")
+    # a clot-free case (the MM_GATE stand-in): every frame is skipped, nothing frame-based is measured, nothing is defaulted
+    mf, wf = measures(child("free", lambda t: [(-1.0, 0.0, 1e-9)], t_end=0.03), window_s=0.04)
+    check(all(mf[k] is None for k in ("speed", "pieces", "t_contact", "stall_before_contact", "rw_before_stall")) and "no frame with clot content" in wf["speed"],
+          "a clot-free case: speed, pieces, t_contact, stall and Rw are null with the reason, never a default")
+    # the geometry is refused when it is not the pinned one
+    bad_root = child("badgeo", lambda t: [(-30e-6, 0.0, 9e-6)], t_end=0.03)
+    (bad_root / "constant" / "phaseClotProperties").write_text("skeletonVolumeFraction 0.45;\nepsilonC [0 1 0 0 0 0 0] 1e-06;\n")
+    try:
+        measures(bad_root)
+        check(False, "a case with epsilonC 1e-6 is refused")
+    except Refused:
+        check(True, "a case with epsilonC 1e-6 (not the pinned 3e-6) is refused")
+    # the rebuilt flux on a 2-cell mesh: two inlet faces at x = 0, dy = 1e-5, dz = 1e-6, U (0.01, 0, 0) and (0.02, 0, 0): Q = -(0.03) 1e-11
+    m2c = tmp / "mesh2"
+    (m2c / "constant" / "polyMesh").mkdir(parents=True)
+    (m2c / "0").mkdir()
+    P = [(x, y, z) for z in (0.0, 1e-6) for y in (0.0, 1e-5, 2e-5) for x in (0.0,)]
+    pm = m2c / "constant" / "polyMesh"
+    hdr = "FoamFile\n{\n    format ascii;\n}\n"
+    (pm / "points").write_text(hdr + "6\n(\n" + "\n".join("(" + " ".join(repr(v) for v in p) + ")" for p in P) + "\n)\n")
+    # point ids: z0: 0 (y0), 1 (y1), 2 (y2); z1: 3, 4, 5. Face A (y0..y1): a(0) b(3) c(4) d(1); face B (y1..y2): a(1) b(4) c(5) d(2)
+    (pm / "faces").write_text(hdr + "2\n(\n4(0 3 4 1)\n4(1 4 5 2)\n)\n")
+    (pm / "owner").write_text("FoamFile\n{\n    format ascii;\n    class labelList;\n}\n\n2\n(\n0\n1\n)\n")
+    (pm / "boundary").write_text(hdr + "1\n(\n    inlet\n    {\n        type            patch;\n        nFaces          2;\n        startFace       0;\n    }\n)\n")
+    (m2c / "0" / "U").write_text(hdr + "internalField nonuniform List<vector> 2((0.01 0 0) (0.02 0 0));\nboundaryField\n{\n    inlet\n    {\n        type            zeroGradient;\n    }\n}\n")
+    q, why_q = rebuild_flux(m2c)
+    check(q is not None and math.isclose(q, -0.03 * 1e-5 * 1e-6, rel_tol=1e-12), f"rebuild_flux on a 2-face inlet: {q} = -(0.01 + 0.02) dy dz = {-0.03 * 1e-11}")
+    (m2c / "0" / "U").write_text((m2c / "0" / "U").read_text().replace("zeroGradient", "fixedValue"))
+    check(rebuild_flux(m2c)[0] is None, "rebuild_flux: an inlet that is not zeroGradient measures nothing (None, with the reason)")
+    # the adapter's measures feed lt_verdict: every key the adapter could not measure lands in not_measured (mv: Q/Q0 = 1, never sealed, no DAMAGE_DRIVER line)
+    card = G._card()
+    r = G.lt_verdict(card, {k: v for k, v in mv.items()}, "")
+    unmeasured = [k for k in PROBE_KEYS if mv[k] is None]
+    check(set(unmeasured) == {"core_median_dlam_sealed", "distal_strain", "core_rupt_cells_while_sealed", "max_dg"} and all(k in r["not_measured"] for k in unmeasured) and not r["complete"],
+          f"lt_verdict lists the probes the open vessel could not measure ({unmeasured}) in not_measured and is not complete")
+    check(mv["J_min"] is not None and mv["clot_speed_max"] is not None and r["logged"]["probes"] is not None, "the open vessel still measures J_min and the clot speed (not gated on sealed); the probe detail is logged")
+
+    # ---- D1 (docket 07): q_series, closure_step1, q_rebuild_pred by VALUE through measures() (a constant / 0.0 / None wiring fails) -----------------------------------------------------------------------
+    d1 = child("d1", lambda t: [(-30e-6, 0.0, 9e-6)], qfn=lambda t: 0.5 + 0.1 * t, t_end=0.03)
+    rows = G.read_dat(d1, "inletFlux", "orientedSum(phi)")
+    t0row = -5.0e-13
+    S._dat(d1, "inletFlux", "orientedSum(phi)", [(0.0, t0row)] + rows)
+    S._dat(d1, "outletFlux1", "orientedSum(phi)", [(0.0, -0.2 * t0row)] + [(t, -0.5 * v) for t, v in rows])
+    S._dat(d1, "outletFlux2", "orientedSum(phi)", [(0.0, -0.2 * t0row)] + [(t, -0.5 * v * (1 - 2e-3)) for t, v in rows])    # first row after 0 closes to 1e-3; the t = 0 row (closure 0.6) must be skipped
+    pm, nx, ny, hh, dz = d1 / "constant" / "polyMesh", S.ST_NX, S.ST_NY, S.ST_H, S.ST_DEPTH
+    y0 = -55e-6
+    pts = [(0.0, y0 + j * hh, z) for j in range(ny + 1) for z in (0.0, dz)]                                                          # point (j, z) = 2 j + (z > 0)
+    nint = (nx - 1) * ny + nx * (ny - 1)                                                                                            # internal faces of the st_polymesh grid
+    quads = ["4(0 0 0 0)"] * nint + [f"4({2 * j} {2 * j + 1} {2 * j + 3} {2 * j + 2})" for j in range(ny)]                          # a(y_j, 0) b(y_j, dz) c(y_j+1, dz) d(y_j+1, 0): outward normal -x
+    hdr = "FoamFile\n{\n    format ascii;\n}\n"
+    (pm / "points").write_text(hdr + f"{len(pts)}\n(\n" + "\n".join("(" + " ".join(repr(v) for v in p_) + ")" for p_ in pts) + "\n)\n")
+    (pm / "faces").write_text(hdr + f"{len(quads)}\n(\n" + "\n".join(quads) + "\n)\n")
+    ux = [ub * (1.0 + 0.01 * (c // nx)) for c in range(nx * ny)]                                                                    # the inlet cell of row j (cell j nx) carries ub (1 + 0.01 j)
+    bnd = (d1 / "0" / "U").read_text()
+    (d1 / "0" / "U").write_text(hdr + f"internalField nonuniform List<vector>\n{nx * ny}\n(\n" + "\n".join(f"({u} 0 0)" for u in ux) + "\n)\n;\n" + bnd[bnd.find("boundaryField"):].replace(
+        "type fixedValue; value uniform (0 0 0);", "type zeroGradient;"))
+    m1, w1 = measures(d1, window_s=0.02, q0=Q0)
+    want_rb = -sum(ux[j * nx] * hh * dz for j in range(ny))
+    check(m1["q_rebuild_pred"] is not None and math.isclose(m1["q_rebuild_pred"], want_rb, rel_tol=1e-12) and want_rb != 0.0, f"D1 q_rebuild_pred through measures(): {m1['q_rebuild_pred']} = -sum(U_j dy dz) = {want_rb} ({w1.get('q_rebuild_pred')})")
+    qs1 = m1["q_series"]
+    check(qs1[0] == [0.0, t0row] and len(qs1) == len(rows) + 1 and qs1[1][0] == rows[0][0] and qs1[-1] == [rows[-1][0], rows[-1][1]] and math.isclose(qs1[1][1], S.ST_Q0["281"] * (0.5 + 0.1 * rows[0][0]), rel_tol=1e-12),
+          f"D1 q_series through measures(): {len(qs1)} rows, the t = 0 row {qs1[0]} kept, first/last values equal the inletFlux table")
+    check(m1["closure_step1"] is not None and math.isclose(m1["closure_step1"], 1e-3, rel_tol=1e-6), f"D1 closure_step1 through measures(): {m1['closure_step1']} = 1e-3 (the t = 0 row's 0.6 skipped)")
+
+    # ---- D2 (docket 07): the final-window filter, lambda_sealed and rw_before_stall by VALUE ---------------------------------------------------------------------------------------------------------
+    hinge = child("hinge", lambda t: [(-50e-6 + (0.1 * ub * (t - 0.02) if t > 0.02 else 0.0), 0.0, 9e-6)], qfn=lambda t: 0.02 if t >= 0.04 - 1e-9 else 1.0, t_end=0.06)
+    lamtxt = "".join(f"PHASE_CLOT_LAMBDA time={0.005 * k!r} step={k} G=7.41 clotCells=9 lambdaClot={1.0 if 0.005 * k < 0.02 - 1e-9 else (3.0 if 0.005 * k < 0.04 - 1e-9 else 5.0)!r} lambdaDom=1\n" for k in range(1, 13))
+    (hinge / "log.phaseClotAxisymmetricFluid").write_text(lamtxt)
+    mh, wh = measures(hinge, window_s=0.04, q0=Q0)
+    ch = S.Case(hinge)
+    fr_all = [frame_with(ch, nm, ch.theta(nm)) for t, nm in ch.times if ch.theta(nm) is not None]
+    v_all = S.speed(fr_all)[0]
+    check(abs(v_all - 0.1 * ub) > 0.1 * 0.1 * ub, f"D2 fixture discriminates: the all-frames speed {v_all:.4g} differs from the window's {0.1 * ub:.4g} by more than 10% of it")
+    check(mh["speed"] is not None and math.isclose(mh["speed"][0], 0.1 * ub, rel_tol=0.02), f"D2 final-window filter: |V| {mh['speed'][0]:.4g} = 0.1 v_bar {0.1 * ub:.4g} (the clot rests before 0.02 s; all frames would give {v_all:.4g})")
+    lw = mh["probe_detail"]["lambda_window"]
+    check(mh["lambda_sealed"] == 5.0 and lw["sealed_rows"] == 5 and lw["rows"] == 9 and math.isclose(lw["lambdaClot_mean"], (4 * 3.0 + 5 * 5.0) / 9),
+          f"lambda_sealed by value: {mh['lambda_sealed']} = 5.0, the mean over the 5 SEALED rows (Q/Q0 0.02 from 0.04 s) of the final window; the window mean {lw['lambdaClot_mean']:.4g} (9 rows) and the all-lines mean are not it")
+    ph0 = 0.45
+    rw_root = child("rw", lambda t: [(-30e-6, 0.0, 54e-6)], t_end=0.06, fric=0.3)
+    cw = S.Case(rw_root)
+    Cg = cw.C
+    thg = S.st_theta(Cg, [(-30e-6, 0.0, 54e-6)])
+    wallc = {c_ for c_ in range(len(Cg)) if Cg[c_][1] < -55e-6 + S.ST_H or Cg[c_][1] > 55e-6 - S.ST_H}
+    body_ = [i for i in range(len(Cg)) if thg[i] / ph0 >= S.BODY_LINE]
+    nw, nn = sum(1 for i in body_ if i in wallc), sum(1 for i in body_ if i not in wallc)
+    rw_exp = 3.0 * nw / nn                                                       # wall body cells: f = rho K (0.3 - 0.6) ub V < 0; others: rho K (1.0 - 0.9) ub V > 0 -> Rw = 0.3 nw / (0.1 nn)
+    for tt in (0.04, 0.05, 0.06):                                                # after the stall's end (0.03 s) the friction is gone: an all-frames mean would be Rw/2
+        nm_ = S._tname(tt)
+        U_ = S._read_tuples(rw_root / nm_ / "U", "vector", cw.n)
+        S._foam(rw_root / nm_ / "Vs", "volVectorField", "vector", [(0.5 * u[0], 0.0, 0.0) for u in U_])
+    mw, ww = measures(rw_root, window_s=0.04, q0=Q0)
+    check(nw > 0 and mw["stall_before_contact"] is True and mw["rw_before_stall"] is not None and math.isclose(mw["rw_before_stall"], rw_exp, rel_tol=1e-9),
+          f"D2 rw_before_stall by value: {mw['rw_before_stall']} = 3 nw / nn = 3 x {nw} / {nn} = {rw_exp:.6g} (frames up to the stall's end only)")
+
+    # ---- the six field probes: a passing and a failing fixture each, and the sealed gate (design L78-L83) -----------------------------------------------------------------------------------------------
+    lat = 0.777 ** -0.5                                                          # isochoric uniaxial compression by 22.3% (physics 07: lateral lambda 1.1344 = dlam 0.134)
+    PASS_D = (0.777, lat, lat)
+    sealed_q = lambda t: 0.02
+    dgl = lambda vals: "".join(f"PHASE_CLOT_DAMAGE_DRIVER time={0.001 * (i + 1)!r} Hbulk=0 Hinterface=0 Hblood=0 Hcore=0 Hshell=0 DgCore=0 DgShell=0 maxDg={v!r}\n" for i, v in enumerate(vals))
+
+    def pchild(name, qfn=sealed_q, diag=lambda t: PASS_D, vsx=0.9, dg=(0.01, 0.02), rupt=(), t_end=0.06, flag=0, jcell=None, jcell_t=None, rupt_shell=None, rupt_from=0.0, vs_one=None, vs_one_t=None, distal=None, nan_last_t=None):
+        """a static clot (R 25 um at x = -30 um) with the be of each frame uniform diag(t) over its body, rupt = [lambda1 of the first core cells] from rupt_from on, rupt_shell = lambda1 of the first shell cell,
+        jcell = the be diag of ONE shell cell (at frame jcell_t only), distal = the be diag of the body cells within 2 epsilonC of the downstream extreme, Vs vsx ub in the body (vs_one ub in ONE body cell, at the times vs_one_t) and 5 ub outside, maxDg lines"""
+        root = child(name, lambda t: [(-30e-6, 0.0, 25e-6)], qfn=qfn, t_end=t_end)
+        cp = S.Case(root)
+        th0 = cp.theta(S._tname(0.01))
+        tp0 = [x / cp.phi0 for x in th0]
+        core = S.core_flags(cp.C, tp0, 3e-6)
+        cores = sorted(i for i in core if core[i])
+        shells = sorted(i for i in core if not core[i])
+        xmx = max(cp.C[i][0] for i in core)
+        lay = [i for i in core if cp.C[i][0] >= xmx - 6e-6]
+        for k in range(1, int(round(t_end / 1e-2)) + 1):
+            nm_ = S._tname(k * 1e-2)
+            lx, ly, lz = diag(k * 1e-2)
+            be = [(lx ** 2, 0.0, 0.0, ly ** 2, 0.0, lz ** 2) if i in core else (1.0, 0.0, 0.0, 1.0, 0.0, 1.0) for i in range(cp.n)]
+            if distal is not None:
+                for i in lay:
+                    be[i] = tuple(v for v in (distal[0] ** 2, 0.0, 0.0, distal[1] ** 2, 0.0, distal[2] ** 2))
+            if jcell is not None and (jcell_t is None or abs(k * 1e-2 - jcell_t) < 1e-9):
+                be[shells[0]] = (jcell[0] ** 2, 0.0, 0.0, jcell[1] ** 2, 0.0, jcell[2] ** 2)
+            if rupt_shell is not None:
+                be[shells[1]] = (lx ** 2, 0.0, 0.0, rupt_shell ** 2, 0.0, rupt_shell ** 2)
+            if nan_last_t is not None and abs(k * 1e-2 - nan_last_t) < 1e-9:
+                be[max(core)] = (math.nan, 0.0, 0.0, 1.0, 0.0, 1.0)              # the LAST body cell: built-in min() drops a NaN that is not first
+            for i, lam1 in zip(cores, rupt if k * 1e-2 >= rupt_from - 1e-12 else ()):
+                be[i] = (lx ** 2, 0.0, 0.0, lam1 ** 2, 0.0, lam1 ** 2)
+            S._foam(root / nm_ / "be", "volSymmTensorField", "symmTensor", be)
+            one = vs_one if vs_one is not None and (vs_one_t is None or any(abs(k * 1e-2 - x) < 1e-9 for x in vs_one_t)) else None
+            S._foam(root / nm_ / "Vs", "volVectorField", "vector", [((one if (one is not None and i == cores[0]) else (vsx if i in core else 5.0)) * ub, 0.0, 0.0) for i in range(cp.n)])
+            if flag is not None:                                                # flag None: no `ruptured` written (NOT_MEASURED)
+                on = cores[:flag] if k * 1e-2 >= rupt_from - 1e-12 else []
+                S._foam(root / nm_ / "ruptured", "volScalarField", "scalar", [1.0 if i in on else 0.0 for i in range(cp.n)])
+        if flag is None:                                                        # st_soft_child writes its own (zero) `ruptured`: remove it for the NOT_MEASURED fixture
+            for f in root.glob("*/ruptured"):
+                f.unlink()
+        S._foam(root / S._tname(t_end) / "Dg", "volScalarField", "scalar", [0.5 * max(dg) if i == cores[0] else 0.0 for i in range(cp.n)])
+        with open(root / "log.phaseClotAxisymmetricFluid", "a") as f:
+            f.write(dgl(dg))
+        return root
+    probe_fail = lambda mm, key: next((f for f in G.lt_verdict(card, mm, "")["fails"] if f.startswith(key)), None)
+    ws = 0.04
+    mp, wp = measures(pchild("p_pass"), window_s=ws, q0=Q0)
+    check(all(mp[k] is not None for k in PROBE_KEYS), f"probes, passing fixture: all six measured ({ {k: mp[k] for k in PROBE_KEYS} })")
+    check(math.isclose(mp["core_median_dlam_sealed"], lat - 1.0, rel_tol=1e-9) and mp["core_median_dlam_sealed"] < G.PINS["dlam_core_sealed_max"] and not probe_fail(mp, "core_median_dlam_sealed"),
+          f"core_median_dlam_sealed pass: {mp['core_median_dlam_sealed']:.6g} = lambda1 - 1 = {lat - 1.0:.6g}, under 0.19")
+    check(math.isclose(mp["distal_strain"], 0.223, rel_tol=1e-9) and not probe_fail(mp, "distal_strain"), f"distal_strain pass: {mp['distal_strain']:.6g} = 1 - 0.777 = 0.223, inside 5-40%")
+    check(math.isclose(mp["J_min"], 1.0, abs_tol=1e-12) and not probe_fail(mp, "J_min"), f"J_min pass: {mp['J_min']:.12g} = det^1/2 of the isochoric state")
+    check(mp["core_rupt_cells_while_sealed"] == 0 and not probe_fail(mp, "core_rupt"), f"core_rupt_cells_while_sealed pass: {mp['core_rupt_cells_while_sealed']} core cells flagged ruptured while sealed")
+    check(math.isclose(mp["clot_speed_max"], 0.9 * ub, rel_tol=1e-12) and not probe_fail(mp, "clot_speed_max"), f"clot_speed_max pass: {mp['clot_speed_max']:.6g} = 0.9 ub (the 5 ub of the non-body cells is not read)")
+    mq, wq = measures(pchild("p_pass2", vs_one=1.7, vs_one_t=(0.03,), distal=(0.5, 2 ** 0.5, 2 ** 0.5)), window_s=ws, q0=Q0)
+    check(math.isclose(mq["clot_speed_max"], 1.7 * ub, rel_tol=1e-12) and not probe_fail(mq, "clot_speed_max"), f"clot_speed_max: ONE cell at 1.7 ub in ONE middle frame is the maximum ({mq['clot_speed_max']:.6g}); the mean (0.9 ub) and the last frame (0.9 ub) are not, and 1.7 ub passes")
+    check(math.isclose(mq["distal_strain"], 0.5, rel_tol=1e-9) and probe_fail(mq, "distal_strain"), f"distal_strain reads the distal layer only: {mq['distal_strain']:.6g} = 0.5 (the bulk body is at 0.223); 0.5 > 0.40 FAILS")
+    check(mp["max_dg"] == 0.02 and not G.lt_verdict(card, mp, "")["flags"], f"max_dg pass: {mp['max_dg']} = the largest logged maxDg, no ell-limited flag")
+    fx = [("core_median_dlam_sealed", dict(diag=lambda t: (0.64, 1.25, 1.25)), 0.25, "core_median_dlam_sealed"),
+          ("distal_strain", dict(diag=lambda t: (0.97, 1.015, 1.015)), 0.03, "distal_strain"),
+          ("distal_strain", dict(diag=lambda t: (0.55, 1 / 0.55 ** 0.5, 1 / 0.55 ** 0.5)), 0.45, "distal_strain"),
+          ("J_min", dict(jcell=(0.777, lat, 0.8), jcell_t=0.03), 0.777 * lat * 0.8, "J_min"),
+          ("core_rupt_cells_while_sealed", dict(rupt=(1.6, 1.6, 1.6, 1.54), flag=5, rupt_shell=1.6, rupt_from=0.04), 5, "core_rupt_cells_while_sealed"),
+          ("core_rupt_cells_while_sealed", dict(flag=3, rupt_from=0.04), 3, "core_rupt_cells_while_sealed"),
+          ("clot_speed_max", dict(vs_one=2.5), 2.5 * ub, "clot_speed_max")]
+    for i, (key, kw, want, frag) in enumerate(fx):
+        mf_, wf_ = measures(pchild(f"p_fail{i}", **kw), window_s=ws, q0=Q0)
+        check(mf_[key] is not None and math.isclose(mf_[key], want, rel_tol=1e-9) and probe_fail(mf_, frag), f"{key} fail: {mf_[key]} = {want:.6g}, lt_verdict FAILS it ({probe_fail(mf_, frag)})")
+        if key == "core_rupt_cells_while_sealed" and kw.get("rupt"):
+            check(math.isclose(mf_["core_median_dlam_sealed"], lat - 1.0, rel_tol=1e-9), f"the median is robust to the 4 outlier core cells: {mf_['core_median_dlam_sealed']:.6g} = {lat - 1.0:.6g} (a mean would move)")
+            bf = mf_["probe_detail"]["be_frames"]
+            check(bf[-1]["core_lam1_cells"] == 3 and bf[0]["core_rupt_cells"] == 0 and math.isclose(bf[-1]["core_lam1_max"], 1.6, rel_tol=1e-12),
+                  f"logged beside the flag count: the written-be count lambda1 >= 1.55 ({bf[-1]['core_lam1_cells']}), no flag before rupt_from ({bf[0]['core_rupt_cells']}), core lambda1 max {bf[-1]['core_lam1_max']:.6g}")
+        elif key == "core_rupt_cells_while_sealed":
+            check(mf_["probe_detail"]["be_frames"][-1]["core_lam1_cells"] == 0, "docket 09 defect 1: 3 core cells flagged ruptured with every written lambda1 < 1.55 (W_281_SOFT's case) FAIL; the old written-be count read 0 here")
+    mn, wn = measures(pchild("p_noflag", flag=None), window_s=ws, q0=Q0)
+    check(mn["core_rupt_cells_while_sealed"] is None and "core_rupt_cells_while_sealed" in G.lt_verdict(card, mn, "")["not_measured"], "no `ruptured` written: core_rupt_cells_while_sealed is NOT_MEASURED, never 0")
+    mz, wz = measures(pchild("p_nan", jcell=(math.nan, 1.0, 1.0), jcell_t=0.02), window_s=ws, q0=Q0)
+    check(math.isnan(mz["J_min"]) and probe_fail(mz, "J_min"), f"a NaN in one shell cell's be at one frame: J_min {mz['J_min']} reaches lt_verdict and FAILS ({probe_fail(mz, 'J_min')})")
+    ml, wl = measures(pchild("p_nan_last", nan_last_t=0.02), window_s=ws, q0=Q0)
+    check(math.isnan(ml["J_min"]) and probe_fail(ml, "J_min"), f"a NaN in the LAST body cell's be: J_min {ml['J_min']} FAILS (a per-cell built-in min would return 1.0)")
+    check(math.isnan(agg(min, [1.0, math.nan])) and math.isnan(agg(min, [math.nan, 1.0])) and agg(min, [2.0, 1.0]) == 1.0, "agg: NaN propagates in either position (built-in min([1.0, nan]) is 1.0)")
+    check(not probe_fail(measures(pchild("p_ok_speed", vs_one=1.9), window_s=ws, q0=Q0)[0], "clot_speed_max"), "clot_speed_max bracket: 1.9 ub passes (2 v_bar = 2.008e-2 against 1.9e-2)")
+    mg, wg = measures(pchild("p_dg", dg=(0.01, 0.35, 0.02)), window_s=ws, q0=Q0)
+    check(mg["max_dg"] == 0.35 and G.lt_verdict(card, mg, "")["flags"], f"max_dg fail: {mg['max_dg']} = the largest of the logged lines (a last-line reader gives 0.02), flagged ell-limited")
+    check(mg["probe_detail"]["dg_field_max"] == 0.5 * 0.35 and mg["probe_detail"]["dg_log_lines"] == 3, "max_dg: the written Dg field max (0.175) is logged as the lower-bound cross-check, 3 log lines read")
+    mu, wu = measures(pchild("p_open", qfn=lambda t: 1.0, diag=lambda t: (0.64, 1.25, 1.25)), window_s=ws, q0=Q0)
+    check(all(mu[k] is None for k in ("core_median_dlam_sealed", "distal_strain", "core_rupt_cells_while_sealed")) and "was not sealed" in wu["core_median_dlam_sealed"] and not probe_fail(mu, "core_median_dlam_sealed"),
+          "sealed gate: an open vessel (Q/Q0 = 1) with a 0.25 core is NOT_MEASURED with the reason, not a FAIL")
+    check(math.isclose(mu["J_min"], 0.64 * 1.25 * 1.25, rel_tol=1e-12) and mu["clot_speed_max"] is not None, "sealed gate: J_min and the clot speed are not gated on sealed")
+    check(measures(pchild("p_q049", qfn=lambda t: 0.049), window_s=ws, q0=Q0)[0]["core_median_dlam_sealed"] is not None and measures(pchild("p_q051", qfn=lambda t: 0.051), window_s=ws, q0=Q0)[0]["core_median_dlam_sealed"] is None,
+          "sealed bracket: Q/Q0 0.049 is sealed, 0.051 is not (the 0.05 CLOG line, PINS clog_q)")
+    mn, wn = measures(pchild("p_noq0"), window_s=ws)
+    check(mn["core_median_dlam_sealed"] is None and "no Q0" in wn["core_median_dlam_sealed"] and mn["J_min"] is not None, "sealed gate: no Q0 (no --card) makes the sealed probes NOT_MEASURED, naming the missing card")
+    lat2 = 1.17
+    mix_d = lambda t: (0.64, 1.25, 1.25) if t < 0.025 else ((1 / lat2 ** 2, lat2, lat2) if t < 0.035 else PASS_D)
+    mm, wm = measures(pchild("p_mix", qfn=lambda t: 1.0 if t < 0.025 else 0.02, diag=mix_d), window_s=0.02, q0=Q0)
+    check(math.isclose(mm["core_median_dlam_sealed"], lat2 - 1.0, rel_tol=1e-9), f"sealed frames only, max over them: {mm['core_median_dlam_sealed']:.6g} = 0.17 (the open frames' 0.25 and the last frame's 0.1344 are not the answer)")
+    check(math.isclose(mm["distal_strain"], 0.223, rel_tol=1e-9), f"distal_strain: the mean over the sealed frames of the final 0.02 s: {mm['distal_strain']:.6g} = 0.223 (all sealed frames would give {(1 - 1 / lat2 ** 2 + 3 * 0.223) / 4:.4g})")
+    try:
+        bad_l = pchild("p_badlc")
+        (bad_l / "constant" / "phaseClotProperties").write_text((bad_l / "constant" / "phaseClotProperties").read_text().replace("1.55", "2.8"))
+        measures(bad_l, window_s=ws, q0=Q0)
+        check(False, "a case with networkCriticalStretch 2.8 is refused")
+    except Refused:
+        check(True, "a case with networkCriticalStretch 2.8 (S261's value, not the design's 1.55) is refused")
+    check(abs(eig_min((2.0, 0.3, 0.0, 1.0, 0.0, 1.5)) - ((3.0 - math.hypot(1.0, 0.6)) / 2)) < 1e-12 and abs(det3((2.0 - eig_min((2.0, 0.3, 0.1, 1.0, 0.2, 0.5)), 0.3, 0.1, 1.0 - eig_min((2.0, 0.3, 0.1, 1.0, 0.2, 0.5)), 0.2, 0.5 - eig_min((2.0, 0.3, 0.1, 1.0, 0.2, 0.5))))) < 1e-12 and math.isclose(det3((2.0, 0.3, 0.1, 1.0, 0.2, 0.5)), 2.0 * (0.5 - 0.04) - 0.3 * (0.15 - 0.02) + 0.1 * (0.06 - 0.1), rel_tol=1e-12),
+          "eig_min and det3 on hand-computed tensors")
+    print("y_mm_measures self-test:", "PASS" if not bad else f"FAIL ({len(bad)})")
+    return 1 if bad else 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("case", nargs="?")
+    ap.add_argument("--out")
+    ap.add_argument("--window-s", type=float, help="the final window [s]; default 2 t_tr")
+    ap.add_argument("--card", help="the filled scorer card: its drive.Q0_m3_s defines 'sealed' (Q/Q0 <= 0.05) for core_median_dlam_sealed, distal_strain and core_rupt_cells_while_sealed; without it they are NOT_MEASURED")
+    ap.add_argument("--self-test", action="store_true")
+    a = ap.parse_args()
+    if a.self_test:
+        return self_test()
+    if not a.case:
+        ap.error("a case directory (or --self-test)")
+    try:
+        q0 = abs(G.load_card(json.loads(Path(a.card).read_text()), need=("drive.Q0_m3_s",))["drive"]["Q0_m3_s"]) if a.card else None
+        m, why = measures(Path(a.case), a.window_s, q0)
+    except (Refused, G.Refused, S.Refused, FileNotFoundError, ValueError) as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 2
+    if a.out:
+        Path(a.out).write_text(json.dumps(m, indent=1))
+    print(report(m, why))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

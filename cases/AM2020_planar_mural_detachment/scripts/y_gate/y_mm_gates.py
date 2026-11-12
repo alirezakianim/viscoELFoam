@@ -13,6 +13,8 @@ PURE PYTHON, STANDARD LIBRARY ONLY (assess_case.py on Colab, the dry run and the
                     previous step); the offset is the DRY RUN's (card `g4_row_offset`), never guessed here
     G5  MM_GATE     v_bar = |Q_inlet| / A_in within 3% of 0.344 m/s x U_r (sim 1.004e-2 m/s); Q alone is not a gate (06 section 4)
     LT  MM_LT       CLOG / SPLIT / UNDECIDED / FAIL (design section 4); a quantity not measured is `NOT_MEASURED`, never a pass
+                    + STEP 1 (design L138-142): Reader A flooredCells = 0 (PHASE_CLOT_PERMEABILITY, clotCells > 0, the pinned floor); Reader B the step-1 mass balance (continuity line, closure, the t = 0 row = the rebuilt phi,
+                    the step-1 row not above Q0); y_mm_measures.py feeds the field instruments of s262 into `--lt-measures`
 
 Q0 = MM_GATE's last Q_inlet, ON THE SCORER CARD (`drive.Q0_m3_s`); no reader derives it from the inlet pressure (08 finding 2). A fanPressure child's drive is read ONLY through `fan_drive` below, which
 refuses without a filled card.
@@ -36,6 +38,7 @@ PASS, FAIL, INCOMPLETE, NOT_MEASURED = "PASS", "FAIL", "INCOMPLETE", "NOT_MEASUR
 FLUX_NAMES = {"q_in": "inletFlux", "q_d1": "outletFlux1", "q_d2": "outletFlux2"}                 # create_cases.py WIDE_ZONE_FLUX_OBJECTS + the existing inletFlux
 PINS = {   # every number and its source: design section 4 (MM_STEADY G1, MM_GATE G2-G5, MM_LT) unless noted
     "g1_p_rel_100": 1e-5, "g1_split_rel_100": 1e-5, "g1_window": 100, "g1_res_final": 1e-6, "g1_res_plateau": 1e-4,   # Amendment 3 item 2 / 3.1 C3: 1e-7 x R Q / dP_dom (72.9) rounded up to 1e-5; the split is G2's 1e-4 tightened 10x
+    "g3_split_abs": 2e-3, "g3_split_window_t_tr": 0.5,   # Y_MCA G3-split (design 2026-11-12 section 4 [RT04 C3], re-registered by Amendment 1.4: the matched-flow bracket, 2e-3 either side of it)
     "g2_rel": 1e-4, "g3_rel": 0.02, "g4_rel_of_P": 1e-6, "g5_rel": 0.03, "g4_offsets": (0, 1, 2),
     "t_tr_sim_s": 5.810e-3,                    # D0_sim 58.333 um / v_bar_sim 1.004e-2 m/s (design section 2; y_mm_units t_tr_sim_s, asserted there to 1e-3)
     "v_bar_sim_m_s": 1.004e-2,                 # 0.344 m/s x U_r 0.029186 (design section 2)
@@ -44,6 +47,12 @@ PINS = {   # every number and its source: design section 4 (MM_STEADY G1, MM_GAT
     "dlam_core_sealed_max": 0.19, "distal_strain_min": 0.05, "distal_strain_max": 0.40, "J_min_floor": 0.76,     # section 4 FAIL list
     "speed_over_vbar_max": 2.0, "lambda_rel": 0.05, "dg_mesh_limited": 0.3, "a4_window_t_tr": 2.0, "a4_ratio": 0.1, "rw_stall": 0.5,
     "banner_rel": 1e-3,                        # G, timeScale, taus against the card: the generator's literals (G 7.41 vs 7.4108) agree to 1.1e-4
+    # MM_LT step 1 (design L138-142; docket 20261110-2302, 05-case-engineer-1.md: every number measured on the returned MM_GATE 20261110-225511)
+    "perm_floor": 1e-20, "perm_floor_rel": 1e-6,   # design section 5 item 3 (permeabilityFloor 1e-20); the gate's log prints floor=9.9999999999999995e-21; flooredCells must be 0
+    "step1_cont_max": 1e-15,                   # sum local and |global| of `time step continuity errors` at step 1: MM_GATE settled 3.0e-17, its own cold-started step 1 8.03e-17 (12x margin); a diverging run is >= 1e-9
+    "step1_closure_max": 1e-12,                # |Q_in + Q_d1 + Q_d2| / |Q_in| at the step-1 row: MM_GATE 2.6e-14 at step 1 (3.9e-3 at t = 0), median 2.6e-16; s262 DRY_CLOSURE is the same 1e-12
+    "step1_q_rel": 3e-4,                       # |Q| of the t = 0 row (the rebuilt phi) and an UPPER bound on the step-1 row, relative to the card's Q0: expected 7.8e-5 (phi rebuilt from the 0.0174 U), failure example 8.6e-3
+    "step1_rebuild_rel": 1e-12,                # the t = 0 row against sum(U_owner . Sf) of 0/U: MM_GATE's agrees to all 17 digits (0), 100x margin over summation round-off at writePrecision 17
 }
 
 
@@ -222,6 +231,39 @@ def dp_dom(series: dict) -> float:
     return rows[-1][1] - rows[-1][2]
 
 
+G3_FORMS = ("dp", "split")      # the card's gates.g3: "dp" (y_mm, Amendment 3.1 C2; the default when the card has no gates block) or "split" (y_mca, design 2026-11-12 section 4)
+
+
+def g3_form(card) -> str:
+    form = ((card or {}).get("gates") or {}).get("g3", "dp")
+    if form not in G3_FORMS:
+        raise Refused(f"card gates.g3 is {form!r}, not one of {G3_FORMS}")
+    return form
+
+
+def g3_split(split_gate: list, split_steady, q_gate=None, q_steady=None, t_tr: float = PINS["t_tr_sim_s"]) -> dict:
+    """Y_MCA G3-split (design 2026-11-12 Amendment 1.4): split_gate [(t, q_d1/q_in)] of the gate (ratio_series), split_steady the steady child's last split (g1 split_last, the same ratio),
+    q_gate / q_steady the two children's last Q_inlet rows (as G3). s = |q_d1/q_in| (the zone's orientation is not assumed; a sign that differs between the two children is FAIL), the gate's s is
+    its mean over the final 0.5 t_tr; r = |q_gate|/|q_steady|, a = s_steady - 0.5. PASS iff s_gate - 0.5 lies in [min(a, a r^2) - 2e-3, max(a, a r^2) + 2e-3] (the split's dependence on the
+    flow bracketed between none and quadratic). Fewer than 0.5 t_tr of rows, no steady value or no flows is INCOMPLETE; a NaN or a zero Q_steady is FAIL."""
+    out = {"gate": "G3-split", "split_steady": split_steady, "q_gate": q_gate, "q_steady": q_steady, "limit_abs": PINS["g3_split_abs"]}
+    if split_steady is None or q_gate is None or q_steady is None or len(split_gate) < 2 or split_gate[-1][0] - split_gate[0][0] < PINS["g3_split_window_t_tr"] * t_tr:
+        return {**out, "verdict": INCOMPLETE, "why": "no steady split or Q_inlet, no gate Q_inlet, or fewer than 0.5 t_tr of gate rows"}
+    t_end = split_gate[-1][0]
+    win = [v for t, v in split_gate if t >= t_end - PINS["g3_split_window_t_tr"] * t_tr - 1e-12 * t_end]
+    if any(math.isnan(v) for v in win) or any(math.isnan(v) for v in (split_steady, q_gate, q_steady)) or not q_steady:
+        return {**out, "verdict": FAIL, "why": "a NaN split (a zero Q_inlet row) or flow, or a zero steady Q_inlet: no matched-flow reference"}
+    mean = sum(win) / len(win)
+    if mean * split_steady <= 0.0:
+        return {**out, "split_gate_mean": mean, "verdict": FAIL, "why": f"the daughter-1 split changed sign (or is zero) between the steady ({split_steady:.6g}) and the gate ({mean:.6g})"}
+    r, a = abs(q_gate) / abs(q_steady), abs(split_steady) - 0.5
+    d, lim = abs(mean) - 0.5, PINS["g3_split_abs"]
+    lo, hi = min(a, a * r * r) - lim, max(a, a * r * r) + lim
+    out.update(split_gate_mean=mean, r_flow=r, a=a, d=d, lo=lo, hi=hi)
+    return {**out, "verdict": PASS if lo <= d <= hi else FAIL,
+            "why": f"s_gate - 0.5 = {d:.6g} at flow ratio r {r:.6g}, a = s_steady - 0.5 = {a:.6g}: allowed [{lo:.6g}, {hi:.6g}] (min(a, a r^2) - {lim:g} .. max(a, a r^2) + {lim:g})"}
+
+
 def g3(dp_gate: float, dp_steady: float, q_gate: float, q_steady: float) -> dict:
     """Amendment 3.1 C2: dP_dom at MATCHED FLOW. r = |q_gate| / |q_steady| (the last inletFlux rows of the two children); the ratio dP_gate / dP_steady must lie in
     [min(r, r^2) / 1.02, max(r, r^2) x 1.02] (the dP follows the flow between linearly and quadratically; r = 1 is +-2%). A zero reference dP or Q fails (guarded denominators)."""
@@ -235,14 +277,15 @@ def g3(dp_gate: float, dp_steady: float, q_gate: float, q_steady: float) -> dict
 
 
 def g4(series: dict, p_m2_s2: float, r_fan: float, offset) -> dict:
-    """series {'q_in','p_in','u2_in'} (inletFlux sum(phi), inletP, inletU2); Q = -sum(phi) (fanPressure: sign -1 for `direction in`); the identity at every row t > 0 after `offset` rows"""
+    """series {'q_in','p_in','u2_in'} (inletFlux sum(phi), inletP, inletU2); Q = -sum(phi) (fanPressure: sign -1 for `direction in`); the identity at every row t > 0 after `offset` rows.
+    p(n) pairs with Q AND U2 of row n - offset: fanPressure is evaluated in p.correctBoundaryConditions() before phi and U are updated (docket 20261110-2302, 02 section 1)."""
     out = {"gate": "G4", "offset": offset}
     if offset not in PINS["g4_offsets"]:
         return {**out, "verdict": INCOMPLETE, "why": f"row offset {offset!r} is not fixed (0, 1 or 2): the dry run fixes it (card `g4_row_offset`)"}
     rows = [r for r in join(series, ("q_in", "p_in", "u2_in")) if r[0] > 0]
     if len(rows) <= offset + 1:
         return {**out, "verdict": INCOMPLETE, "why": "too few rows"}
-    errs = [abs(p + 0.5 * u2 - (p_m2_s2 - r_fan * (-rows[i - offset][1]))) / abs(p_m2_s2) for i, (_, _q, p, u2) in enumerate(rows) if i >= offset]
+    errs = [abs(p + 0.5 * rows[i - offset][3] - (p_m2_s2 - r_fan * (-rows[i - offset][1]))) / abs(p_m2_s2) for i, (_, _q, p, _u2) in enumerate(rows) if i >= offset]
     out.update(err_max=max(errs), err_last=errs[-1], n_rows=len(errs))
     return {**out, "verdict": PASS if out["err_max"] <= PINS["g4_rel_of_P"] else FAIL,
             "why": f"max |p + 0.5 U2 - (P - R Q)| / P = {out['err_max']:.3g} over {len(errs)} rows (limit 1e-6)"}
@@ -289,11 +332,56 @@ def a4(steps: list, t_contact, t_tr: float = PINS["t_tr_sim_s"]):
     return None
 
 
+def step1_block(log_text: str, q_series: list):
+    """the text of the FIRST `Time = ` block of the log when it is the run's step 1 (its time is the first inletFlux row after t = 0, 1e-6 relative); else None (a restarted session's log, or no rows)"""
+    blocks = re.split(r"(?m)^Time = ", log_text)
+    t1 = next((t for t, _ in q_series if t > 0), None)
+    if len(blocks) < 2 or t1 is None:
+        return None
+    t = re.match(r"\s*([-+0-9.eE]+)", blocks[1])
+    return blocks[1] if t and math.isclose(float(t.group(1)), t1, rel_tol=1e-6) else None
+
+
+def step1_floor(blk: str):
+    """Reader A -> (PASS | FAIL | NOT_MEASURED, why): every PHASE_CLOT_PERMEABILITY line of step 1 (the solver prints two) shows clotCells > 0, flooredCells = 0 and the pinned floor.
+    A line is the only evidence: none is NOT_MEASURED; clotCells = 0 is FAIL (a clot-free line says flooredCells=0 of nothing: MM_GATE's does)."""
+    rows = [dict(re.findall(r"(\w+)=(\S+)", ln)) for ln in re.findall(r"^PHASE_CLOT_PERMEABILITY .*$", blk, re.M)]
+    if not rows or any(k not in r for r in rows for k in ("clotCells", "flooredCells", "floor")):
+        return NOT_MEASURED, "no PHASE_CLOT_PERMEABILITY line carrying clotCells, flooredCells and floor in step 1"
+    cc, fl, fv = (max(float(r[k]) for r in rows) for k in ("clotCells", "flooredCells", "floor"))
+    if not all(math.isclose(float(r["floor"]), PINS["perm_floor"], rel_tol=PINS["perm_floor_rel"]) for r in rows):
+        return FAIL, f"permeability floor {fv:.6g} is not the pinned {PINS['perm_floor']:g}"
+    if min(float(r["clotCells"]) for r in rows) <= 0:
+        return FAIL, "clotCells = 0 at step 1: no clot in the solver, flooredCells = 0 is vacuous"
+    return (PASS, f"flooredCells 0 of {cc:.0f} clot cells at step 1") if fl == 0 else (FAIL, f"flooredCells {fl:.0f} of {cc:.0f} clot cells at step 1 (limit 0)")
+
+
+def step1_continuity(blk: str):
+    """Reader B, the solver's own line -> (PASS | FAIL | NOT_MEASURED, why, worst): sum local and |global| of `time step continuity errors` at step 1 below the pin (a NaN fails)"""
+    rows = [(float(a), abs(float(b))) for a, b in re.findall(r"^time step continuity errors : sum local = (\S+), global = (\S+)", blk, re.M)]
+    if not rows:
+        return NOT_MEASURED, "no `time step continuity errors` line in step 1", None
+    worst = max(max(r) for r in rows) if all(math.isfinite(x) for r in rows for x in r) else math.nan
+    ok = worst <= PINS["step1_cont_max"]                                            # NaN compares False
+    return (PASS if ok else FAIL), f"step-1 continuity error {worst:.3g} (limit {PINS['step1_cont_max']:g})", worst
+
+
+def step1_closure(q_in: list, q_d1: list, q_d2: list):
+    """|Q_in + Q_d1 + Q_d2| / |Q_in| at the first row after t = 0 (the step-1 mass balance of the whole domain); None when a series is missing there or Q_in is 0"""
+    rows = [r for r in join({"i": q_in, "a": q_d1, "b": q_d2}, ("i", "a", "b")) if r[0] > 0]
+    return abs(rows[0][1] + rows[0][2] + rows[0][3]) / abs(rows[0][1]) if rows and rows[0][1] else None
+
+
 def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
     """card: load_card(...) with drive.Q0_m3_s; m: the measures (None / absent = NOT_MEASURED):
-         q_series [(t, Q_inlet)], t_end, speed (|V|, SE, |V|+2SE) over the final window [m/s], pieces, t_contact,
+         q_series [(t, Q_inlet)] (the t = 0 row and the step-1 row included), t_end, speed (|V|, SE, |V|+2SE) over the final window [m/s], pieces, t_contact,
          core_median_dlam_sealed, distal_strain, J_min, core_rupt_cells_while_sealed, max_dg, clot_speed_max, lambda_sealed,
-         stall_before_contact (bool), rw_before_stall.
+         stall_before_contact (bool), rw_before_stall, closure_step1 (step1_closure), q_rebuild_pred (sum U_owner . Sf of 0/U: what the solver's rebuilt phi gives at the inlet),
+         no_contact (True ONLY when the adapter saw frames with clot content and none touched the apex: design L87 "A1': no contact means class 5, never clogged" makes 'no contact' a measured class,
+         so a null t_contact is NOT_MEASURED unless this flag is set; speed and pieces are NOT_MEASURED when null), probe_detail (logged under logged.probes, never judged).
+       STEP 1 (design L138-142): the first `Time = ` block of the log must be the run's step 1 (step1_block), else its clauses are NOT_MEASURED: floored_cells_step1 (step1_floor), step1_continuity,
+         step1_closure, step1_q_t0 (the t = 0 row within 3e-4 of the card's Q0), step1_q_rebuild (the t = 0 row = q_rebuild_pred to 1e-12: phi IS rebuilt from the copied U), step1_q_row (the step-1 row
+         not ABOVE the card's Q0 by 3e-4: a resistive clot cannot add flow; the lower side is the clot's own kinematic seal and is only logged).
        -> {'verdict': FAIL | CLOG | SPLIT | UNDECIDED, 'fails': [...], 'not_measured': [...], 'complete': bool, 'extend': bool, 'logged': {...}}"""
     card = load_card(card, need=("drive.Q0_m3_s",))
     d = card["drive"]
@@ -305,6 +393,8 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
         v = m.get(key)
         if v is None:
             nm.append(key)
+        elif isinstance(v, float) and not math.isfinite(v):                    # NaN compares False everywhere, so `bad` alone would pass it (docket 09 defect 10)
+            fails.append(f"{key}: {v} is not finite")
         elif bad(v):
             fails.append(f"{key}: {why(v)}")
     gl = re.findall(r"^PHASE_CLOT_LAMBDA .*?\bG=(\S+)", log_text, re.M)
@@ -318,10 +408,22 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
         for k, got, w in want:
             if not math.isclose(got, w, rel_tol=rel):
                 fails.append(f"banner {k} {got:.6g} is not the card's {w:.6g}")
+        # Y_MCA (design 2026-11-12 section 4, Amendment 1.2): a card whose banner carries E1_sim_pa / E2_sim_pa is judged on the solver's ltE1 / ltE2 against them and on G = E1/2
+        if "E1_sim_pa" in bn or "E2_sim_pa" in bn:
+            if "E1_sim_pa" not in bn or "E2_sim_pa" not in bn:
+                raise Refused("card banner: E1_sim_pa and E2_sim_pa come together (design 2026-11-12 Amendment 1.2)")
+            le = re.search(r"^PHASE_CLOT_S25_CONFIG .*?\bltE1=(\S+) ltE2=(\S+)", log_text, re.M)
+            if not le:
+                nm.append("banner_E")
+            else:
+                e1, e2 = float(le.group(1)), float(le.group(2))
+                for k, got, w in (("E1", e1, bn["E1_sim_pa"]), ("E2", e2, bn["E2_sim_pa"]), ("G", float(gl[0]), e1 / 2.0)):
+                    if not math.isclose(got, w, rel_tol=rel):
+                        fails.append(f"banner {k} {got:.6g} is not {'E1/2' if k == 'G' else 'the card' + chr(39) + 's'} {w:.6g}")
     item("core_median_dlam_sealed", lambda v: v > PINS["dlam_core_sealed_max"], lambda v: f"sealed core-median lambda1 - 1 = {v:.3g} > 0.19")
     item("distal_strain", lambda v: not PINS["distal_strain_min"] <= v <= PINS["distal_strain_max"], lambda v: f"distal strain {v:.3g} outside 5-40%")
     item("J_min", lambda v: v <= PINS["J_min_floor"], lambda v: f"J {v:.3g} <= 0.76")
-    item("core_rupt_cells_while_sealed", lambda v: v > 0, lambda v: f"{v} core cells at lambda1 >= lambda_c while sealed")
+    item("core_rupt_cells_while_sealed", lambda v: v > 0, lambda v: f"{v} core cells flagged ruptured (lambda1 reached lambda_c) while sealed")
     item("clot_speed_max", lambda v: v > PINS["speed_over_vbar_max"] * vbar, lambda v: f"clot speed {v:.3g} m/s > 2 v_bar")
     item("stall_before_contact", lambda v: bool(v) and (m.get("rw_before_stall") is None or m["rw_before_stall"] > PINS["rw_stall"]),
          lambda v: f"a stall before contact with Rw {m.get('rw_before_stall')}")
@@ -329,6 +431,36 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
         fails.append("a NaN / inf in a PHASE_CLOT_ line")
     elif not log_text:
         nm.append("nan_scan")
+    s1 = {}                                                                  # step 1 (the clauses are listed in the docstring); every clause is NOT_MEASURED unless its own evidence is present
+    blk = step1_block(log_text, m.get("q_series") or [])
+    rows = sorted((t, abs(q) / q0) for t, q in m.get("q_series") or [])       # |Q| / Q0, the card's Q0 = MM_GATE's last row
+    r0 = next((v for t, v in rows if t == 0), None)
+    r1 = next((v for t, v in rows if t > 0), None)
+
+    def clause(key, verdict, why):
+        if verdict == NOT_MEASURED:
+            nm.append(key)
+        elif verdict == FAIL:
+            fails.append(f"{key}: {why}")
+    for key, fn in (("floored_cells_step1", step1_floor), ("step1_continuity", step1_continuity)):
+        v, why, *worst = fn(blk) if blk else (NOT_MEASURED, "", None)
+        clause(key, v, why)
+        s1[key] = {"verdict": v, "why": why, **({"worst": worst[0]} if worst else {})}
+    cl = m.get("closure_step1")
+    clause("step1_closure", NOT_MEASURED if cl is None or not blk else (PASS if cl <= PINS["step1_closure_max"] else FAIL), f"|Q_in + Q_d1 + Q_d2| / |Q_in| = {cl:.3g} at the step-1 row (limit {PINS['step1_closure_max']:g})" if cl is not None else "")
+    s1["closure"] = cl
+    ds = {}
+    ds["t0"] = abs(r0 - 1.0) if r0 is not None else None
+    ds["row1_above"] = r1 - 1.0 if r1 is not None else None
+    clause("step1_q_t0", NOT_MEASURED if ds["t0"] is None or not blk else (PASS if ds["t0"] <= PINS["step1_q_rel"] else FAIL),
+           f"the t = 0 row is {r0 if r0 is None else format(r0, '.6g')} of the card's Q0 (limit +-{PINS['step1_q_rel']:g}): the seed's flow did not carry into the rebuilt phi")
+    clause("step1_q_row", NOT_MEASURED if ds["row1_above"] is None or not blk else (PASS if ds["row1_above"] <= PINS["step1_q_rel"] else FAIL),
+           f"the step-1 row is {r1 if r1 is None else format(r1, '.6g')} of the card's Q0, ABOVE it by more than {PINS['step1_q_rel']:g} (a clot cannot add flow)")
+    pred = m.get("q_rebuild_pred")
+    rb = abs(abs(next((q for t, q in m.get("q_series") or [] if t == 0), math.nan)) - abs(pred)) / abs(pred) if pred else None
+    clause("step1_q_rebuild", NOT_MEASURED if rb is None or r0 is None or not blk else (PASS if rb <= PINS["step1_rebuild_rel"] else FAIL),
+           f"the t = 0 row differs from sum(U_owner . Sf) of 0/U by {rb if rb is None else format(rb, '.3g')} (limit {PINS['step1_rebuild_rel']:g}): phi was not rebuilt from the copied U")
+    s1.update(q_t0_over_q0=r0, q_step1_over_q0=r1, rebuild_rel=rb)
     p_over_g0 = (card.get("load") or {}).get("P_over_G0")
     if m.get("lambda_sealed") is None or not qs or p_over_g0 is None:
         nm.append("lambda_sealed")
@@ -349,6 +481,13 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
         nm.append("max_dg")
     # the class: contact needed for a clot call (A1': no contact is class 5, never CLOG)
     sp, pieces, t_end = m.get("speed"), m.get("pieces"), m.get("t_end")
+    for key in ("speed", "pieces"):                                           # D3 (docket 07): a null clot measure can not be `complete`
+        if m.get(key) is None:
+            nm.append(key)
+    if m.get("t_contact") is None and not m.get("no_contact"):                # design L87: no contact is a measured class (5), so only an explicit no_contact flag stands for it
+        nm.append("t_contact")
+    elif m.get("t_contact") is not None and m.get("no_contact"):
+        fails.append(f"t_contact {m['t_contact']} and no_contact set together: the adapter's contact measure contradicts itself")
     q_tail = trailing_run(qs, PINS["clog_q"]) if qs else 0.0
     q_end = statistics.fmean(q for t, q in qs if t >= qs[-1][0] - PINS["clog_hold_t_tr"] * t_tr) if qs else None
     clog = (qs and q_tail >= PINS["clog_hold_t_tr"] * t_tr and sp is not None and sp[2] < PINS["clog_v_over_vbar"] * vbar and m.get("t_contact") is not None)
@@ -365,7 +504,7 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
     return {"verdict": verdict, "fails": fails, "not_measured": nm, "complete": not nm, "flags": flags,
             "extend": verdict == "UNDECIDED" and q_end is not None and (PINS["extend_q_lo"] < q_end <= PINS["extend_q_hi"] or rising),
             "logged": {"min_q_inlet_signed": min((q for _, q in m.get("q_series") or []), default=None), "q_over_q0_end": q_end, "q_hold_t_tr": q_tail / t_tr if qs else None,
-                       "class_note": "B86 classes (A1': no contact is class 5); logged, not judged"}}
+                       "step1": s1, "probes": m.get("probe_detail"), "class_note": "B86 classes (A1': no contact is class 5); logged, not judged"}}
 
 
 # ---- one returned case -------------------------------------------------------------------------------------------------------------------------------------------------
@@ -377,7 +516,7 @@ def read_gate_series(case: Path) -> dict:
     return s
 
 
-def assess_dir(case: Path, role: str, card=None, steady_dp=None, offset=None, steady_q=None) -> dict:
+def assess_dir(case: Path, role: str, card=None, steady_dp=None, offset=None, steady_q=None, steady_split=None) -> dict:
     """role 'steady' | 'gate' | 'lt'. Gates that need the card (G4's offset, G5's area) or MM_STEADY's last dP_dom and Q_inlet (G3, at matched flow) say INCOMPLETE without them; nothing is guessed."""
     case = Path(case)
     if role == "steady":
@@ -404,8 +543,11 @@ def assess_dir(case: Path, role: str, card=None, steady_dp=None, offset=None, st
         offset = card["drive"].get("g4_row_offset", offset)
     out["gates"]["G4"] = g4({"q_in": s["q_in"], "p_in": s["p_in"], "u2_in": s["u2_in"]}, fan["a0"], -fan["a1"], offset)
     if role == "gate":
-        out["gates"]["G3"] = (g3(out["dp_dom"], steady_dp, q_last, steady_q) if steady_dp and steady_q else
-                              {"gate": "G3", "verdict": INCOMPLETE, "why": "MM_STEADY's dP_dom and last Q_inlet were not both given (G3 is judged at matched flow)"})
+        if g3_form(card) == "split":
+            out["gates"]["G3"] = g3_split(ratio_series(s["q_in"], s["q_d1"]), steady_split, q_last, steady_q)
+        else:
+            out["gates"]["G3"] = (g3(out["dp_dom"], steady_dp, q_last, steady_q) if steady_dp and steady_q else
+                                  {"gate": "G3", "verdict": INCOMPLETE, "why": "MM_STEADY's dP_dom and last Q_inlet were not both given (G3 is judged at matched flow)"})
         a_in = (card or {}).get("geometry", {}).get("A_in_m2") if card else None
         out["gates"]["G5"] = g5(q_last, a_in) if a_in else {"gate": "G5", "verdict": INCOMPLETE, "why": "card geometry.A_in_m2 absent"}
     vs = [g["verdict"] for g in out["gates"].values() if g]
@@ -424,8 +566,37 @@ def _p_text(P=6.4171e-3, R=1.0706e10):
     return f"internalField uniform 0;\nboundaryField\n{{\n{y_mm.fan_entry(P, R)}\n    outlet {{ type fixedValue; value uniform 0; }}\n}}\n"
 
 
+def closure_fixture() -> bool:
+    qi = [(0.0, -5.8338e-13), (6e-6, -5.8863e-13), (1.2e-5, -5.8864e-13)]
+    q1 = [(0.0, 2.9e-13), (6e-6, 2.94315e-13), (1.2e-5, 2.9432e-13)]
+    q2 = [(0.0, 2.9e-13), (6e-6, 2.94315e-13 + 1.5e-26), (1.2e-5, 2.9432e-13)]
+    got = step1_closure(qi, q1, q2)                                          # the t = 0 row (closure 3.9e-3 here) is skipped; row 2 closes to 1.5e-26 / 5.8863e-13 = 2.55e-14
+    return got is not None and math.isclose(got, 1.5e-26 / 5.8863e-13, rel_tol=1e-3) and step1_closure(qi, q1[:1], q2) is None and step1_closure([(0.0, 0.0), (6e-6, 0.0)], q1, q2) is None
+
+
 def self_test() -> int:
     bad = []
+    # G3-split (Y_MCA, Amendment 1.4): a gate split 0.5 t_tr long at the steady value + offset. At r = 1: 1.9e-3 passes, 2.1e-3 and 5e-3 fail (either sign of the zone's orientation);
+    # +4e-3 with a = 0.05 passes at r = 1.03 (bracket [0.048, 0.055045]) and fails at r = 1; a sign change fails; the card form is read, never inert
+    tt, q = PINS["t_tr_sim_s"], -5.86e-13
+    sp = lambda base, off: [(k * tt / 40, base + off) for k in range(41)]
+    for base, off, r, want in ((-0.5631, 0.0, 1.0, PASS), (-0.5631, 1.9e-3, 1.0, PASS), (-0.5631, -1.9e-3, 1.0, PASS), (-0.5631, 2.1e-3, 1.0, FAIL), (-0.5631, -5e-3, 1.0, FAIL),
+                               (0.5631, 5e-3, 1.0, FAIL), (0.5631, -5e-3, 1.0, FAIL), (0.55, 4e-3, 1.03, PASS), (0.55, 4e-3, 1.0, FAIL), (0.55, -2.5e-3, 1.03, FAIL),
+                               (0.55, -4e-3, 0.97, PASS), (0.55, -4e-3, 1.0, FAIL)):   # r < 1: the bracket's lower end is a r^2 = 0.047045
+        got = g3_split(sp(base, off), base, q * r, q)
+        if got["verdict"] != want:
+            bad.append(f"G3-split steady {base} offset {off} r {r}: {got} is not {want}")
+    if (g3_split(sp(0.5631, 0.0)[:10], 0.5631, q, q)["verdict"] != INCOMPLETE or g3_split(sp(0.5631, 0.0), None, q, q)["verdict"] != INCOMPLETE
+            or g3_split(sp(0.5631, 0.0), 0.5631)["verdict"] != INCOMPLETE or g3_split(sp(0.5631, 0.0), math.nan, q, q)["verdict"] != FAIL
+            or g3_split(sp(0.5631, 0.0), 0.5631, q, 0.0)["verdict"] != FAIL or g3_split(sp(-0.5631, 0.0), 0.5631, q, q)["verdict"] != FAIL):
+        bad.append("G3-split: a short window / no steady value / no flows is not INCOMPLETE, or a NaN / zero Q_steady / a sign change is not FAIL")
+    if g3_form(None) != "dp" or g3_form({"gates": {"g3": "split"}}) != "split":
+        bad.append("G3 form: the default is not dp or the card's split is not read")
+    try:
+        g3_form({"gates": {"g3": "splt"}})
+        bad.append("G3 form: an unknown card value was accepted")
+    except Refused:
+        pass
 
     def check(cond, what):
         print(("ok   " if cond else "FAIL ") + what)
@@ -507,11 +678,12 @@ def self_test() -> int:
     Q = [q0 * (1 + 1e-4 * k) for k in range(nrow)]                          # a fast ramp: a wrong offset is visible
     U2 = [(1.0e-2 * 1.5) ** 2 * (1 + 1e-4 * k) for k in range(nrow)]
 
-    def rows_for(Rm, off=1, dq=0.0):
+    def rows_for(Rm, off=1, dq=0.0, u2_lag=1):
         qq = {"q_in": [(k * 1e-6, -Q[k]) for k in range(1, nrow)], "u2_in": [(k * 1e-6, U2[k]) for k in range(1, nrow)]}
-        qq["p_in"] = [(k * 1e-6, P - Rm * (Q[k - off] if k - off >= 0 else Q[0]) - 0.5 * U2[k] + dq) for k in range(1, nrow)]
+        qq["p_in"] = [(k * 1e-6, P - Rm * (Q[k - off] if k - off >= 0 else Q[0]) - 0.5 * U2[max(k - u2_lag, 0)] + dq) for k in range(1, nrow)]
         return qq
     check(g4(rows_for(R), P, R, 1)["verdict"] == PASS, "G4 good: the identity at offset 1")
+    check(g4(rows_for(R, u2_lag=0), P, R, 1)["verdict"] == FAIL, "G4 mutated: U2 of row n paired with Q of row n-1 (the pre-20261110-2302 scorer's pairing; 1.75e-6 of P per row)")
     check(g4(rows_for(R), P, R, 0)["verdict"] == FAIL, "G4 mutated: the dry run's offset is 1, scored at 0 (a lag error of 1e-4 per row)")
     depth = 1e-6
     r_bad = R * depth / (depth + 1e-6)                                      # R_fan = ... / (D0 x depth): a depth wrong by 1e-6 m halves it
@@ -537,7 +709,14 @@ def self_test() -> int:
     steps = [(k * T / 200, 5e-6) for k in range(1, 8 * 200 + 1)]
     log = "".join(f"PHASE_CLOT_DT step={i} time={t!r} deltaT={d!r} x=1\n" for i, (t, d) in enumerate(steps, 1))
     log += "PHASE_CLOT_LAMBDA time=1e-06 step=1 G=7.41 clotCells=9 lambdaClot=1 lambdaDom=1\nPHASE_CLOT_S25_CONFIG timeScale=0.6662 networkReleaseTime=0.00022 networkViscosityTau=0.000982 x=1\n"
-    good = {"q_series": qlt, "t_end": tt[-1], "speed": (1e-5, 1e-5, 3e-5), "pieces": 1, "t_contact": 2 * T, "core_median_dlam_sealed": 0.134, "distal_strain": 0.223, "J_min": 0.86,
+    # step 1 of a real log (MM_GATE 20261110-225511 prints two PERMEABILITY lines and one continuity line per step; the format is dry_run.py L515-522 + the solver's)
+    perm = lambda cells, floored, floor: f"PHASE_CLOT_PERMEABILITY time=5.9999999999999993e-06 model=kozenyCarmanSolid clotCells={cells} kClotMin=9.7e-14 kClotMax=9.7e-14 flooredCells={floored} floor={floor} kRatioMin=1\n"
+    s1log = lambda cells=10344, floored=0, floor="9.9999999999999995e-21", cont="8.0302685023520951e-17", glob="1.4945260553532874e-18", t="6e-06", nperm=2, second=None: (
+        f"Time = {t}s\n" + (perm(cells, floored, floor) + perm(*second) if second else perm(cells, floored, floor) * nperm) + f"time step continuity errors : sum local = {cont}, global = {glob}\n" + "Time = 1.2e-05s\n")
+    log = s1log() + log
+    rebuilt = -q0 * (1 + 7.8e-5)                                            # MM_GATE: sum(U_owner . Sf) of the 0.0174 U is 7.8e-5 above the gate's last Q (05-case-engineer-1.md)
+    q_s1 = [(0.0, rebuilt), (6e-6, -q0 * (1 - 1e-3))] + qlt                 # the t = 0 row (the rebuilt phi) and the step-1 row (the clot's seal already 0.1%)
+    good = {"closure_step1": 2.64e-14, "q_rebuild_pred": rebuilt, "q_series": q_s1, "t_end": tt[-1], "speed": (1e-5, 1e-5, 3e-5), "pieces": 1, "t_contact": 2 * T, "core_median_dlam_sealed": 0.134, "distal_strain": 0.223, "J_min": 0.86,
             "core_rupt_cells_while_sealed": 0, "max_dg": 0.02, "clot_speed_max": 1.0e-2, "lambda_sealed": (6.738 / 7.411) * (1 - 0.02), "stall_before_contact": False, "rw_before_stall": None}
     r0 = lt_verdict(_card(), good, log)
     check(r0["verdict"] == "CLOG" and r0["complete"] and not r0["fails"], f"LT good: CLOG, complete, no FAIL (got {r0['verdict']} {r0['fails']} {r0['not_measured']})")
@@ -545,6 +724,14 @@ def self_test() -> int:
     check(mut(q_series=[(t, -q0 * (1.0 if t < 3 * T else 0.02)) for t in tt[:-35]], lambda_sealed=None)["verdict"] == "UNDECIDED", "LT mutated: Q/Q0 <= 0.05 for under 2 t_tr is UNDECIDED, never CLOG")
     check(mut(speed=(1e-4, 5e-5, 2e-4))["verdict"] == "UNDECIDED", "LT mutated: |V|+2SE = 0.02 v_bar (not stalled) is UNDECIDED")
     check(mut(t_contact=None)["verdict"] == "UNDECIDED", "LT mutated: no contact is never CLOG (class 5)")
+    for k in ("speed", "pieces", "t_contact"):                                   # D3 (docket 07): a null clot measure is listed and `complete` is False
+        r = mut(**{k: None})
+        check(k in r["not_measured"] and not r["complete"], f"LT D3: {k} = None is NOT_MEASURED and the verdict is not complete (got {r['not_measured']}, complete {r['complete']})")
+    r = mut(t_contact=None, no_contact=True)
+    check("t_contact" not in r["not_measured"] and r["complete"] and r["verdict"] == "UNDECIDED", f"LT D3: a MEASURED no contact (no_contact True) is complete, class 5, never CLOG (got {r['verdict']} {r['not_measured']})")
+    r = mut(no_contact=True)
+    check(r["verdict"] == FAIL and any(f.startswith("t_contact") for f in r["fails"]), "LT D3: t_contact and no_contact together contradict and FAIL")
+    check(mut(t_contact=None, no_contact=False)["not_measured"] == ["t_contact"], "LT D3: no_contact False with a null t_contact is NOT_MEASURED, not a measured no-contact")
     qsp = [(t, -q0 * (1.0 if t < 3 * T else 0.5)) for t in tt]
     r = mut(q_series=qsp, pieces=2, speed=(1e-3, 1e-4, 1.2e-3), lambda_sealed=(6.738 / 7.411) * 0.5)
     check(r["verdict"] == "SPLIT", f"LT: Q/Q0 0.5 with 2 pieces is SPLIT (got {r['verdict']} {r['fails']})")
@@ -565,6 +752,21 @@ def self_test() -> int:
     check(mut(max_dg=0.4)["verdict"] == "CLOG" and mut(max_dg=0.4)["flags"], "LT: maxDg 0.4 is flagged ell-limited (mesh), not a FAIL")
     check(lt_verdict(_card(), good, log.replace("G=7.41", "G=3.7"))["verdict"] == FAIL, "LT FAIL list: the banner G is half the card's")
     check(lt_verdict(_card(), good, log.replace("timeScale=0.6662", "timeScale=8.333"))["verdict"] == FAIL, "LT FAIL list: the banner time scale is W_281's 8.333")
+    # Y_MCA banner (Amendment 1.2): E1, E2 from the card, G = E1/2; the card's numbers are y_mm_units' (G0 24.958, E1 49.917, E2 29.807), never the rounded 49.92 / 29.80
+    ec = _card(); ec["banner"].update(G_sim_pa=24.958481611681997, E1_sim_pa=49.91696322336399, E2_sim_pa=29.80673838452597)
+    elog = log.replace("G=7.41", "G=24.958481611681997").replace("x=1\n", "ltE1=49.91696322336399 ltE2=29.80673838452597 ltD1=0.188\n")
+    check(lt_verdict(ec, good, elog)["verdict"] == "CLOG", "LT banner E: the y_mca card's G, E1, E2 met")
+    for frag, rep, why in (("ltE1=49.91696322336399", "ltE1=14.821760411032994", "E1"), ("ltE2=29.80673838452597", "ltE2=8.8504649810708518", "E2"),
+                           ("ltE2=29.80673838452597", "ltE2=29.77", "E2"), ("G=24.958481611681997", "G=24.9", "G")):   # 29.77: 1.2e-3 off, just outside banner_rel
+        r = lt_verdict(ec, good, elog.replace(frag, rep))
+        check(r["verdict"] == FAIL and any(f.startswith(f"banner {why} ") for f in r["fails"]), f"LT banner E: {rep} fails on {why}")
+    e60 = _card(); e60["banner"].update(G_sim_pa=24.958481611681997, E1_sim_pa=60.0, E2_sim_pa=29.80673838452597)
+    r = lt_verdict(e60, good, elog.replace("ltE1=49.91696322336399", "ltE1=60.0"))
+    check(r["verdict"] == FAIL and [f for f in r["fails"] if f.startswith("banner")] == ["banner G 24.9585 is not E1/2 30"], "LT banner E: card and log agree on E1 60 but G is not E1/2")
+    check("banner_E" in lt_verdict(ec, good, log.replace("G=7.41", "G=24.958481611681997"))["not_measured"], "LT banner E: a log without ltE1/ltE2 is NOT_MEASURED, not passed")
+    check(lt_verdict(_card(), good, log.replace("x=1\n", "ltE1=1 ltE2=1\n"))["verdict"] == "CLOG", "LT banner E: a y_mm card (no E keys) does not judge ltE1 / ltE2")
+    half = _card(); half["banner"]["E1_sim_pa"] = 49.9
+    refused(lambda: lt_verdict(half, good, elog), "LT banner E: E1_sim_pa without E2_sim_pa is refused")
     check(lt_verdict(_card(), good, log + "PHASE_CLOT_DT step=999999 time=nan deltaT=nan x=1\n")["verdict"] == FAIL, "LT FAIL list: a NaN line")
     slow = ("".join(f"PHASE_CLOT_DT step={i} time={t!r} deltaT={(d if t < 2 * T else d / 20)!r} x=1\n" for i, (t, d) in enumerate(steps, 1)) + log[log.index("PHASE_CLOT_LAMBDA"):])
     r = lt_verdict(_card(), good, slow)
@@ -572,6 +774,45 @@ def self_test() -> int:
     r = lt_verdict(_card(), {k: v for k, v in good.items() if k != "distal_strain"}, log)
     check(not r["complete"] and "distal_strain" in r["not_measured"], "LT: an unmeasured FAIL item is listed NOT_MEASURED, the verdict is not complete")
     refused(lambda: lt_verdict(_card(q0=None), good, log), "LT refuses a card without Q0")
+    # -- MM_LT step 1 (design L138-142): Reader A (flooredCells = 0) and Reader B (the step-1 mass balance), each clause on a fixture that PASSES and one that FAILS --
+    body = log[log.index("Time = 1.2e-05s"):]
+    why = lambda r, key: next((f for f in r["fails"] if f.startswith(key)), None)
+    for name in ("floored_cells_step1", "step1_continuity", "step1_closure", "step1_q_t0", "step1_q_row", "step1_q_rebuild"):
+        check(name not in r0["not_measured"] and not why(r0, name), f"step 1 good: {name} measured and not failed")
+    s = lambda **kw: lt_verdict(_card(), good, s1log(**kw) + body)
+    check(not why(s(), "floored"), "Reader A good: flooredCells 0 of 10344 clot cells")
+    check(why(s(floored=324), "floored_cells_step1") and s(floored=324)["verdict"] == FAIL, "Reader A mutated: flooredCells 324 (the dry run's synthetic permeability_floored value) FAILS")
+    check(why(s(floored=1), "floored_cells_step1"), "Reader A mutated: ONE floored cell FAILS (the limit is 0, not a fraction)")
+    check(why(s(cells=0), "floored_cells_step1") and "vacuous" in why(s(cells=0), "floored_cells_step1"), "Reader A mutated: clotCells 0 (MM_GATE's own line) FAILS: flooredCells=0 of nothing is not a pass")
+    check(why(s(floor="2.2204460492503131e-16"), "floored_cells_step1"), "Reader A mutated: the W_281 floor 2.22e-16 instead of 1e-20 FAILS")
+    ok_floor = "9.9999999999999995e-21"                                    # D4 (docket 07): the solver prints TWO PERMEABILITY lines per step; they may DIFFER, and every one is read
+    check(not why(s(second=(10344, 0, ok_floor)), "floored"), "Reader A: two different-time-but-clean lines PASS (control for the next four)")
+    check(why(s(second=(10344, 7, ok_floor)), "floored_cells_step1") and why(s(cells=10344, floored=7, second=(10344, 0, ok_floor)), "floored_cells_step1"),
+          "Reader A mutated: flooredCells 7 on the SECOND line only, and on the FIRST line only, each FAILS (a first-line-only or last-line-only reader passes one of them)")
+    check(why(s(second=(0, 0, ok_floor)), "floored_cells_step1"), "Reader A mutated: clotCells 0 on the second line only FAILS (min over lines)")
+    check(why(s(second=(10344, 0, "2.2204460492503131e-16")), "floored_cells_step1"), "Reader A mutated: the floor of the second line off the pin FAILS")
+    check("floored_cells_step1" in lt_verdict(_card(), good, body)["not_measured"], "Reader A: a log without step 1's block (its first block is a later step) is NOT_MEASURED")
+    miss = lt_verdict(_card(), good, s1log(nperm=0) + body)
+    check("floored_cells_step1" in miss["not_measured"] and not miss["complete"] and miss["verdict"] != PASS, "Reader A: an absent PERMEABILITY line is NOT_MEASURED (listed, not complete), never a pass")
+    check(not why(s(cont="9.9e-16"), "step1_continuity") and why(s(cont="1.1e-15"), "step1_continuity"), "Reader B continuity bracket: 9.9e-16 passes, 1.1e-15 FAILS (the 1e-15 line)")
+    check(why(s(glob="-2e-15"), "step1_continuity") and not why(s(glob="-9e-16"), "step1_continuity"), "Reader B continuity: |global| is read with its sign dropped (-2e-15 FAILS)")
+    check(why(s(cont="nan"), "step1_continuity") and why(s(cont="1e-9"), "step1_continuity"), "Reader B continuity: a NaN and a diverging 1e-9 FAIL")
+    check("step1_continuity" in lt_verdict(_card(), good, s1log() .replace("time step continuity", "time step continuitY") + body)["not_measured"], "Reader B continuity: an absent line is NOT_MEASURED")
+    restart = lt_verdict(_card(), good, s1log(t="0.0123") + body)
+    check(all(k in restart["not_measured"] for k in ("floored_cells_step1", "step1_continuity")) and not why(restart, "floored"), "Reader B/A: a log whose first block is not the first inletFlux row (a restarted session) is NOT_MEASURED, not read as step 1")
+    c = lambda x: lt_verdict(_card(), {**good, "closure_step1": x}, log)
+    check(c(2.64e-14)["fails"] == [] and why(c(2e-12), "step1_closure") and why(c(math.nan), "step1_closure"), "Reader B closure: MM_GATE's own 2.64e-14 passes; 2e-12 and NaN FAIL (a t = 0 closure of 3.9e-3 fails by 9 decades)")
+    check("step1_closure" in lt_verdict(_card(), {k: v for k, v in good.items() if k != "closure_step1"}, log)["not_measured"], "Reader B closure: no closure measure is NOT_MEASURED")
+    q = lambda r0=1 + 7.8e-5, r1=1 - 1e-3, **kw: lt_verdict(_card(), {**good, "q_series": [(0.0, -q0 * r0), (6e-6, -q0 * r1)] + qlt, **kw}, log)
+    check(not why(q(), "step1_q_t0") and not why(q(r0=1 - 2.9e-4), "step1_q_t0") and why(q(r0=1 + 3.1e-4), "step1_q_t0") and why(q(r0=1 - 3.1e-4), "step1_q_t0"), "Reader B t = 0 row: within +-3e-4 of Q0 passes (2.9e-4), 3.1e-4 either side FAILS")
+    check(why(q(r0=1.0086), "step1_q_t0") and why(q(r0=0.0), "step1_q_t0"), "Reader B t = 0 row: MM_GATE's own cold start (8.6e-3 off) and a phi of 0 (stale or absent) FAIL")
+    check(not why(q(r1=1 + 2.9e-4), "step1_q_row") and why(q(r1=1 + 3.1e-4), "step1_q_row"), "Reader B step-1 row: 2.9e-4 above Q0 passes, 3.1e-4 above FAILS (the gate's own step 1 is 3.6e-4 above and fails)")
+    check(not why(q(r1=0.93), "step1_q_row") and not why(q(r1=0.5), "step1_q_row"), "Reader B step-1 row: the lower side is only logged (0.93 = the clot's kinematic seal, 0.5) and does not fail")
+    check(q()["logged"]["step1"]["q_step1_over_q0"] == 1 - 1e-3, "Reader B step-1 row: the ratio is logged")
+    check(not why(q(), "step1_q_rebuild") and why(q(r0=1.0), "step1_q_rebuild") and why(q(r0=1 + 7.8e-5 + 2e-12), "step1_q_rebuild"), "Reader B rebuild: the t = 0 row = sum(U_owner . Sf) passes; Q0 itself (phi NOT rebuilt from U: 7.8e-5 off) and 2e-12 off FAIL")
+    check("step1_q_rebuild" in lt_verdict(_card(), {k: v for k, v in good.items() if k != "q_rebuild_pred"}, log)["not_measured"] and "step1_q_t0" in lt_verdict(_card(), {**good, "q_series": qlt}, log)["not_measured"],
+          "Reader B: no prediction, or no t = 0 row, is NOT_MEASURED")
+    check(closure_fixture(), "step1_closure: |Q_in + Q_d1 + Q_d2| / |Q_in| at the first row after t = 0 (a t = 0 row of 3.9e-3 is skipped)")
     print("y_mm_gates self-test:", "PASS" if not bad else f"FAIL ({len(bad)})")
     return 1 if bad else 0
 
@@ -583,7 +824,7 @@ def main() -> int:
     ap.add_argument("--steady")
     ap.add_argument("--gate")
     ap.add_argument("--lt")
-    ap.add_argument("--lt-measures", help="JSON of the MM_LT field instruments (lt_verdict docstring); q_series is read from the case when absent")
+    ap.add_argument("--lt-measures", help="JSON of the MM_LT field instruments (y_mm_measures.py writes it; lt_verdict docstring); q_series and closure_step1 are read from the case when absent")
     a = ap.parse_args()
     if a.self_test:
         return self_test()
@@ -593,10 +834,15 @@ def main() -> int:
         rep["steady"] = assess_dir(Path(a.steady), "steady")
     g1r = (rep.get("steady") or {}).get("gates", {}).get("G1", {})
     if a.gate:
-        rep["gate"] = assess_dir(Path(a.gate), "gate", card, g1r.get("dp_dom"), steady_q=g1r.get("q_in_last"))
+        rep["gate"] = assess_dir(Path(a.gate), "gate", card, g1r.get("dp_dom"), steady_q=g1r.get("q_in_last"), steady_split=g1r.get("split_last"))
     if a.lt:
         m = json.loads(Path(a.lt_measures).read_text()) if a.lt_measures else {}
         m.setdefault("q_series", [[t, v] for t, v in read_dat(Path(a.lt), "inletFlux", "orientedSum(phi)")])
+        if "closure_step1" not in m:                                                    # the step-1 mass balance from the case's own flux tables (a missing table is NOT_MEASURED)
+            try:
+                m["closure_step1"] = step1_closure(*(read_dat(Path(a.lt), FLUX_NAMES[k], "orientedSum(phi)") for k in ("q_in", "q_d1", "q_d2")))
+            except (FileNotFoundError, ValueError):
+                m["closure_step1"] = None
         log = (Path(a.lt) / "log.phaseClotAxisymmetricFluid").read_text(errors="replace")
         rep["lt"] = lt_verdict(card, {**m, "q_series": [tuple(x) for x in m["q_series"]]}, log)
     print(json.dumps(rep, indent=1, default=str))

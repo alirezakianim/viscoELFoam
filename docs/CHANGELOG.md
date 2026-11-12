@@ -3,6 +3,36 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 38223f32 (2026-11-12): BATCH 88, a stiff clot at a measured-angle bifurcation
+
+### Cases and pipeline
+
+- New series `y_mca` with three children: `MCA_STEADY` (stock
+  `incompressibleFluid`, a fixed mean inlet velocity), `MCA_GATE` (a
+  clot-free hold with the resistive inlet) and `MCA_S29` (the 8 mm clot,
+  started from `MCA_GATE`).
+- The bifurcation takes its angles from CT angiography of 50 normal
+  middle-cerebral-artery bifurcations (Zhang et al., Neuroradiology 2020).
+  The daughters leave the parent axis at 42.9° and 52.5°, 95.4° apart. The
+  diameters are those of the `y_mm` series: a 3 mm parent and two equal
+  Murray-law daughters. The apex radius stays at 0.25 parent diameters; no
+  measured value was found.
+- The clot's small-strain shear modulus is 29.3 kPa (8.7 kPa in `MM_LT`), so
+  the driving pressure is 0.27 of the modulus instead of 0.91. In unconfined
+  compression the model clot has a tangent modulus of 218 kPa at 40% strain
+  and 1849 kPa at 75% strain, the stiff end of the range measured on stroke
+  thrombi (Boodt et al., 2021).
+- The mesh has 140,250 cells, 100 across the parent. `y_mca_mesh.py` builds
+  it, and its validator refuses a 1° change of either deflection.
+- For this series the clot-free gate G3 compares the daughter flow split of
+  `MCA_GATE` with that of `MCA_STEADY` at matched flow (`g3_split` in
+  `y_mm_gates.py`). The pressure-drop form stays the default for `y_mm`.
+- `MCA_S29` writes a frame every 1.1e-3 s (44 frames). Its output cap is
+  4.4 GiB; the cap of a clot child is now set per series.
+- `y_mm_measures.py`, the offline reader of the written fields, ships with
+  this release. It refuses the `y_mca` children until their geometry reader
+  is added.
+
 ## Release e2810dd5 (2026-11-10): BATCH 87, a velocity inlet for MM_STEADY
 
 ### Cases and pipeline

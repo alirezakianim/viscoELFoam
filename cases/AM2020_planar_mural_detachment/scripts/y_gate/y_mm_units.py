@@ -30,6 +30,10 @@ DESIGN = {
     # area (a missing mesh depth) changes a pinned number; the area itself is cross-checked against the blockMeshDict by the generator
     "R_fan": (1.0706e10, 1e-4),
 }
+# Y_MCA (design research/designs/2026-11-12-case-y-mca-stiff-clot.md section 2): the same map, drive and every other number; only the material is the 29.3 kPa clot,
+# the whole tau(lambda) curve scaled with G0 (E1 = 2 G0, E2/E1 kept). The design prints G0 / E1 / E2 sim = 24.96 / 49.92 / 29.80 Pa.
+DESIGN_Y_MCA = dict(DESIGN, G0_sim_pa=(24.96, 1e-3), E1_sim_pa=(49.92, 1e-3), E2_sim_pa=(29.80, 1e-3))
+SERIES_DESIGN = {"y_mm": DESIGN, "y_mca": DESIGN_Y_MCA}
 
 
 def unit_map(d0_phys: float, v_phys: float, d0_sim: float, v_sim: float, rho_phys: float, rho_sim: float) -> dict:
@@ -73,9 +77,9 @@ def derive(sc: dict) -> dict:
     return out
 
 
-def check_design(got: dict) -> None:
+def check_design(got: dict, design: dict = DESIGN) -> None:
     """Every printed design number reproduced to its printed digits; raises ValueError naming the first that is not."""
-    for key, (want, tol) in DESIGN.items():
+    for key, (want, tol) in design.items():
         if key not in got:
             raise ValueError(f"y_mm_units: the derived set lacks {key}")
         if not math.isclose(got[key], want, rel_tol=tol):
@@ -111,6 +115,17 @@ def self_test() -> None:
         mutate(bad)
         try:
             check_design(derive(bad))
+        except ValueError:
+            continue
+        raise ValueError(f"y_mm_units: the negative {label!r} was not refused (the self-test cannot fail)")
+    # Y_MCA: G0 29.3 kPa, E1 = 2 G0, E2 = E1 x 10390 / 17400 (the y_mm ratio kept) -> the printed 24.96 / 49.92 / 29.80 Pa sim; the y_mm material must fail that table and
+    # the y_mca material must fail y_mm's (each table can tell the two clots apart)
+    mca = {k: dict(v) for k, v in sc.items()}
+    mca["material_phys"].update(G0_phys_pa=29300.0, E1_phys_pa=58600.0, E2_phys_pa=58600.0 * 10390.0 / 17400.0)
+    check_design(derive(mca), DESIGN_Y_MCA)
+    for label, inp, table in (("the y_mm clot against the y_mca table", sc, DESIGN_Y_MCA), ("the y_mca clot against the y_mm table", mca, DESIGN)):
+        try:
+            check_design(derive(inp), table)
         except ValueError:
             continue
         raise ValueError(f"y_mm_units: the negative {label!r} was not refused (the self-test cannot fail)")
