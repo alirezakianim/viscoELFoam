@@ -2504,7 +2504,8 @@ Y_PLUG_SERIES = ("s25_ys794_plug", "s25_ys850_plug")
 # kind, whose children are retired): a stadium clot 2 D0 long on the f = 1 YS794 mesh (constant/yGate/na21_*), FLUID ON EVERY SIDE by the ROW RULE (>= 3 rows with q > 0.5 to each wall,
 # MEASURED on the generated q), carried by the PRESSURE drive (p_in per child), written on per-child schedules whose every interval is >= 20 dtMax (see the wide section below).
 # Y_MM (design 2026-11-09-case-y-mm-clot.md): a wide-kind series with a resistive inlet and one stock-solver child (the block "THE Y_MM SERIES" below)
-Y_MM_SERIES = ("y_mm", "y_mca")      # y_mca: design 2026-11-12-case-y-mca-stiff-clot.md, the same chain on the measured-angle Y (scripts/y_gate/y_mca_mesh.py) with the 29.3 kPa clot
+Y_MM_SERIES = ("y_mm", "y_mca", "y_mcu")      # y_mca: design 2026-11-12-case-y-mca-stiff-clot.md, the same chain on the measured-angle Y (scripts/y_gate/y_mca_mesh.py) with the 29.3 kPa clot;
+# y_mcu: design 2026-11-12-case-y-mcu-unequal-daughters.md, the y_mca chain on the unequal-daughter Y (0.8750 / 0.5833 D0, y_mca_mesh.WIDTHS_D0)
 Y_WIDE_SERIES = ("s262_wideclot",) + Y_MM_SERIES
 Y_GATE_SERIES = Y_GATE_FLOW_SERIES + Y_PLUG_SERIES + Y_WIDE_SERIES
 Y_GATE_STALE_GEOMETRY = ("nx", "ny", "channel_length_m", "channel_height_m", "injury_length_m", "injury_centre_x_m")
@@ -2860,7 +2861,7 @@ WIDE_OUTPUT_BOUND_RATIO = 146.5 / 104.6
 # the cadence is kept and the cap is raised for that child alone); never above Y_MM_LT_CAP_GIB; the series cap (3.0, L3164) and the batch cap (8.0) are not touched.
 WIDE_CHILD_CAP_KEY = "child_cap_gib"
 # the lt child's ceiling per series: y_mm 4.0 (DECISIONS D3 of 2026-11-09); y_mca 4.4 (design 2026-11-12 Amendment 1.1: MCA_S29's 44 frames, 4.321 GiB on the write plan).
-Y_MM_LT_CAP_GIB = {"y_mm": 4.0, "y_mca": 4.4}
+Y_MM_LT_CAP_GIB = {"y_mm": 4.0, "y_mca": 4.4, "y_mcu": 4.45}    # y_mcu: 4.45 (design 2026-11-12-case-y-mcu Amendment 2.1: MCU_S29's 44 frames price at 4.401 GiB on 142,860 cells, 0.001 over y_mca's 4.4)
 WIDE_MOVIE_REQUIRED = ("q", "thetaC", "thetaH", "Vs", "U", "p", "clotDrag", "poroPerm", "Gfield")      # design section 6: the renderer's set (+ Gfield) and the scorer's
 WIDE_ZONE_FLUX_OBJECTS = ("outletFlux1", "outletFlux2")                                                  # surfaceFieldValue orientedSum(phi) on the plane faceZone of daughter 1 / 2
 # The 55 field files the solver writes (the B84/B85 full write); a write set naming anything else would be silently empty (writeObjects autoWrite writes only what the solver writes).
@@ -3143,12 +3144,14 @@ def y_wide_series_refusal(name: str, series: dict) -> None:
         raise ValueError(f"series {name}: outlet_planes.s_over_D0 {op['s_over_D0']!r} must lie in (1, 3.9) D0 (each daughter is 4 D0 long and the plane needs cells on both sides)")
     if op["include"] not in ("all", "closest"):
         raise ValueError(f"series {name}: outlet_planes.include {op['include']!r} must be 'all' or 'closest' (plane_zoneGenerator.H)")
-    if not _plain_int(op["n_faces"]) or op["n_faces"] != gs["N"][1] or op["n_faces"] != gs["N"][2]:
+    # one number for equal daughters, or [d1, d2] for unequal ones (design 2026-11-12-case-y-mcu: 88 / 58 across)
+    want_n = op["n_faces"] if isinstance(op["n_faces"], list) else [op["n_faces"], op["n_faces"]]
+    if len(want_n) != 2 or not all(_plain_int(n) for n in want_n) or want_n != list(gs["N"][1:]):
         raise ValueError(f"series {name}: outlet_planes.n_faces {op['n_faces']!r} must be the cells across each daughter {gs['N'][1:]} (one cross-section of the 1-cell-deep mesh)")
-    for c in y_wide_plane_counts(y):
-        if c["n_faces"] != op["n_faces"]:
+    for c, n in zip(y_wide_plane_counts(y), want_n):
+        if c["n_faces"] != n:
             raise ValueError(f"series {name}: the plane zone of daughter {c['name']} selects {c['n_faces']} faces on the replica ({c['n_faces_all']} before 'include', {c['n_regions']} regions), "
-                             f"not outlet_planes.n_faces = {op['n_faces']}")
+                             f"not outlet_planes.n_faces = {n}")
     ws = wb["write_sets"]
     got = sorted(k for k in ws if not k.startswith("_"))
     if got != sorted(WIDE_SET_NAMES):
@@ -3747,6 +3750,12 @@ def _y_mm_close(a, b, what: str, rel: float = 1e-12) -> None:
         raise ValueError(f"{what} is {a!r}, the derivation says {b!r} (relative tolerance {rel})")
 
 
+def y_mca_mesh_series() -> tuple:
+    """the series whose mesh is checked by y_mca_mesh (per-daughter outlet rows, the shape gate at the series' own widths)"""
+    import y_mca_mesh
+    return tuple(y_mca_mesh.WIDTHS_D0)
+
+
 def y_mm_series_refusal(name: str, series: dict) -> None:
     """The series block `y_mm` and every series key that must agree with it. The design's printed numbers are reproduced by the units module (check_design, to their printed digits) before any
     value is trusted; the lengthened dictionary is verified against the pinned f = 1 dictionary (y_mm_mesh.verify_pair); anything a key would say twice is compared."""
@@ -3787,15 +3796,16 @@ def y_mm_series_refusal(name: str, series: dict) -> None:
     src = CASE / ml["source_blockMeshDict"]
     if not src.is_file() or _sha256_file(src) != ml["source_blockMeshDict_sha256"]:
         raise ValueError(f"series {name}: y_mm.mesh_lengthening.source_blockMeshDict {ml['source_blockMeshDict']!r} is absent or is not the pinned f = 1 dictionary")
-    if name == "y_mca":                          # the unequal Y: per-daughter outlet rows (y_mm_mesh refuses unequal daughter edges) and the measured-angle shape gate
+    if name in y_mca_mesh_series():              # the unequal Y: per-daughter outlet rows (y_mm_mesh refuses unequal daughter edges) and the measured-angle shape gate, each daughter at its series' width
         import y_mca_mesh
+        widths = y_mca_mesh.WIDTHS_D0[name]
         new = (CASE / y["mesh"]["blockMeshDict"]).read_text()
         facts = y_mca_mesh.verify_pair(src.read_text(), new)
-        shape = y_mca_mesh.shape_gate(new)
+        shape = y_mca_mesh.shape_gate(new, widths=widths)
         gs = y["geometry_sim"]
         for j in (1, 2):
             _y_mm_close(gs["axes_deg"][f"d{j}"], y_mca_mesh.DEFLECTIONS_DEG[j], f"series {name}: y_gate.geometry_sim.axes_deg.d{j} (the shape gate's deflection)")
-            _y_mm_close(gs[f"d{j}_over_D0"], y_mca_mesh.W_D0, f"series {name}: y_gate.geometry_sim.d{j}_over_D0 (the shape gate's width)")
+            _y_mm_close(gs[f"d{j}_over_D0"], widths[j], f"series {name}: y_gate.geometry_sim.d{j}_over_D0 (the shape gate's width)")
         extras = facts["outlet_extra_D0"]
     else:
         facts = y_mm_mesh.verify_pair(src.read_text(), (CASE / y["mesh"]["blockMeshDict"]).read_text())     # raises ValueError on any claim of y_mm_mesh.py that fails
@@ -6441,7 +6451,8 @@ def main() -> int:
     's25_ys850_plug': 29,
     's262_wideclot': 30,
     'y_mm': 31,
-    'y_mca': 32}
+    'y_mca': 32,
+    'y_mcu': 33}
     missing = {c["series"] for c in controls["children"]} - set(order)
     if missing:
         raise ValueError(f"no run order declared for series {sorted(missing)}")
@@ -6519,7 +6530,10 @@ def main() -> int:
     'MM_LT': 3,
     'MCA_STEADY': 1,
     'MCA_GATE': 2,
-    'MCA_S29': 3}
+    'MCA_S29': 3,
+    'MCU_STEADY': 1,
+    'MCU_GATE': 2,
+    'MCU_S29': 3}
     # S17 (design section 6): the mechanical control check, before anything
     # is ordered for launch. The controls-entry half runs for every pair; the
     # child.json half for the pairs whose control is built in this run

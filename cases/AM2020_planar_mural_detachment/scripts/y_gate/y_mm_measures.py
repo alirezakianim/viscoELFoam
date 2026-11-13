@@ -7,7 +7,9 @@ OFFLINE ONLY (never on Colab). STANDARD LIBRARY ONLY (s262 is stdlib).
     y_mm_measures.py --self-test                          s262's synthetic soft-child fixtures on this adapter (a moving, a stalled, a contacting and a cut clot; a clot-free case), the rebuilt-flux reader on a 2-cell mesh
 
 THE MAP (lt_verdict key <- s262 instrument; the window is the design's final 2 t_tr = 11.62 ms, not B86's 37 ms; the geometry is s262's PINNED YS794: the node at the origin, D0 58.333 um, +-41.5 deg,
-eps 3e-6 m, h 7.5e-7 m, all checked against the case's constant/yGate.json and phaseClotProperties, else refused)
+eps 3e-6 m, h 7.5e-7 m, all checked against the case's constant/yGate.json and phaseClotProperties, else refused). Y_MCA (design 2026-11-12 section 5 item 3): any other
+yGate.json is read by mca_geometry (apex tip and circle, axes, outlets, cell count from the dictionary it names) or refused; --card's ymca_pending.outlet_rule_d0 drops every
+frame from the first whose clot is that close to a daughter outlet; WHOLE / SQUEEZE inputs (ymca_measures) and contact_layer_median (logged) are added
     q_series            read_dat inletFlux (the t = 0 row and the step-1 row included)           closure_step1   y_mm_gates.step1_closure of inletFlux / outletFlux1 / outletFlux2
     t_end               the last time dir holding thetaC + thetaH (or q); no_contact = True only when frames with clot content exist and none touched the apex (design L87: class 5)     speed           s262.speed(frame_obs centroids in the final window): (|V|, SE, |V| + 2 SE) m/s
     t_contact           the first s262.frame_obs frame with front <= eps + h                      pieces          s262.pieces(...)["pieces"] at the last frame with content
@@ -49,19 +51,95 @@ class Refused(ValueError):
     pass
 
 
-def check_geometry(root: Path) -> None:
-    """the case must be the s262 geometry the instruments are pinned to (the node at the origin, D0, the 41.5 degree daughters, epsilonC 3e-6), else Refused"""
-    yg = root / "constant" / "yGate.json"
-    if not yg.is_file():
-        raise Refused(f"{root}: no constant/yGate.json to check the geometry against")
-    g = json.loads(yg.read_text()).get("geometry_sim") or {}
-    ax = g.get("axes_deg") or {}
-    if not (math.isclose(g.get("D0_m", math.nan), S.PINNED["D0_m"], rel_tol=1e-9) and g.get("node_m") == [0.0, 0.0] and ax.get("d1") == 41.5 and ax.get("d2") == -41.5):
-        raise Refused(f"{root}: yGate.json geometry_sim is not the pinned YS794 (D0 {S.PINNED['D0_m']}, node (0, 0), +-41.5 deg): {g.get('D0_m')}, {g.get('node_m')}, {ax}")
+CONTACT_LAYER_D0 = 0.05             # design 2026-11-12 section 4 [RT04 C2]: "body cells within 0.05 D0 of the apex circle"; logged, never judged
+
+
+def check_eps(root: Path) -> None:
+    if not (root / "constant" / "phaseClotProperties").is_file():
+        raise Refused(f"{root}: no constant/phaseClotProperties (a stock-solver child carries no clot to measure)")
     pp = (root / "constant" / "phaseClotProperties").read_text(errors="replace")
     m = re.search(r"^\s*epsilonC\s+\[[^\]]*\]\s+(\S+?);", pp, re.M)
     if not m or not math.isclose(float(m.group(1)), S.PINNED["eps_m"], rel_tol=1e-9):
         raise Refused(f"{root}: epsilonC {m.group(1) if m else None} is not the pinned {S.PINNED['eps_m']}")
+
+
+def check_geometry(root: Path) -> dict:
+    """-> the geometry the instruments read, else Refused. y_mm: the s262 geometry the instruments are pinned to (the node at the origin, D0, the 41.5 degree daughters),
+    returned as GEOMETRY itself (nothing about MM_LT's scoring changes). Any other yGate.json is scored only as y_mca (mca_geometry: its own apex, axes, outlets and cell
+    count). epsilonC 3e-6 in both."""
+    yg = root / "constant" / "yGate.json"
+    if not yg.is_file():
+        raise Refused(f"{root}: no constant/yGate.json to check the geometry against")
+    j = json.loads(yg.read_text())
+    g = j.get("geometry_sim") or {}
+    ax = g.get("axes_deg") or {}
+    if math.isclose(g.get("D0_m", math.nan), S.PINNED["D0_m"], rel_tol=1e-9) and g.get("node_m") == [0.0, 0.0] and ax.get("d1") == 41.5 and ax.get("d2") == -41.5:
+        geo = {"series": "y_mm", "card": GEOMETRY, "apex": None, "outlets": None, "n_cells": None}
+    else:
+        geo = mca_geometry(root, j)
+    check_eps(root)
+    return geo
+
+
+def mca_geometry(root: Path, j: dict) -> dict:
+    """design 2026-11-12 section 5 item 3: a y_mca case's apex tip and circle, daughter axes, outlet mid-points and cell count, read off the blockMeshDict its yGate.json names
+    (path relative to the main case, runs/<child>/../..; sha256 as yGate.json states; y_mca_mesh.shape_gate passes) and cross-checked against yGate.json (axes to
+    y_mca_mesh.ANGLE_TOL_DEG, counts.nCells exactly, plug tip_D0 to 1e-9 D0 when the child has a plug), else Refused. No mirror symmetry is assumed: each daughter's axis
+    and outlet are its own. The contact threshold keeps s262's eps + h (h 7.5e-7 m, the y_mm value: both meshes carry 100 cells across D0)."""
+    import hashlib
+    import y_mca_mesh as MC
+    g, mesh, D0 = j.get("geometry_sim") or {}, j.get("mesh") or {}, S.PINNED["D0_m"]
+    ax = g.get("axes_deg") or {}
+    if not (math.isclose(g.get("D0_m", math.nan), D0, rel_tol=1e-9) and g.get("node_m") == [0.0, 0.0] and ax.get("parent") == 0.0):
+        raise Refused(f"{root}: yGate.json geometry_sim is neither the pinned YS794 nor a y_mca Y (D0 {D0}, node (0, 0), parent axis 0): {g.get('D0_m')}, {g.get('node_m')}, {ax}")
+    p = root.parents[1] / str(mesh.get("blockMeshDict"))
+    if not p.is_file():
+        raise Refused(f"{root}: yGate.json mesh.blockMeshDict {mesh.get('blockMeshDict')!r} is not a file under {root.parents[1]}")
+    raw = p.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != mesh.get("blockMeshDict_sha256"):
+        raise Refused(f"{root}: {p.name} does not hash to yGate.json's blockMeshDict_sha256")
+    text = raw.decode()
+    try:
+        sg = MC.shape_gate(text)                                                     # the y_mca shape (42.9 / -52.5 deg, 0.7937 D0, node on the axis), else ValueError
+        f = MC.M._facts(text)
+        v, b = f["v"], f["b"]
+        dau = {d: MC._daughter(v, b, d) for d in (1, 2)}
+    except (ValueError, KeyError) as e:
+        raise Refused(f"{root}: {p.name} is not the y_mca Y: {e}")
+    for d, k in ((1, "d1"), (2, "d2")):
+        if not abs(ax.get(k, math.nan) - sg[d]["deflection_deg"]) <= MC.ANGLE_TOL_DEG:
+            raise Refused(f"{root}: yGate.json axes_deg.{k} {ax.get(k)!r} is not the dictionary's {sg[d]['deflection_deg']:.4f} deg")
+    n = sum(i * jj * kk for _ln, i, jj, kk in b.values())
+    if (mesh.get("counts") or {}).get("nCells") != n:
+        raise Refused(f"{root}: yGate.json counts.nCells {(mesh.get('counts') or {}).get('nCells')!r} is not the dictionary's {n}")
+    if not re.search(r"^\s*convertToMeters\s+1\s*;", text, re.M):
+        raise Refused(f"{root}: {p.name} is not in metres (convertToMeters 1)")
+    ids = {nm: i for i, (_ln, nm, _x, _y, z) in v.items() if z == 0.0}
+    m = re.search(rf"polyLine\s+{ids.get('N2')}\s+{ids.get('N1')}\s*\(", text)
+    if not m:
+        raise Refused(f"{root}: {p.name} has no apex polyLine N2 -> N1")
+    k, depth = m.end(), 1
+    while depth:
+        depth += {"(": 1, ")": -1}.get(text[k], 0)
+        k += 1
+    pts = [(float(a), float(c)) for a, c, z in re.findall(r"\(\s*(\S+)\s+(\S+)\s+(\S+)\s*\)", text[m.end():k - 1]) if float(z) == 0.0]
+    (ax_, ay), (bx, by), (cx_, cy_) = pts[0], pts[len(pts) // 2], pts[-1]       # the circle through the first, middle and last apex points; every point must lie on it
+    dd = 2.0 * (ax_ * (by - cy_) + bx * (cy_ - ay) + cx_ * (ay - by))
+    cx = ((ax_ ** 2 + ay ** 2) * (by - cy_) + (bx ** 2 + by ** 2) * (cy_ - ay) + (cx_ ** 2 + cy_ ** 2) * (ay - by)) / dd
+    cy = ((ax_ ** 2 + ay ** 2) * (cx_ - bx) + (bx ** 2 + by ** 2) * (ax_ - cx_) + (cx_ ** 2 + cy_ ** 2) * (bx - ax_)) / dd
+    r = math.hypot(ax_ - cx, ay - cy)
+    if max(abs(math.hypot(x - cx, y - cy) - r) for x, y in pts) > 1e-9 * D0:
+        raise Refused(f"{root}: the apex polyLine is not a circular arc")
+    tip = min(pts)                                                                   # y_plug.dict_anchors' tip: the apex point of least x (its y is the eccentric apex's)
+    want = ((j.get("plug") or {}).get("resolved_D0") or {}).get("tip_D0") if j.get("plug") else tip[0] / D0
+    if not (isinstance(want, (int, float)) and abs(want - tip[0] / D0) <= 1e-9):
+        raise Refused(f"{root}: yGate.json plug tip_D0 {want!r} is not the dictionary's apex tip {tip[0] / D0:.10f} D0")
+    outlets = []
+    for d in (1, 2):
+        o_, i_ = (v[x] for x in MC.M.OUTLET_VERTS[d][:2])                            # Oo, Oi: the outlet edge on z = 0
+        outlets.append(((0.5 * (o_[2] + i_[2]), 0.5 * (o_[3] + i_[3])), dau[d]["axis"]))
+    card = {"geometry": {"D0_m": D0, "tip_m": [tip[0], tip[1]], "mouth_normals": [list(dau[1]["axis"]), list(dau[2]["axis"])], "eps_m": S.PINNED["eps_m"], "h_m": S.PINNED["h_m"]}}
+    return {"series": "y_mca", "card": card, "apex": (cx, cy, r), "outlets": outlets, "n_cells": n}
 
 
 def rebuild_flux(root: Path):
@@ -118,8 +196,17 @@ def eig_min(b) -> float:
     return t - S._eig_max((t - b[0], -b[1], -b[2], t - b[3], -b[4], t - b[5]))
 
 
-def be_probe(c: "S.Case", nm: str, th: list, lam_c: float = None) -> dict:
-    """one written `be` frame -> its core / J / distal numbers (None where the frame holds no body)"""
+def be_probe(c: "S.Case", nm: str, th: list, lam_c: float = None, apex=None) -> dict:
+    """one written `be` frame -> its core / J / distal numbers (None where the frame holds no body); apex (cx, cy, r) adds the contact layer: the median of lambda1 - 1 over
+    the body cells within CONTACT_LAYER_D0 of the apex circle (logged)"""
+    if apex is not None:
+        out = be_probe(c, nm, th, lam_c)
+        cx, cy, r = apex
+        lay = [i for i, x in enumerate(th) if x / c.phi0 >= S.BODY_LINE and abs(math.hypot(c.C[i][0] - cx, c.C[i][1] - cy) - r) <= CONTACT_LAYER_D0 * S.PINNED["D0_m"]]
+        be = S._read_tuples(c.root / nm / "be", "symmTensor", c.n) if lay else []
+        out["contact_layer_cells"] = len(lay)
+        out["contact_layer_median"] = statistics.median(math.sqrt(S._eig_max(be[i])) - 1.0 for i in lay) if lay and all(math.isfinite(x) for i in lay for x in be[i]) else (math.nan if lay else None)
+        return out
     eps = S.PINNED["eps_m"]
     tp = [x / c.phi0 for x in th]
     core = S.core_flags(c.C, tp, eps)                                          # {body cell: is core}
@@ -163,18 +250,35 @@ def vs_probe(c: "S.Case", nm: str, th: list) -> dict:
     return {"t": float(nm), "vs_max": max(sp.values()), "vs_mean": sum(th[i] * c.V[i] * sp[i] for i in body) / w}
 
 
-def log_max_dg(log_path: Path):
-    """(largest maxDg= on a PHASE_CLOT_DAMAGE_DRIVER line, number of such lines); streamed (the log is large)"""
+def log_max_dg(log_path: Path, t_max: float = None):
+    """(largest maxDg= on a PHASE_CLOT_DAMAGE_DRIVER line, number of such lines); streamed (the log is large); t_max (the outlet rule's cut) drops later lines"""
     best, n = None, 0
     with open(log_path, "rb") as f:
         for line in f:
             if line.startswith(b"PHASE_CLOT_DAMAGE_DRIVER "):
+                if t_max is not None:
+                    mt = re.search(rb"\btime=(\S+)", line)
+                    tt = S._num(mt.group(1).decode()) if mt else None
+                    if tt is None or tt > t_max + 1e-12:
+                        continue
                 m = re.search(rb"\bmaxDg=(\S+)", line)
                 v = S._num(m.group(1).decode()) if m else None
                 if v is not None:
                     n += 1
                     best = v if best is None else agg(max, (best, v))
     return best, n
+
+
+def log_series(log_path: Path, prefix: bytes, key: str) -> list:
+    """[(time, value)] of `key=` on the log lines starting with prefix (their own time=); streamed"""
+    out = []
+    with open(log_path, "rb") as f:
+        for line in f:
+            if line.startswith(prefix):
+                t, v = (re.search(rb"\b" + k + rb"=(\S+)", line) for k in (b"time", key.encode()))
+                if t and v:
+                    out.append((S._num(t.group(1).decode()), S._num(v.group(1).decode())))
+    return [(t, v) for t, v in out if t is not None]
 
 
 def agg(fn, xs):
@@ -193,8 +297,8 @@ def q_over_q0(q_series: list, q0: float, t: float):
     return None if r is None else abs(r) / abs(q0)
 
 
-def field_probes(root: Path, c: "S.Case", held: list, q_series: list, q0, window_s: float, sealed_line: float = None) -> tuple:
-    """-> (values, why, detail) for PROBE_KEYS"""
+def field_probes(root: Path, c: "S.Case", held: list, q_series: list, q0, window_s: float, sealed_line: float = None, apex=None, t_max: float = None) -> tuple:
+    """-> (values, why, detail) for PROBE_KEYS (+ contact_layer_median, logged, when the geometry has an apex circle: y_mca)"""
     v, why, det = {}, {}, {}
     pp = (root / "constant" / "phaseClotProperties").read_text(errors="replace")
     mc = re.search(r"^\s*networkCriticalStretch\s+(\S+?);", pp, re.M)
@@ -203,14 +307,14 @@ def field_probes(root: Path, c: "S.Case", held: list, q_series: list, q0, window
         raise Refused(f"{root}: networkCriticalStretch {lam_c} is not the design's {LAMBDA_C} (design L40)")
     line = G.PINS["clog_q"] if sealed_line is None else sealed_line               # sealed_line is for a demonstration on a real run that never sealed; the scoring path never passes it
     bef = [(t, nm, th) for t, nm, th in held if (root / nm / "be").is_file()]
-    pf = [be_probe(c, nm, th, lam_c) for t, nm, th in bef]
+    pf = [be_probe(c, nm, th, lam_c, apex) for t, nm, th in bef]
     for f in pf:
         r = q_over_q0(q_series, q0, f["t"]) if q0 else None
         f["q_over_q0"], f["sealed"] = r, r is not None and r <= line
-    det["be_frames"] = [{k: f[k] for k in ("t", "q_over_q0", "sealed", "core_cells", "core_median_dlam", "core_rupt_cells", "core_lam1_max", "core_lam1_cells", "J_min", "distal_strain")} for f in pf]
+    det["be_frames"] = [{k: f[k] for k in ("t", "q_over_q0", "sealed", "core_cells", "core_median_dlam", "core_rupt_cells", "core_lam1_max", "core_lam1_cells", "J_min", "distal_strain") + (("contact_layer_median", "contact_layer_cells") if apex else ())} for f in pf]
     ok = [f for f in pf if f["body_cells"]]
     if not ok:
-        for k in ("core_median_dlam_sealed", "distal_strain", "J_min", "core_rupt_cells_while_sealed"):
+        for k in ("core_median_dlam_sealed", "distal_strain", "J_min", "core_rupt_cells_while_sealed") + (("contact_layer_median",) if apex else ()):
             v[k], why[k] = None, "no written frame holds `be` over a clot body" + (f" ({len(bef)} be frames, none with body cells)" if bef else "")
     else:
         v["J_min"] = agg(min, (f["J_min"] for f in ok))
@@ -232,6 +336,11 @@ def field_probes(root: Path, c: "S.Case", held: list, q_series: list, q0, window
         v["distal_strain"] = statistics.fmean(ds) if ds else None
         if not ds:
             why["distal_strain"] = gone if not sealed else f"no sealed be frame with a distal layer in the final {window_s:.4g} s"
+        if apex:                                                                # logged only (design 2026-11-12 [RT04 C2]): the max over the sealed frames, as the core key
+            cl = [f["contact_layer_median"] for f in sealed if f["contact_layer_median"] is not None]
+            v["contact_layer_median"] = agg(max, cl) if cl else None
+            if not cl:
+                why["contact_layer_median"] = gone if not sealed else "sealed frames hold no body cell within 0.05 D0 of the apex circle"
     vf = []
     for t, nm, th in held:
         if (root / nm / "Vs").is_file():
@@ -245,7 +354,7 @@ def field_probes(root: Path, c: "S.Case", held: list, q_series: list, q0, window
         det["vs_mean_max"] = max(r["vs_mean"] for r in vf)
         det["vs_frames"] = len(vf)
     lp = root / "log.phaseClotAxisymmetricFluid"
-    v["max_dg"], n_dg = log_max_dg(lp)
+    v["max_dg"], n_dg = log_max_dg(lp, t_max)
     if v["max_dg"] is None:
         why["max_dg"] = "no PHASE_CLOT_DAMAGE_DRIVER line with a numeric maxDg= in the log"
     det["dg_log_lines"] = n_dg
@@ -255,15 +364,21 @@ def field_probes(root: Path, c: "S.Case", held: list, q_series: list, q0, window
     return v, why, det
 
 
-def measures(root: Path, window_s: float = None, q0: float = None, sealed_line: float = None) -> tuple:
-    """-> (m, why): m is the --lt-measures dict (every lt_verdict key, null where unmeasured), why = {key: reason} for each null. q0: the card's drive.Q0_m3_s (the three 'sealed' probes need it)"""
+def measures(root: Path, window_s: float = None, q0: float = None, sealed_line: float = None, outlet_d0: float = None, geo: dict = None) -> tuple:
+    """-> (m, why): m is the --lt-measures dict (every lt_verdict key, null where unmeasured), why = {key: reason} for each null. q0: the card's drive.Q0_m3_s (the three 'sealed' probes need it).
+    outlet_d0: the y_mca card's ymca_pending.outlet_rule_d0 (a y_mca case needs it; a y_mm case refuses it). geo: check_geometry(root) unless given (the self-test passes a
+    y_mca geometry with its synthetic grid's cell count)."""
     root = Path(root)
-    check_geometry(root)
+    geo = check_geometry(root) if geo is None else geo
+    if (geo["series"] == "y_mca") != (outlet_d0 is not None):
+        raise Refused(f"{root}: a {geo['series']} case " + ("is scored with its card's ymca_pending.outlet_rule_d0 (give --card)" if outlet_d0 is None else "has no outlet rule (a y_mca card on it)"))
     window_s = G.PINS["clog_hold_t_tr"] * G.PINS["t_tr_sim_s"] if window_s is None else window_s
     vbar = G.PINS["v_bar_sim_m_s"]
     c = S.Case(root)
     if c.phi0 is None:
         raise Refused(f"{root}: no skeletonVolumeFraction in constant/phaseClotProperties")
+    if geo["n_cells"] is not None and c.n != geo["n_cells"]:
+        raise Refused(f"{root}: the case's mesh holds {c.n} cells, its yGate.json {geo['n_cells']}")
     m, why, frames, skipped, held = {}, {}, [], 0, []
     for t, nm in c.times:
         th = c.theta(nm)
@@ -271,10 +386,18 @@ def measures(root: Path, window_s: float = None, q0: float = None, sealed_line: 
             continue
         held.append((t, nm, th))
         try:
-            frames.append((frame_with(c, nm, th)))
+            frames.append((frame_with(c, nm, th, geo)))
         except S.Refused:
             skipped += 1
-    m["q_series"] = [[t, v] for t, v in G.read_dat(root, "inletFlux", "orientedSum(phi)")]
+    cut = None
+    if outlet_d0 is not None:                                                  # design 2026-11-12 section 4: only frames whose clot front is more than outlet_d0 short of a daughter outlet
+        hit = next((f["t"] for f in frames if any(g is not None and not -g > outlet_d0 for g in f["reach_D0"])), None)
+        kept = [h for h in held if hit is None or h[0] < hit - 1e-12]
+        cut = None if hit is None else (kept[-1][0] if kept else 0.0)
+        m["outlet_rule"] = {"d0": outlet_d0, "t_reached": hit, "t_cut": cut, "scored_frames": len(kept), "excluded_frames": len(held) - len(kept),
+                            "note": "outlet reached: later frames, Q rows and log lines are not scored" if hit is not None else "no frame reached the outlet line"}
+        held, frames = kept, [f for f in frames if hit is None or f["t"] < hit - 1e-12]
+    m["q_series"] = [[t, v] for t, v in G.read_dat(root, "inletFlux", "orientedSum(phi)") if cut is None or t <= cut + 1e-12]
     try:
         m["closure_step1"] = G.step1_closure(*(G.read_dat(root, G.FLUX_NAMES[k], "orientedSum(phi)") for k in ("q_in", "q_d1", "q_d2")))
     except (FileNotFoundError, ValueError) as e:
@@ -328,7 +451,7 @@ def measures(root: Path, window_s: float = None, q0: float = None, sealed_line: 
         for k in ("t_contact", "speed", "pieces", "stall_before_contact", "rw_before_stall"):
             m[k], why[k] = None, none_why
     lam = [(S._num(r.get("time")), S._num(r.get("lambdaClot"))) for r in c.log["lambda"]]
-    lam = [(t, v) for t, v in lam if t is not None and v is not None]
+    lam = [(t, v) for t, v in lam if t is not None and v is not None and (cut is None or t <= cut + 1e-12)]
     m["lambda_sealed"] = None
     win = [(t, v) for t, v in lam if t >= lam[-1][0] - window_s - 1e-12] if lam else []
     line = G.PINS["clog_q"] if sealed_line is None else sealed_line
@@ -340,7 +463,9 @@ def measures(root: Path, window_s: float = None, q0: float = None, sealed_line: 
         why["lambda_sealed"] = "no PHASE_CLOT_LAMBDA line with a numeric lambdaClot (a clot-free run prints lambdaClot=none)"
     else:
         why["lambda_sealed"] = "no Q0 (give --card: drive.Q0_m3_s), so no row can be called sealed" if not q0 else f"no logged row with Q/Q0 <= {line:g} in the final window (the vessel was not sealed)"
-    pv, pw, m["probe_detail"] = field_probes(root, c, held, m["q_series"], q0, window_s, sealed_line)
+    pv, pw, m["probe_detail"] = field_probes(root, c, held, m["q_series"], q0, window_s, sealed_line, geo["apex"], cut)
+    if geo["series"] == "y_mca":
+        ymca_measures(root, c, m, why, frames, held, window_s)
     dom = [S._num(r.get("lambdaDom")) for r in c.log["lambda"] if S._num(r.get("time")) is not None and win and S._num(r.get("time")) >= win[0][0]]
     dom = [v for v in dom if v is not None]
     m["probe_detail"]["lambda_window"] = {"lambdaClot_mean": statistics.fmean(v for t, v in win) if win else None, "lambdaDom_mean": statistics.fmean(dom) if dom else None, "sealed_rows": len(sl), "rows": len(win)}
@@ -349,8 +474,57 @@ def measures(root: Path, window_s: float = None, q0: float = None, sealed_line: 
     return m, why
 
 
-def frame_with(c: "S.Case", nm: str, th: list) -> dict:
-    return S.frame_obs(c, nm, th, GEOMETRY)
+def frame_with(c: "S.Case", nm: str, th: list, geo: dict = None) -> dict:
+    """s262.frame_obs on the case's geometry. y_mca adds, per frame: front = the distance from the clot (q <= 0.5 cells) to the apex CIRCLE (an eccentric apex: a centred
+    clot meets the circle 0.074 D0 from its tip point; s262's tip-point front is kept as front_tip) and contact on it; reach_D0[d] = the clot's furthest reach along daughter d's
+    axis past its outlet mid-point (max of (P - O_d).a_d over the clot cells on daughter d's side of the apex tip, in D0; -reach is the distance short of the outlet)."""
+    if geo is None or geo["apex"] is None:
+        return S.frame_obs(c, nm, th, GEOMETRY if geo is None else geo["card"])
+    f = S.frame_obs(c, nm, th, geo["card"])
+    g = geo["card"]["geometry"]
+    (cx, cy, r), T, D0 = geo["apex"], g["tip_m"], g["D0_m"]
+    clot = [p for qi, p in zip(c.q(nm, th), c.C) if qi <= 0.5]
+    f["front_tip"] = f["front"]
+    f["front"] = min((math.hypot(p[0] - cx, p[1] - cy) - r for p in clot), default=math.inf)
+    f["contact"] = f["front"] <= g["eps_m"] + g["h_m"]
+    f["reach_D0"] = []
+    for ((ox, oy), (ax, ay)), sg in zip(geo["outlets"], (1.0, -1.0)):
+        side = [(p[0] - ox) * ax + (p[1] - oy) * ay for p in clot if sg * (p[1] - T[1]) >= 0.0]
+        f["reach_D0"].append(max(side) / D0 if side else None)
+    return f
+
+
+def ymca_measures(root: Path, c: "S.Case", m: dict, why: dict, frames: list, held: list, window_s: float) -> None:
+    """the y_mca keys of lt_verdict (design 2026-11-12 section 4), on the scored frames only:
+       centroid_y_D0             the content centroid's y (the parent axis is y = 0) at the last frame with content, in D0
+       front_slope_D0_per_t_tr   [daughter 1, daughter 2]: the least-squares slope of reach_D0[d] against t / t_tr over the final window (None below 3 frames or with no clot on that side)
+       rupt_fraction_end         the solver's logged rupturedContentFraction (PHASE_CLOT_RUPTURE) at the last line at or before t_end
+       core_rupt_cells_end       core cells flagged `ruptured` > 0.5 at the last scored frame that holds `ruptured` (its time: core_rupt_cells_end_t)"""
+    D0, ttr = S.PINNED["D0_m"], G.PINS["t_tr_sim_s"]
+    none = "no scored frame with clot content"
+    m["centroid_y_D0"] = frames[-1]["X"][1] / D0 if frames else None
+    win = [f for f in frames if f["t"] >= frames[-1]["t"] - window_s - 1e-12] if frames else []
+    sl = []
+    for d in (0, 1):
+        pts = [(f["t"] / ttr, f["reach_D0"][d]) for f in win if f["reach_D0"][d] is not None]
+        fit = S.lsq([a for a, _ in pts], [b for _, b in pts])
+        sl.append(fit[0] if fit else None)
+    m["front_slope_D0_per_t_tr"] = sl if any(x is not None for x in sl) else None
+    if m["centroid_y_D0"] is None or m["front_slope_D0_per_t_tr"] is None:
+        why["centroid_y_D0" if m["centroid_y_D0"] is None else "front_slope_D0_per_t_tr"] = none if not frames else f"{len(win)} frames in the final {window_s:.4g} s (a slope needs 3)"
+    t_end = m.get("t_end")
+    rows = [v for t, v in log_series(root / "log.phaseClotAxisymmetricFluid", b"PHASE_CLOT_RUPTURE ", "rupturedContentFraction") if t_end is not None and t <= t_end + 1e-12]
+    m["rupt_fraction_end"] = rows[-1] if rows else None
+    if not rows:
+        why["rupt_fraction_end"] = "no PHASE_CLOT_RUPTURE line with rupturedContentFraction at or before t_end"
+    last = next(((t, nm, th) for t, nm, th in reversed(held) if (root / nm / "ruptured").is_file()), None)
+    m["core_rupt_cells_end"] = m["core_rupt_cells_end_t"] = None
+    if last is None:
+        why["core_rupt_cells_end"] = "no scored frame holds `ruptured`"
+    else:
+        core = S.core_flags(c.C, [x / c.phi0 for x in last[2]], S.PINNED["eps_m"])
+        ru = S.read_scalar(root / last[1] / "ruptured", c.n)
+        m["core_rupt_cells_end"], m["core_rupt_cells_end_t"] = sum(1 for i in core if core[i] and not ru[i] <= S.RUPT_LINE), last[0]
 
 
 def report(m: dict, why: dict) -> str:
@@ -600,8 +774,143 @@ def self_test() -> int:
         check(True, "a case with networkCriticalStretch 2.8 (S261's value, not the design's 1.55) is refused")
     check(abs(eig_min((2.0, 0.3, 0.0, 1.0, 0.0, 1.5)) - ((3.0 - math.hypot(1.0, 0.6)) / 2)) < 1e-12 and abs(det3((2.0 - eig_min((2.0, 0.3, 0.1, 1.0, 0.2, 0.5)), 0.3, 0.1, 1.0 - eig_min((2.0, 0.3, 0.1, 1.0, 0.2, 0.5)), 0.2, 0.5 - eig_min((2.0, 0.3, 0.1, 1.0, 0.2, 0.5))))) < 1e-12 and math.isclose(det3((2.0, 0.3, 0.1, 1.0, 0.2, 0.5)), 2.0 * (0.5 - 0.04) - 0.3 * (0.15 - 0.02) + 0.1 * (0.06 - 0.1), rel_tol=1e-12),
           "eig_min and det3 on hand-computed tensors")
+    ymca_self_test(tmp, check, child, Q0)
     print("y_mm_measures self-test:", "PASS" if not bad else f"FAIL ({len(bad)})")
     return 1 if bad else 0
+
+
+def be_frame_check(root: Path, t: float, card) -> int:
+    """design 2026-11-12 section 5 item 3: the card scores one written be frame (W_281's 0.06 s) on its core-median and distal lines -> exit 0 inside both, 1 outside, 2 refused"""
+    if card is None:
+        raise Refused("--be-frame needs --card")
+    check_eps(root)
+    c = S.Case(root)
+    nm = next((n for tt, n in c.times if math.isclose(tt, t, rel_tol=1e-9)), None)
+    if nm is None or not (root / nm / "be").is_file():
+        raise Refused(f"{root}: no written be frame at {t}")
+    o = be_probe(c, nm, c.theta(nm), LAMBDA_C)
+    m = {"core_median_dlam_sealed": o["core_median_dlam"], "distal_strain": o["distal_strain"]}
+    fails = []
+    for key, bad, why in G.probe_items(G.limits(card)):
+        v = m[key]
+        print(f"{key:24s} {v!r} ({o['core_cells'] if key.startswith('core') else o['distal_cells']} cells): " + ("NOT_MEASURED" if v is None else ("FAIL " + why(v) if not math.isfinite(v) or bad(v) else "inside the card's line")))
+        if v is None or not math.isfinite(v) or bad(v):
+            fails.append(key)
+    print(f"be frame {nm}: " + ("PASS" if not fails else f"FAIL {fails}"))
+    return 1 if fails else 0
+
+
+def ymca_self_test(tmp: Path, check, child, Q0: float) -> None:
+    """design 2026-11-12 section 5 item 3 / Amendment 1.6 on this adapter: the y_mca geometry from a case's own yGate.json (and its refusals), the circle front, the outlet
+    rule, the SQUEEZE and WHOLE measures, the contact layer. The fields are s262's synthetic grid (3168 cells), so the y_mca geometry is passed with that cell count."""
+    import hashlib
+    import shutil
+    D0, ub = S.PINNED["D0_m"], S.ST_UBAR["281"]
+    dic = HERE.parents[1] / "constant" / "yGate" / "mca_blockMeshDict_P1b_L914"
+
+    def mca_root(name, fn=lambda j: None):
+        main = tmp / f"mca_{name}"
+        (main / "constant" / "yGate").mkdir(parents=True)
+        shutil.copy(dic, main / "constant" / "yGate" / dic.name)
+        root = main / "runs" / "MCA_S29"
+        (root / "constant").mkdir(parents=True)
+        j = {"geometry_sim": {"D0_m": D0, "node_m": [0.0, 0.0], "axes_deg": {"parent": 0.0, "d1": 42.9, "d2": -52.5}},
+             "mesh": {"blockMeshDict": f"constant/yGate/{dic.name}", "blockMeshDict_sha256": hashlib.sha256(dic.read_bytes()).hexdigest(), "counts": {"nCells": 140250}},
+             "plug": {"resolved_D0": {"tip_D0": 0.6214904159874858}}}
+        fn(j)
+        (root / "constant" / "yGate.json").write_text(json.dumps(j))
+        (root / "constant" / "phaseClotProperties").write_text("skeletonVolumeFraction 0.45;\nepsilonC [0 1 0 0 0 0 0] 3e-06;\nnetworkCriticalStretch 1.55;\n")
+        return root
+    geo = check_geometry(mca_root("ok"))
+    (cx, cy, r), g = geo["apex"], geo["card"]["geometry"]
+    ang = [math.degrees(math.atan2(a[1], a[0])) for a in g["mouth_normals"]]
+    check(geo["series"] == "y_mca" and abs(g["tip_m"][0] / D0 - 0.621490) < 1e-6 and abs(cy / D0 + 0.0732) < 1e-4 and abs(r / D0 - 0.25) < 1e-9 and geo["n_cells"] == 140250
+          and abs(ang[0] - 42.9) < 1e-6 and abs(ang[1] + 52.5) < 1e-6,
+          f"y_mca adapter: apex tip {g['tip_m'][0] / D0:.6f} D0 and centre {cy / D0:.4f} D0 off axis (verification 08 derived 0.621490 and 0.0732), r {r / D0:.6f} D0, axes {ang}, 140250 cells, all from yGate.json's dictionary")
+    check(all(5.9 < ((o[0] * a[0] + o[1] * a[1]) / D0) < 6.1 and abs(o[0] * a[1] - o[1] * a[0]) / D0 < 1e-6 for o, a in geo["outlets"]),
+          f"y_mca outlets: each mid-point ~6 D0 down, and on, its own axis through the node ({[(round(o[0] / D0, 3), round(o[1] / D0, 3)) for o, a in geo['outlets']]} D0; a mirrored d2 axis is 1 D0 off)")
+    for name, fn in (("d1 43.9", lambda j: j["geometry_sim"]["axes_deg"].__setitem__("d1", 43.9)), ("d2 mirrored -42.9", lambda j: j["geometry_sim"]["axes_deg"].__setitem__("d2", -42.9)),
+                     ("nCells 140251", lambda j: j["mesh"]["counts"].__setitem__("nCells", 140251)), ("sha flipped", lambda j: j["mesh"].__setitem__("blockMeshDict_sha256", "0" * 64)),
+                     ("tip_D0 + 1e-6", lambda j: j["plug"]["resolved_D0"].__setitem__("tip_D0", 0.6214914159874858)), ("node moved", lambda j: j["geometry_sim"].__setitem__("node_m", [1e-6, 0.0]))):
+        try:
+            check_geometry(mca_root(name.replace(" ", "_"), fn))
+            check(False, f"a tampered y_mca yGate.json ({name}) is refused")
+        except Refused as e:
+            check(True, f"a tampered y_mca yGate.json ({name}) is refused: {str(e).split(': ', 1)[1][:90]}")
+    ym = child("ymm_geo", lambda t: [(-30e-6, 0.0, 9e-6)], t_end=0.02)
+    check(check_geometry(ym)["card"] is GEOMETRY, "y_mm: check_geometry returns the pinned GEOMETRY itself (MM_LT's scoring is untouched)")
+    sg = lambda root: {**geo, "n_cells": S.Case(root).n}                     # the synthetic grid's own count
+    for what, fn in (("a y_mca case without the card's outlet distance", lambda: measures(ym, window_s=0.04, q0=Q0, geo=sg(ym))),
+                     ("a y_mm case given an outlet distance (a y_mca card)", lambda: measures(ym, window_s=0.04, q0=Q0, outlet_d0=1.0)),
+                     ("a case whose mesh is not yGate.json's 140250 cells", lambda: measures(ym, window_s=0.04, q0=Q0, outlet_d0=1.0, geo=geo))):
+        try:
+            fn()
+            check(False, f"measures refuses {what}")
+        except Refused as e:
+            check(True, f"measures refuses {what}: {str(e).split(': ', 1)[1][:80]}")
+    # the circle front: a clot touching the eccentric apex 12 um above its tip point is in contact; s262's tip-point front would not see it
+    u = (-0.540, 0.8415)
+    cc = child("circ", lambda t: [(cx + u[0] * (r + 4.5e-6), cy + u[1] * (r + 4.5e-6), 6e-6)], t_end=0.02)
+    fc = frame_with(S.Case(cc), S._tname(0.01), S.Case(cc).theta(S._tname(0.01)), sg(cc))
+    check(fc["contact"] and fc["front"] <= 3.75e-6 and fc["front_tip"] > 3.75e-6, f"circle front: {fc['front']:.3g} m to the apex circle is contact; the tip-point front {fc['front_tip']:.3g} m (> eps + h 3.75e-6) would miss it")
+    # the outlet rule: a clot on daughter 1's side reaching 1 D0 short of an outlet placed between its 0.04 s and 0.05 s positions; Dg / rupture lines after the cut are not read
+    pos = lambda t: [(-40e-6 + 1e-3 * t, 20e-6, 9e-6)]
+    a1 = geo["outlets"][0][1]
+    o1 = ((-40e-6 + 1e-3 * 0.045) + (9e-6 + D0) * a1[0], 20e-6 + (9e-6 + D0) * a1[1])
+    near = {**geo, "outlets": [(o1, a1), geo["outlets"][1]]}
+    def ochild(name):
+        root = child(name, pos, qfn=lambda t: 0.02, rup_core=3, rup_from=0.05, t_end=0.06)
+        with open(root / "log.phaseClotAxisymmetricFluid", "a") as f:
+            f.write("".join(f"PHASE_CLOT_DAMAGE_DRIVER time={t!r} maxDg={d!r}\nPHASE_CLOT_RUPTURE time={t!r} rupturedContentFraction={x!r}\n" for t, d, x in ((0.03, 0.02, 0.004), (0.055, 0.5, 0.02))))
+        return root
+    oc = ochild("outlet")
+    mo, wo = measures(oc, window_s=0.04, q0=Q0, outlet_d0=1.0, geo=sg(oc) | {"outlets": near["outlets"]})
+    rule = mo["outlet_rule"]
+    check(rule["t_reached"] == 0.05 and rule["t_cut"] == 0.04 and rule["excluded_frames"] == 2 and mo["t_end"] == 0.04 and mo["q_series"][-1][0] <= 0.04 + 1e-12,
+          f"outlet rule: the 0.05 s frame is within 1 D0 of the outlet; frames 0.05 and 0.06 excluded ({rule['excluded_frames']}), t_end {mo['t_end']}, Q rows to {mo['q_series'][-1][0]}")
+    check(mo["max_dg"] == 0.02 and mo["rupt_fraction_end"] == 0.004 and mo["core_rupt_cells_end"] == 0 and mo["core_rupt_cells_end_t"] == 0.04,
+          f"outlet rule: maxDg {mo['max_dg']}, rupturedContentFraction {mo['rupt_fraction_end']} and the core cells flagged ({mo['core_rupt_cells_end']}, at {mo['core_rupt_cells_end_t']} s) are read to the cut only")
+    mu, wu = measures(oc, window_s=0.04, q0=Q0, outlet_d0=1.0, geo=sg(oc))
+    check(mu["outlet_rule"]["excluded_frames"] == 0 and mu["t_end"] == 0.06 and mu["max_dg"] == 0.5 and mu["rupt_fraction_end"] == 0.02 and mu["core_rupt_cells_end"] == 3,
+          f"outlet rule negative: the real outlets (~6 D0 away) exclude nothing; t_end 0.06, maxDg 0.5, fraction 0.02, {mu['core_rupt_cells_end']} core cells flagged at 0.06 s")
+    card = G._mca_card()
+    wc, wu_ = (G.lt_verdict(card, x, "")["ymca"]["whole"] for x in (mo, mu))
+    check(wc is True and wu_ is False, f"WHOLE through measures: whole at the cut ({wc}); uncut 0.02 and 3 core cells is not whole ({wu_})")
+    # SQUEEZE: a clot 12 um (0.206 D0) above the parent axis moving 3e-3 m/s along x: daughter 1's front advances 3e-3 cos(42.9) t_tr / D0 = 0.2189 D0 per t_tr
+    def sq(name, y, v):
+        root = child(name, lambda t: [(-50e-6 + v * t, y, 9e-6)], t_end=0.03)
+        mm, _ = measures(root, window_s=0.04, q0=Q0, outlet_d0=1.0, geo=sg(root))
+        return mm, G.lt_verdict(card, mm, "")["ymca"]
+    want = 3e-3 * a1[0] * G.PINS["t_tr_sim_s"] / D0
+    ms_, ys_ = sq("sq", 12e-6, 3e-3)
+    check(math.isclose(ms_["front_slope_D0_per_t_tr"][0], want, rel_tol=1e-9) and ms_["front_slope_D0_per_t_tr"][1] is None and abs(ms_["centroid_y_D0"] - 12e-6 / D0) < 0.01 and ys_["squeeze"] is True
+          and ys_["squeeze_daughter"] == 1, f"SQUEEZE measured: daughter-1 front {ms_['front_slope_D0_per_t_tr'][0]:.6g} = {want:.6g} D0/t_tr, centroid {ms_['centroid_y_D0']:.4f} D0: SQUEEZE into daughter 1")
+    check(sq("sq_slow", 12e-6, 1e-3)[1]["squeeze"] is False and sq("sq_axis", 4e-6, 3e-3)[1]["squeeze"] is False,
+          "SQUEEZE negatives: the same clot at 1e-3 m/s (front 0.073 D0/t_tr) or 4 um off the axis (0.069 D0) is not a squeeze")
+    hz = child("sq_stop", lambda t: [(-50e-6 + 3e-3 * min(t, 0.02), 12e-6, 9e-6)], t_end=0.05)
+    mh_ = measures(hz, window_s=0.02, q0=Q0, outlet_d0=1.0, geo=sg(hz))[0]
+    check(mh_["front_slope_D0_per_t_tr"][0] == 0.0 and G.lt_verdict(card, mh_, "")["ymca"]["front_stalled"], f"front slope over the final window only: a clot that moved to 0.02 s and rests through 0.03-0.05 s reads {mh_['front_slope_D0_per_t_tr'][0]} (all frames: > 0.1)")
+    # the contact layer: body cells within 0.05 D0 of the apex circle carry lambda1 1.30, the rest of the body 1.10: the logged median is 0.30, the core's 0.10
+    lc = child("layer", lambda t: [(cx, cy, r - 1e-6)], qfn=lambda t: 0.02, t_end=0.04)          # a body just inside the apex circle: fewer layer cells than either the band 0.05-0.1 D0 inside or the rest
+    cl_ = S.Case(lc)
+    for t_, nm_ in cl_.times:
+        th_ = cl_.theta(nm_)
+        if th_ is None or not (lc / nm_ / "be").is_file():
+            continue
+        lam = [1.30 if abs(math.hypot(p[0] - cx, p[1] - cy) - r) <= CONTACT_LAYER_D0 * D0 else 1.10 for p in cl_.C]
+        S._foam(lc / nm_ / "be", "volSymmTensorField", "symmTensor", [(1 / x ** 2, 0.0, 0.0, x ** 2, 0.0, 1.0) for x in lam])
+    ml, wl = measures(lc, window_s=0.04, q0=Q0, outlet_d0=1.0, geo=sg(lc))
+    bf = ml["probe_detail"]["be_frames"]
+    check(math.isclose(ml["contact_layer_median"], 0.30, rel_tol=1e-9) and bf[-1]["contact_layer_cells"] > 0 and math.isclose(ml["core_median_dlam_sealed"], 0.10, rel_tol=1e-9)
+          and not any(f.startswith("contact") for f in G.lt_verdict(card, ml, "")["fails"]), f"contact_layer_median {ml['contact_layer_median']:.6g} = 0.30 over {bf[-1]['contact_layer_cells']} layer cells (the core reads 0.10); logged, not judged")
+    mo_, wo_ = measures(child("layer_open", lambda t: [(cx + u[0] * (r + 4.5e-6), cy + u[1] * (r + 4.5e-6), 12e-6)], t_end=0.04), window_s=0.04, q0=Q0, outlet_d0=1.0, geo=sg(lc))
+    check(mo_["contact_layer_median"] is None and "not sealed" in wo_["contact_layer_median"] and "contact_layer_median" not in measures(ym, window_s=0.04, q0=Q0)[0],
+          "contact_layer_median: an open vessel is NOT_MEASURED with the reason; a y_mm case carries no such key")
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc = (be_frame_check(lc, 0.02, card), be_frame_check(lc, 0.02, G._card()))
+    check(rc == (1, 0), f"be-frame card check: core 0.10 FAILS the y_mca card's 0.065 (exit {rc[0]}) and passes a y_mm card's 0.19 (exit {rc[1]}): the card's line is the one read")
 
 
 def main() -> int:
@@ -610,6 +919,7 @@ def main() -> int:
     ap.add_argument("--out")
     ap.add_argument("--window-s", type=float, help="the final window [s]; default 2 t_tr")
     ap.add_argument("--card", help="the filled scorer card: its drive.Q0_m3_s defines 'sealed' (Q/Q0 <= 0.05) for core_median_dlam_sealed, distal_strain and core_rupt_cells_while_sealed; without it they are NOT_MEASURED")
+    ap.add_argument("--be-frame", type=float, help="judge ONE written be frame of CASE (any series; epsilonC checked) on --card's two card-driven lines (core median, distal band): the W_281 card check")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
     if a.self_test:
@@ -617,8 +927,12 @@ def main() -> int:
     if not a.case:
         ap.error("a case directory (or --self-test)")
     try:
-        q0 = abs(G.load_card(json.loads(Path(a.card).read_text()), need=("drive.Q0_m3_s",))["drive"]["Q0_m3_s"]) if a.card else None
-        m, why = measures(Path(a.case), a.window_s, q0)
+        card = G.load_card(json.loads(Path(a.card).read_text())) if a.card else None
+        if a.be_frame is not None:
+            return be_frame_check(Path(a.case), a.be_frame, card)
+        q0 = abs(G.load_card(card, need=("drive.Q0_m3_s",))["drive"]["Q0_m3_s"]) if card else None
+        y = G.limits(card)["ymca"] if card else None
+        m, why = measures(Path(a.case), a.window_s, q0, outlet_d0=y["outlet_rule_d0"] if y else None)
     except (Refused, G.Refused, S.Refused, FileNotFoundError, ValueError) as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return 2

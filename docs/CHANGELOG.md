@@ -3,6 +3,38 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release e123b6ad (2026-11-12): BATCH 89, unequal daughters at the measured-angle bifurcation
+
+### Cases and pipeline
+
+- New series `y_mcu` with three children: `MCU_STEADY` (stock
+  `incompressibleFluid`, a fixed mean inlet velocity), `MCU_GATE` (a
+  clot-free hold with the resistive inlet) and `MCU_S29` (the 8 mm,
+  29.3 kPa clot of `MCA_S29`, started from `MCU_GATE`).
+- The bifurcation keeps the measured angles of `y_mca` (42.9° and 52.5°).
+  The daughters are now unequal: 0.8750 and 0.5833 parent diameters
+  (2.63 mm and 1.75 mm for the 3 mm parent), a ratio of 1.5. The larger
+  daughter is the 42.9° one. Imaging studies of normal middle-cerebral-artery
+  bifurcations put the larger trunk at 0.82 to 0.89 of the parent diameter
+  and the smaller at 0.56 to 0.68 (Kaspera et al. 2020; Zhang et al. 2019;
+  Benlice et al. 2021). Murray's cube law would give 0.917 and 0.611.
+- The mesh has 142,860 cells: 100 across the parent, 88 and 58 across the
+  daughters. `y_mca_mesh.py` now takes one width per daughter, and its
+  validator refuses a 1% change of either width as well as a 1° change of
+  either deflection.
+- For this series the clot-free gate G3 compares the daughter flow split of
+  `MCU_GATE` with that of `MCU_STEADY` about a reference split (the planar
+  Poiseuille value 0.7715, read from the scorer card), and it limits the
+  flow mismatch between the two runs. A `y_mcu` card without the reference
+  is refused.
+- A clot child started from a gate run now refuses that run if its exit code
+  is missing or not 0. This applies to `y_mm`, `y_mca` and `y_mcu`.
+- `MCU_S29` writes 44 frames under a 4.45 GiB cap.
+- `y_mm_measures.py` now reads the `y_mca` children. It refuses the `y_mcu`
+  children until their geometry reader is added.
+- The notebook's default is `BATCH = 89` (launch 1: `MCU_STEADY` then
+  `MCU_GATE`; launch 2: `MCU_S29`).
+
 ## Release 38223f32 (2026-11-12): BATCH 88, a stiff clot at a measured-angle bifurcation
 
 ### Cases and pipeline

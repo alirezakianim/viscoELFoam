@@ -10,9 +10,13 @@ cell counts of Up0 Ce0 Lo0 (parent), Up3 C3 (d1) and C4 Lo3 (d2) change. The add
 THE SHAPE GATE (shape_gate): the daughter axes read off the outlet block edges Qx -> Ox are +42.9 and -52.5 deg from the parent axis to within ANGLE_TOL_DEG, both
 daughter widths |Oo - Oi| are W_D0 D0, the parent is D0 wide and centred on y = 0, and the two daughter centrelines cross the parent axis at one node (x = 0) to within
 NODE_TOL_D0. A 1 deg change of either deflection is a negative that must be refused.
+Y_MCU (design research/designs/2026-11-12-case-y-mcu-unequal-daughters.md section 5 item 1, Amendment 1.1): the same blocking and lengthening on the pinned
+constant/yGate/mcu_blockMeshDict_Bp_h1 (numerics 01 case Bp_s, 88 / 58 cells across); its daughters are held per series in WIDTHS_D0 and each is checked against its
+own width; a 1% change of either width is a negative that must be refused. y_mca's widths, header and dictionaries are unchanged.
 
-    y_mca_mesh.py derive <pinned dictionary> <out dictionary>        stdlib: writes the lengthened dictionary, prints its facts (JSON)
-    y_mca_mesh.py verify <pinned dictionary> <lengthened dictionary>   stdlib: re-derive, verify_pair, shape_gate on both, then every NEGATIVE (each must be refused); exit 0 / 1
+    y_mca_mesh.py derive <pinned dictionary> <out dictionary> [y_mca|y_mcu]   stdlib: writes the lengthened dictionary, prints its facts (JSON)
+    y_mca_mesh.py verify <pinned dictionary> <lengthened dictionary> [y_mca|y_mcu]   stdlib: re-derive, verify_pair, shape_gate on both, then every NEGATIVE (each must be refused);
+                                                                       exit 0 / 1 (the series names the widths and the header; y_mca when absent)
     y_mca_mesh.py build  <lengthened dictionary> <out dir>             numpy + scipy (/usr/local/bin/python3): the replica arrays mca_*_ref and mca_facts (y_saddle_mesh.replica)
 """
 from __future__ import annotations
@@ -32,6 +36,9 @@ DEFLECTIONS_DEG = {1: 42.9, 2: -52.5}             # design section 2 (source 164
 W_D0 = 0.7937                                     # 2^(-1/3) = 0.79370 to the 4 digits the priced shape used (probes/na02_batch.sh YW=0.7937)
 ANGLE_TOL_DEG = 0.05                              # 1/20 of the 1 deg negative; the written vertices carry 13 digits (angle error ~1e-9 deg)
 NODE_TOL_D0 = 1e-6
+WIDTHS_D0 = {"y_mca": {1: W_D0, 2: W_D0},
+             "y_mcu": {1: 0.8750, 2: 0.5833}}    # design 2026-11-12-case-y-mcu Amendment 1.1: the ratio 1.5 and the junction exponent 2.40 (librarian 04's cohorts)
+WIDTH_NEGATIVE_REL = 0.01                         # design section 5 item 1: a 1% change of either width is refused (the gate's 1e-6 D0 is 1/5800 of it)
 DAUGHTER_BLOCKS = {1: ("Up3", "C3"), 2: ("C4", "Lo3")}
 NAMES = {14: "Qo1", 15: "Qi1", 16: "Qx1", 17: "Oo1", 18: "Oi1", 19: "Ox1", 20: "Qo2", 21: "Qi2", 22: "Qx2", 23: "Oo2", 24: "Oi2", 25: "Ox2",
          0: "It", 1: "Id", 2: "Ia", 3: "Ib", 4: "Pt", 7: "Pd"}
@@ -39,6 +46,9 @@ HEADER = ("/* Y_MCA: the pinned measured-angle Y (mca_blockMeshDict_P1b_h1) with
           "   (design research/designs/2026-11-12-case-y-mca-stiff-clot.md section 5 item 1). Written by scripts/y_gate/y_mca_mesh.py derive; vertices 0-3/26-29 slide along -x by\n"
           "   {nx} cells of {dx:.6e} m; daughter 1 (+{th1} deg) slides {ns1} cells of {ds1:.6e} m, daughter 2 ({th2} deg) {ns2} cells of {ds2:.6e} m; the cell counts of\n"
           "   Up0 Ce0 Lo0 ({npar}), Up3 C3 ({n1}) and C4 Lo3 ({n2}) change accordingly. Nothing else differs from the pinned dictionary. */\n")
+HEADERS = {"y_mca": HEADER,
+           "y_mcu": HEADER.replace("Y_MCA: the pinned measured-angle Y (mca_blockMeshDict_P1b_h1)", "Y_MCU: the pinned unequal-daughter Y (mcu_blockMeshDict_Bp_h1, d1 0.8750 / d2 0.5833 D0)")
+                          .replace("research/designs/2026-11-12-case-y-mca-stiff-clot.md section 5 item 1", "research/designs/2026-11-12-case-y-mcu-unequal-daughters.md section 5 item 1")}
 
 
 def _labels(v: dict) -> None:
@@ -65,7 +75,7 @@ def _daughter(v: dict, b: dict, d: int) -> dict:
     return {"axis": (dirs[0][0], dirs[0][1]), "len": dirs[0][2], "n": n, "ds": dirs[0][2] / n}
 
 
-def derive(src: str, d0_m: float = D0_M, parent_d0: float = PARENT_D0, extra_d0: float = OUTLET_EXTRA_D0) -> tuple[str, dict]:
+def derive(src: str, d0_m: float = D0_M, parent_d0: float = PARENT_D0, extra_d0: float = OUTLET_EXTRA_D0, series: str = "y_mca") -> tuple[str, dict]:
     f = M._facts(src)
     v, b, lines = f["v"], f["b"], list(f["lines"])
     _labels(v)
@@ -99,7 +109,7 @@ def derive(src: str, d0_m: float = D0_M, parent_d0: float = PARENT_D0, extra_d0:
             lines[n] = f"{m.group(1)}({i + add} {j} {k}){m.group(5)}"
     text = "\n".join(lines)
     end = text.index("*/") + 2
-    head = HEADER.format(parent=parent_d0, extra=extra_d0, nx=nx, dx=dx, th1=DEFLECTIONS_DEG[1], th2=DEFLECTIONS_DEG[2], ns1=ns[1], ds1=dau[1]["ds"],
+    head = HEADERS[series].format(parent=parent_d0, extra=extra_d0, nx=nx, dx=dx, th1=DEFLECTIONS_DEG[1], th2=DEFLECTIONS_DEG[2], ns1=ns[1], ds1=dau[1]["ds"],
                          ns2=ns[2], ds2=dau[2]["ds"], npar=f"{n_par} -> {n_par + nx}", n1=f"{dau[1]['n']} -> {dau[1]['n'] + ns[1]}",
                          n2=f"{dau[2]['n']} -> {dau[2]['n'] + ns[2]}")
     text = head + text[end:].lstrip("\n")
@@ -111,8 +121,9 @@ def derive(src: str, d0_m: float = D0_M, parent_d0: float = PARENT_D0, extra_d0:
     return text, facts
 
 
-def shape_gate(text: str, d0_m: float = D0_M) -> dict:
-    """The measured-angle shape read off the dictionary text (module docstring); raises ValueError on the first clause that fails."""
+def shape_gate(text: str, d0_m: float = D0_M, widths: dict | None = None) -> dict:
+    """The measured-angle shape read off the dictionary text (module docstring); raises ValueError on the first clause that fails. widths {1: W1, 2: W2} in D0 (y_mca's when None)."""
+    widths = WIDTHS_D0["y_mca"] if widths is None else widths
     f = M._facts(text)
     v, b = f["v"], f["b"]
     _labels(v)
@@ -124,8 +135,8 @@ def shape_gate(text: str, d0_m: float = D0_M) -> dict:
             raise ValueError(f"daughter {d} is deflected {th:.4f} deg, not {DEFLECTIONS_DEG[d]} deg (+-{ANGLE_TOL_DEG})")
         o, i = M.OUTLET_VERTS[d][0], M.OUTLET_VERTS[d][1]                 # Oo, Oi
         w = math.hypot(v[o][2] - v[i][2], v[o][3] - v[i][3]) / d0_m
-        if abs(w - W_D0) > 1e-6:
-            raise ValueError(f"daughter {d} is {w:.7f} D0 wide, not {W_D0}")
+        if abs(w - widths[d]) > 1e-6:
+            raise ValueError(f"daughter {d} is {w:.7f} D0 wide, not {widths[d]}")
         # the centreline through the outlet mid-point along the axis crosses y = 0 at the node x = 0
         mx, my = 0.5 * (v[o][2] + v[i][2]), 0.5 * (v[o][3] + v[i][3])
         x0 = (mx - my * a[0] / a[1]) / d0_m
@@ -201,7 +212,7 @@ def verify_pair(src: str, new: str, d0_m: float = D0_M, parent_d0: float = PAREN
     return out
 
 
-def _negatives(src: str, new: str) -> list:
+def _negatives(src: str, new: str, widths: dict | None = None) -> list:
     """(label, check, mutated text): verify_pair(src, text) or shape_gate(text) must refuse each."""
     f = M._facts(new)
     lines, v, b = f["lines"], f["v"], f["b"]
@@ -229,7 +240,14 @@ def _negatives(src: str, new: str) -> list:
             m = M.BLOCK_RE.match(ls[n])
             ls[n] = f"{m.group(1)}({i + add} {j} {k}){m.group(5)}"
         return fn
-    neg = [
+
+    def widen(d, rel):
+        """daughter d's outer side (Qo, Oo and z copies) moved along the outward normal by rel x its width: the axis is unchanged, the width is (1 + rel) W"""
+        o, i = M.OUTLET_VERTS[d][0], M.OUTLET_VERTS[d][1]
+        nx_, ny_ = v[o][2] - v[i][2], v[o][3] - v[i][3]
+        ids = [k for k, (_n, nm, *_r) in v.items() if nm in (f"Qo{d}", f"Oo{d}")]
+        return lambda ls: [put(ls, k, v[k][2] + rel * nx_, v[k][3] + rel * ny_) for k in ids]
+    neg = [(f"daughter {d} width {'+' if s > 0 else '-'}{100 * WIDTH_NEGATIVE_REL:g}%", "shape", edit(widen(d, s * WIDTH_NEGATIVE_REL))) for d in (1, 2) for s in (1, -1)] + [
         ("daughter 1 deflected +1 deg (43.9)", "shape", edit(rotate(1, +1.0))),
         ("daughter 1 deflected -1 deg (41.9)", "shape", edit(rotate(1, -1.0))),
         ("daughter 2 deflected 1 deg more (-53.5)", "shape", edit(rotate(2, -1.0))),
@@ -246,19 +264,20 @@ def _negatives(src: str, new: str) -> list:
     return neg
 
 
-def verify(src_path: str, new_path: str) -> int:
+def verify(src_path: str, new_path: str, series: str = "y_mca") -> int:
     src, new = Path(src_path).read_text(), Path(new_path).read_text()
-    rederived, _facts = derive(src)
+    widths = WIDTHS_D0[series]
+    rederived, _facts = derive(src, series=series)
     if rederived != new:
         print("FAIL: the lengthened dictionary is not what derive() writes from the pinned one (hand edit?)")
         return 1
     print(f"verify_pair: ok {json.dumps(verify_pair(src, new))}")
-    print(f"shape_gate (pinned): ok {json.dumps(shape_gate(src))}")
-    print(f"shape_gate (lengthened): ok {json.dumps(shape_gate(new))}")
+    print(f"shape_gate (pinned): ok {json.dumps(shape_gate(src, widths=widths))}")
+    print(f"shape_gate (lengthened): ok {json.dumps(shape_gate(new, widths=widths))}")
     bad = 0
-    for label, kind, mut in _negatives(src, new):
+    for label, kind, mut in _negatives(src, new, widths):
         try:
-            shape_gate(mut) if kind == "shape" else verify_pair(src, mut)
+            shape_gate(mut, widths=widths) if kind == "shape" else verify_pair(src, mut)
         except (ValueError, KeyError, StopIteration, IndexError) as e:
             print(f"negative refused ({kind}): {label}: {str(e)[:110]}")
         else:
@@ -274,28 +293,28 @@ def build(new_path: str, out_dir: str) -> dict:
     r = sm.replica(new_path)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    suffix = Path(new_path).name.split("mca_blockMeshDict_")[-1]
-    np.save(out / f"mca_points_ref_2d_{suffix}.npy", r["points"])
-    np.save(out / f"mca_cells_ref_2d_{suffix}.npy", r["centres"])
-    np.save(out / f"mca_wall_ref_2d_{suffix}.npy", r["wall"])
-    np.save(out / f"mca_quads_ref_2d_{suffix}.npy", r["cells"].astype(np.float64))
+    pre, suffix = Path(new_path).name.split("_blockMeshDict_")          # mca_ (y_mca) or mcu_ (y_mcu)
+    np.save(out / f"{pre}_points_ref_2d_{suffix}.npy", r["points"])
+    np.save(out / f"{pre}_cells_ref_2d_{suffix}.npy", r["centres"])
+    np.save(out / f"{pre}_wall_ref_2d_{suffix}.npy", r["wall"])
+    np.save(out / f"{pre}_quads_ref_2d_{suffix}.npy", r["cells"].astype(np.float64))
     c = r["counts"]
     facts = {"nPoints": c["nPoints"], "nCells": c["nCells"], "nFaces": c["nFaces"], "nInternalFaces": c["nInternalFaces"],
              "patches": {k: v[1] for k, v in c["patches"].items()}, "outlet_faces": r["outlet_split"],
              "non_orth_max_deg": float(r["metrics"]["nomax"]), "skew_max": float(r["metrics"]["skmax"]),
              "points_ref_n": int(len(r["points"])), "area_min_m2": float(r["area"].min()), "area_max_m2": float(r["area"].max()), "inward_faces": len(c["inward"])}
-    (out / f"mca_facts_{suffix}.json").write_text(json.dumps(facts, indent=1) + "\n")
+    (out / f"{pre}_facts_{suffix}.json").write_text(json.dumps(facts, indent=1) + "\n")
     return facts
 
 
 def main(argv) -> int:
-    if len(argv) == 3 and argv[0] == "derive":
-        text, facts = derive(Path(argv[1]).read_text())
+    if len(argv) in (3, 4) and argv[0] == "derive" and (len(argv) == 3 or argv[3] in WIDTHS_D0):
+        text, facts = derive(Path(argv[1]).read_text(), series=argv[3] if len(argv) == 4 else "y_mca")
         Path(argv[2]).write_text(text)
         print(json.dumps(facts, indent=1))
         return 0
-    if len(argv) == 3 and argv[0] == "verify":
-        return verify(argv[1], argv[2])
+    if len(argv) in (3, 4) and argv[0] == "verify" and (len(argv) == 3 or argv[3] in WIDTHS_D0):
+        return verify(argv[1], argv[2], argv[3] if len(argv) == 4 else "y_mca")
     if len(argv) == 3 and argv[0] == "build":
         print(json.dumps(build(argv[1], argv[2]), indent=1))
         return 0

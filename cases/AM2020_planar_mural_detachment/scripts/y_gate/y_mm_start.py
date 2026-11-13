@@ -20,6 +20,9 @@ The solver's phi is NOT copied: it is rebuilt from the copied U at the start (th
     is PASS (G1: p_in > 0, and residuals converged below 1e-6, or on a plateau below 1e-4 with p_in and the daughter split settled; D3). A steady that exited 136 (the diverged launch 1) or that stopped at its iteration cap or wall budget with exit 0 and residuals of 0.1 is
     refused, exit 2: Allrun records it as a setup failure and MM_GATE is NOT solved. The convergence line is still recorded in mmStart.json, with the exit code and the G1 numbers.
 
+  * OI-108 (design 2026-11-12-case-y-mcu-unequal-daughters.md section 5 item 5): an lt child is seeded from a GATE only if the gate's run-exit-code.txt is 0 (gate_seed_check); a gate that
+    exited non-zero (136: a crash after its last intact full write) or whose exit file is absent is refused, exit 2. The extraction from a tarball carries the gate's run-exit-code.txt.
+
 EXIT: 0 ok; 2 the source state is missing or unusable (or the steady seed is not a converged run); 3 a size, dimension or count mismatch; 4 bad input.
 """
 from __future__ import annotations
@@ -120,6 +123,17 @@ def steady_seed_check(seed_dir: Path) -> dict:
     return {"exit_code": 0, "g1": {k: g1[k] for k in ("verdict", "p_in_last", "dp_rel_100", "spread_rel_100", "split_spread_rel_100", "res_last", "res_plateau_max") if k in g1}}
 
 
+def gate_seed_check(seed_dir: Path) -> dict:
+    """OI-108: the gate seed's run-exit-code.txt is 0, else StartError(2) (an intact last full write of a run that then crashed is not a finished gate). -> {"exit_code": 0}."""
+    code = seed_dir / "run-exit-code.txt"
+    if not code.is_file():
+        raise StartError(2, f"the gate seed's {code} is absent: a gate that was not seen to finish is not a start (OI-108)")
+    text = code.read_text().strip()
+    if text != "0":
+        raise StartError(2, f"the gate seed exited with code {text!r}, not 0: its last full write is not a finished gate (OI-108)")
+    return {"exit_code": 0}
+
+
 def needed_seeds(selected: list, controls: Path) -> dict:
     """{seed child: the role it has} for the SELECTED children (ids) whose mm_seed_child is not itself selected: that state must come from an earlier session (the runner's --seed-from).
     The seed of a gate is the steady child, the seed of an lt is the gate. Pure controls reading."""
@@ -170,7 +184,7 @@ def extract_from_tarball(tarball: Path, child: str, role: str, dest: Path) -> di
                 continue
             rel = hit.group(2)
             parts_ = rel.split("/")
-            seed_state = role == "steady" and (rel == "run-exit-code.txt" or (parts_[0] == "postProcessing" and len(parts_) > 2 and parts_[1] in STEADY_SERIES))   # C4: what steady_seed_check reads
+            seed_state = rel == "run-exit-code.txt" or (role == "steady" and parts_[0] == "postProcessing" and len(parts_) > 2 and parts_[1] in STEADY_SERIES)   # C4 / OI-108: what the seed checks read
             if parts_[0] != pick and rel not in SOLVER_LOGS and not seed_state:
                 continue
             out = (dest / child / rel).resolve()
@@ -190,7 +204,7 @@ def start(case: Path, source_root: Path) -> dict:
         raise StartError(4, f"child.json: mm_role {role!r} / mm_seed_child {seed!r}: only a gate or lt child is seeded")
     # the source's role: the gate is seeded from the steady child (stock directories), the lt from the gate (the clot solver's full writes)
     src_dir = pick_source(source_root / seed, "steady" if role == "gate" else "gate")
-    seed_check = steady_seed_check(source_root / seed) if role == "gate" else None        # C4: only a steady seed (the lt's seed, the gate, is judged by its own scoring)
+    seed_check = steady_seed_check(source_root / seed) if role == "gate" else gate_seed_check(source_root / seed)        # C4 (a steady seed: exit 0 and G1) / OI-108 (a gate seed: exit 0)
     n = int(json.loads((case / "constant" / "yGate.json").read_text())["mesh"]["counts"]["nCells"])
     out = {"child": spec["child_id"], "role": role, "seed_child": seed, "source_dir": str(src_dir), "source_time": src_dir.name, "nCells": n, "fields": {}, "seed_check": seed_check}
     new = {}
@@ -316,6 +330,7 @@ def _make(root: Path, role: str, n: int = 4, mutate=None) -> tuple:
     if role == "gate":
         _steady_seed_state(root / "src" / seed)                         # a settled steady that exited 0 (C4): the seed the copy tests start from
     if role == "lt":
+        (root / "src" / seed / "run-exit-code.txt").write_text("0\n")     # OI-108: the gate seed finished
         for f in ("w", "phiSkel"):
             (src / f).write_text(_field("volScalarField", f, "[0 0 0 0 0 0 0]", "scalar", ["1"] * n))
         (src / "uniform").mkdir()
@@ -383,6 +398,10 @@ def self_test() -> None:
     expect("C4: the steady seed exited 0 but has no postProcessing tables (G1 cannot be scored)", "gate", 2, "could not be scored", lambda c, s: shutil.rmtree(s / "postProcessing"))
     expect("C4: the steady seed exited 0 with only 50 iterations logged (INCOMPLETE is not PASS)", "gate", 2, "G1 is INCOMPLETE", lambda c, s: _steady_seed_state(s, res=1e-8) or (s / "log.foamRun").write_text("".join(f"Time = {k}\n\nGAMG:  Solving for p, Initial residual = 1e-8, Final residual = 1e-9, No Iterations 1\n\n" for k in range(1, 51)) + "End\n"))
 
+    # OI-108: the lt's gate seed must have exited 0
+    expect("OI-108: the gate seed exited 136 after an intact full write", "lt", 2, "exited with code '136'", lambda c, s: (s / "run-exit-code.txt").write_text("136\n"))
+    expect("OI-108: the gate seed has no run-exit-code.txt", "lt", 2, "is absent", lambda c, s: (s / "run-exit-code.txt").unlink())
+
     def steady_role(c, s):
         sp = json.loads((c / "child.json").read_text())
         sp["mm_role"] = "steady"
@@ -409,7 +428,9 @@ def self_test() -> None:
         full["MM_GATE/0.012/U"] = ufield                     # a later FRAME: U only
         full["MM_GATE/log.phaseClotAxisymmetricFluid"] = "x\n"
         full["MM_GATE/log.foamRun"] = "x\n"
+        full["MM_GATE/run-exit-code.txt"] = "0\n"            # OI-108: carried with the seed
         rec = extract_from_tarball(tar_of(root, "gate", full), "MM_GATE", "gate", root / "dest")
+        assert (root / "dest" / "MM_GATE" / "run-exit-code.txt").read_text() == "0\n", "the gate's run-exit-code.txt is not extracted with the seed (OI-108)"
         assert rec["time_dir"] == "0.0116" and (root / "dest" / "MM_GATE" / "0.0116" / "uniform" / "time").is_file() and not (root / "dest" / "MM_GATE" / "0.012").exists(), rec
         assert all((root / "dest" / "MM_GATE" / n).is_file() for n in SOLVER_LOGS)
         print("tarball ok: the latest FULL write (0.0116) is extracted, the later frame (0.012) is not, the log is")

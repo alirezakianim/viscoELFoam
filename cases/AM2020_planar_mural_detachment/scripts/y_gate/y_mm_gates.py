@@ -13,6 +13,7 @@ PURE PYTHON, STANDARD LIBRARY ONLY (assess_case.py on Colab, the dry run and the
                     previous step); the offset is the DRY RUN's (card `g4_row_offset`), never guessed here
     G5  MM_GATE     v_bar = |Q_inlet| / A_in within 3% of 0.344 m/s x U_r (sim 1.004e-2 m/s); Q alone is not a gate (06 section 4)
     LT  MM_LT       CLOG / SPLIT / UNDECIDED / FAIL (design section 4); a quantity not measured is `NOT_MEASURED`, never a pass
+                    Y_MCA (design 2026-11-12 section 4, Amendment 1.6): a y_mca card's ymca_pending numbers and banner are read by limits() or Refused; WHOLE, SQUEEZE, the stalled wording and the outlet cut (ymca_calls)
                     + STEP 1 (design L138-142): Reader A flooredCells = 0 (PHASE_CLOT_PERMEABILITY, clotCells > 0, the pinned floor); Reader B the step-1 mass balance (continuity line, closure, the t = 0 row = the rebuilt phi,
                     the step-1 row not above Q0); y_mm_measures.py feeds the field instruments of s262 into `--lt-measures`
 
@@ -38,7 +39,8 @@ PASS, FAIL, INCOMPLETE, NOT_MEASURED = "PASS", "FAIL", "INCOMPLETE", "NOT_MEASUR
 FLUX_NAMES = {"q_in": "inletFlux", "q_d1": "outletFlux1", "q_d2": "outletFlux2"}                 # create_cases.py WIDE_ZONE_FLUX_OBJECTS + the existing inletFlux
 PINS = {   # every number and its source: design section 4 (MM_STEADY G1, MM_GATE G2-G5, MM_LT) unless noted
     "g1_p_rel_100": 1e-5, "g1_split_rel_100": 1e-5, "g1_window": 100, "g1_res_final": 1e-6, "g1_res_plateau": 1e-4,   # Amendment 3 item 2 / 3.1 C3: 1e-7 x R Q / dP_dom (72.9) rounded up to 1e-5; the split is G2's 1e-4 tightened 10x
-    "g3_split_abs": 2e-3, "g3_split_window_t_tr": 0.5,   # Y_MCA G3-split (design 2026-11-12 section 4 [RT04 C3], re-registered by Amendment 1.4: the matched-flow bracket, 2e-3 either side of it)
+    "g3_split_abs": 2e-3, "g3_split_window_t_tr": 0.5, "g3_split_band": (0.55, 0.80),   # Y_MCA G3-split (design 2026-11-12 section 4 [RT04 C3], re-registered by Amendment 1.4: the matched-flow bracket, 2e-3 either side of it);
+    # g3_split_band: Y_MCU's steady split (design 2026-11-12-case-y-mcu section 4 [RT03 C8]), read only with the card's g3_split_ref
     "g2_rel": 1e-4, "g3_rel": 0.02, "g4_rel_of_P": 1e-6, "g5_rel": 0.03, "g4_offsets": (0, 1, 2),
     "t_tr_sim_s": 5.810e-3,                    # D0_sim 58.333 um / v_bar_sim 1.004e-2 m/s (design section 2; y_mm_units t_tr_sim_s, asserted there to 1e-3)
     "v_bar_sim_m_s": 1.004e-2,                 # 0.344 m/s x U_r 0.029186 (design section 2)
@@ -234,6 +236,26 @@ def dp_dom(series: dict) -> float:
 G3_FORMS = ("dp", "split")      # the card's gates.g3: "dp" (y_mm, Amendment 3.1 C2; the default when the card has no gates block) or "split" (y_mca, design 2026-11-12 section 4)
 
 
+G3_SERIES = ("y_mm", "y_mca", "y_mcu")      # the card's optional `series`; y_mcu must carry gates.g3_split_ref (design 2026-11-12-case-y-mcu section 4 [RT03 C7])
+
+
+def g3_split_ref(card):
+    """the re-registered G3-split's flow-independent reference s_ref (design 2026-11-12-case-y-mcu section 4): the card's gates.g3_split_ref, a number in (0, 1). None = the y_mm / y_mca form
+    (reference 0.5, Amendment 1.4 of design 2026-11-12-case-y-mca, its output unchanged). A y_mcu card without it, an unknown series, or a value that is not a number in (0, 1) is Refused."""
+    c = card or {}
+    series = c.get("series")
+    if series is not None and series not in G3_SERIES:
+        raise Refused(f"card series is {series!r}, not one of {G3_SERIES}")
+    ref = (c.get("gates") or {}).get("g3_split_ref")
+    if ref is None:
+        if series == "y_mcu":
+            raise Refused("a y_mcu card must carry gates.g3_split_ref (design 2026-11-12-case-y-mcu section 4: the unequal daughters' Poiseuille split; 0.5 is not defaulted for it)")
+        return None
+    if isinstance(ref, bool) or not isinstance(ref, (int, float)) or not math.isfinite(ref) or not 0.0 < ref < 1.0:
+        raise Refused(f"card gates.g3_split_ref {ref!r} is not a number in (0, 1)")
+    return float(ref)
+
+
 def g3_form(card) -> str:
     form = ((card or {}).get("gates") or {}).get("g3", "dp")
     if form not in G3_FORMS:
@@ -241,11 +263,74 @@ def g3_form(card) -> str:
     return form
 
 
-def g3_split(split_gate: list, split_steady, q_gate=None, q_steady=None, t_tr: float = PINS["t_tr_sim_s"]) -> dict:
+YMCA_KEYS = ("core_median_dlam_sealed_max", "distal_strain_band", "whole_ruptured_fraction_max", "squeeze_centroid_offset_d0", "squeeze_front_speed_d0_per_t_tr",
+             "front_stalled_d0_per_t_tr", "outlet_rule_d0")          # the card's ymca_pending block (design 2026-11-12 section 4, Amendment 1.6)
+YMCA_BANNER = ("G_sim_pa", "E1_sim_pa", "E2_sim_pa", "time_scale", "network_release_s", "network_viscosity_tau_s")   # Amendment 1.2: the banner the y_mca card carries
+
+
+def is_ymca(card) -> bool:
+    """a y_mca card: it carries ymca_pending, gates.g3 = split, or E1 / E2 in its banner (any one of them; a y_mm card carries none)"""
+    c = card or {}
+    return "ymca_pending" in c or g3_form(c) == "split" or any(k in (c.get("banner") or {}) for k in ("E1_sim_pa", "E2_sim_pa"))
+
+
+def limits(card) -> dict:
+    """the card-driven numbers of lt_verdict. A y_mm card keeps PINS (0.19, 5-40%); a y_mca card must carry every ymca_pending number and every banner value
+    (finite numbers, the distal band two of them, low < high), else Refused: nothing is defaulted from PINS."""
+    if not is_ymca(card):
+        return {"core_max": PINS["dlam_core_sealed_max"], "distal": (PINS["distal_strain_min"], PINS["distal_strain_max"]), "ymca": None}
+    num = lambda v: not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+    y, bn = card.get("ymca_pending"), card.get("banner")
+    for blk, d, keys in (("ymca_pending", y, [k for k in YMCA_KEYS if k != "distal_strain_band"]), ("banner", bn, YMCA_BANNER)):
+        bad = keys if not isinstance(d, dict) else [k for k in keys if not num(d.get(k))]
+        if bad:
+            raise Refused(f"y_mca card {blk} lacks {bad} (design 2026-11-12 Amendment 1.6: read from the card, never defaulted)")
+    band = y.get("distal_strain_band")
+    if not (isinstance(band, list) and len(band) == 2 and all(num(v) for v in band) and band[0] < band[1]):
+        raise Refused(f"y_mca card ymca_pending.distal_strain_band is {band!r}, not [low, high]")
+    return {"core_max": y["core_median_dlam_sealed_max"], "distal": (band[0], band[1]), "ymca": {k: y[k] for k in YMCA_KEYS}}
+
+
+def probe_items(lim: dict) -> tuple:
+    """(key, bad, why) of the two card-driven FAIL items (design 2026-11-12 section 4: 0.065 replaces 0.19 for y_mca; the distal band [RT04 C1])"""
+    cm, (lo, hi) = lim["core_max"], lim["distal"]
+    return (("core_median_dlam_sealed", lambda v: v > cm, lambda v: f"sealed core-median lambda1 - 1 = {v:.3g} > {cm:g}"),
+            ("distal_strain", lambda v: not lo <= v <= hi, lambda v: f"distal strain {v:.3g} outside {lo:g}-{hi:g}"))
+
+
+def log_until(text: str, t: float) -> str:
+    """the log up to the first `Time = ` block later than t (the outlet rule: nothing after the last scored frame is judged)"""
+    m = next((m for m in re.finditer(r"(?m)^Time = ([-+0-9.eE]+)", text) if float(m.group(1)) > t + 1e-12), None)
+    return text if m is None else text[:m.start()]
+
+
+def ymca_calls(y: dict, m: dict, verdict: str, hold_t_tr: float, sp) -> dict:
+    """design 2026-11-12 section 4 with the card's numbers (y = limits(card)['ymca']); None = NOT_MEASURED.
+    WHOLE = pieces 1 AND rupt_fraction_end <= max AND core_rupt_cells_end 0. SQUEEZE = |centroid_y_D0| > offset AND the front of the daughter on the centroid's side
+    advancing faster than the speed (front_slope_D0_per_t_tr, final window). The wording: UNDECIDED, Q/Q0 <= 0.05 held 2 t_tr, every front slower than the stall
+    line, and the centroid clause (|V| + 2 SE < 0.01 v_bar) failing."""
+    pc, rf, cr = m.get("pieces"), m.get("rupt_fraction_end"), m.get("core_rupt_cells_end")
+    whole = None if None in (pc, rf, cr) else (pc == 1 and rf <= y["whole_ruptured_fraction_max"] and cr == 0)
+    cy, fs = m.get("centroid_y_D0"), m.get("front_slope_D0_per_t_tr") or [None, None]
+    k = None if cy is None else (1 if cy > 0 else 2)
+    sk = fs[k - 1] if k else None
+    squeeze = None if sk is None else (abs(cy) > y["squeeze_centroid_offset_d0"] and sk > y["squeeze_front_speed_d0_per_t_tr"])
+    moving = [abs(s) for s in fs if s is not None]
+    stalled = bool(moving) and max(moving) < y["front_stalled_d0_per_t_tr"]
+    wording = (verdict == "UNDECIDED" and hold_t_tr >= PINS["clog_hold_t_tr"] and stalled and sp is not None
+               and not sp[2] < PINS["clog_v_over_vbar"] * PINS["v_bar_sim_m_s"])
+    words = [verdict] + (["WHOLE (the whole clot stuck)" if verdict == "CLOG" else "WHOLE"] if whole else []) + ([f"SQUEEZE into daughter {k}"] if squeeze else []) \
+        + (["sealed, front stalled, rear compacting"] if wording else [])
+    return {"whole": whole, "squeeze": squeeze, "squeeze_daughter": k if squeeze else None, "front_stalled": stalled, "stalled_wording": wording, "text": "; ".join(words)}
+
+
+def g3_split(split_gate: list, split_steady, q_gate=None, q_steady=None, t_tr: float = PINS["t_tr_sim_s"], s_ref=None) -> dict:
     """Y_MCA G3-split (design 2026-11-12 Amendment 1.4): split_gate [(t, q_d1/q_in)] of the gate (ratio_series), split_steady the steady child's last split (g1 split_last, the same ratio),
     q_gate / q_steady the two children's last Q_inlet rows (as G3). s = |q_d1/q_in| (the zone's orientation is not assumed; a sign that differs between the two children is FAIL), the gate's s is
     its mean over the final 0.5 t_tr; r = |q_gate|/|q_steady|, a = s_steady - 0.5. PASS iff s_gate - 0.5 lies in [min(a, a r^2) - 2e-3, max(a, a r^2) + 2e-3] (the split's dependence on the
-    flow bracketed between none and quadratic). Fewer than 0.5 t_tr of rows, no steady value or no flows is INCOMPLETE; a NaN or a zero Q_steady is FAIL."""
+    flow bracketed between none and quadratic). Fewer than 0.5 t_tr of rows, no steady value or no flows is INCOMPLETE; a NaN or a zero Q_steady is FAIL.
+    s_ref given (Y_MCU, design 2026-11-12-case-y-mcu section 4, the card's g3_split_ref): a = s_steady - s_ref and s_gate - s_ref is bracketed as above, AND |a| |r^2 - 1| <= 2e-3 [RT03 C6],
+    AND s_steady lies in PINS g3_split_band [RT03 C8]; otherwise FAIL. s_ref None keeps the y_mca form above with its output unchanged."""
     out = {"gate": "G3-split", "split_steady": split_steady, "q_gate": q_gate, "q_steady": q_steady, "limit_abs": PINS["g3_split_abs"]}
     if split_steady is None or q_gate is None or q_steady is None or len(split_gate) < 2 or split_gate[-1][0] - split_gate[0][0] < PINS["g3_split_window_t_tr"] * t_tr:
         return {**out, "verdict": INCOMPLETE, "why": "no steady split or Q_inlet, no gate Q_inlet, or fewer than 0.5 t_tr of gate rows"}
@@ -256,10 +341,21 @@ def g3_split(split_gate: list, split_steady, q_gate=None, q_steady=None, t_tr: f
     mean = sum(win) / len(win)
     if mean * split_steady <= 0.0:
         return {**out, "split_gate_mean": mean, "verdict": FAIL, "why": f"the daughter-1 split changed sign (or is zero) between the steady ({split_steady:.6g}) and the gate ({mean:.6g})"}
-    r, a = abs(q_gate) / abs(q_steady), abs(split_steady) - 0.5
-    d, lim = abs(mean) - 0.5, PINS["g3_split_abs"]
+    ref = 0.5 if s_ref is None else s_ref
+    r, a = abs(q_gate) / abs(q_steady), abs(split_steady) - ref
+    d, lim = abs(mean) - ref, PINS["g3_split_abs"]
     lo, hi = min(a, a * r * r) - lim, max(a, a * r * r) + lim
     out.update(split_gate_mean=mean, r_flow=r, a=a, d=d, lo=lo, hi=hi)
+    if s_ref is not None:
+        cap, (b_lo, b_hi) = abs(a) * abs(r * r - 1.0), PINS["g3_split_band"]
+        out.update(s_ref=s_ref, cap=cap, band=[b_lo, b_hi])
+        why = [f"s_gate - s_ref = {d:.6g} at flow ratio r {r:.6g}, a = s_steady - s_ref = {a:.6g} (s_ref {s_ref:g}): allowed [{lo:.6g}, {hi:.6g}]"]
+        bad = [] if lo <= d <= hi else ["outside the bracket"]
+        if not cap <= lim:
+            bad.append(f"|a| |r^2 - 1| = {cap:.3g} > {lim:g} (the flows differ too much for the bracket to judge)")
+        if not b_lo <= abs(split_steady) <= b_hi:
+            bad.append(f"the steady split {abs(split_steady):.6g} is outside [{b_lo:g}, {b_hi:g}] (swapped outlets or equal widths)")
+        return {**out, "verdict": FAIL if bad else PASS, "why": "; ".join(why + bad)}
     return {**out, "verdict": PASS if lo <= d <= hi else FAIL,
             "why": f"s_gate - 0.5 = {d:.6g} at flow ratio r {r:.6g}, a = s_steady - 0.5 = {a:.6g}: allowed [{lo:.6g}, {hi:.6g}] (min(a, a r^2) - {lim:g} .. max(a, a r^2) + {lim:g})"}
 
@@ -385,9 +481,18 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
        -> {'verdict': FAIL | CLOG | SPLIT | UNDECIDED, 'fails': [...], 'not_measured': [...], 'complete': bool, 'extend': bool, 'logged': {...}}"""
     card = load_card(card, need=("drive.Q0_m3_s",))
     d = card["drive"]
+    lim = limits(card)                                                       # y_mca: the card's numbers or Refused (Amendment 1.6)
+    y, o = lim["ymca"], m.get("outlet_rule")
+    if y and o is not None and not math.isclose(o.get("d0", math.nan), y["outlet_rule_d0"], rel_tol=1e-12):
+        raise Refused(f"the measures applied the outlet rule at {o.get('d0')!r} D0, the card says {y['outlet_rule_d0']!r} D0")
+    cut = (o or {}).get("t_cut") if y else None                              # the outlet rule: the log and Q after the last scored frame are not judged
+    if cut is not None:
+        log_text = log_until(log_text, cut)
     q0, vbar, t_tr = abs(d["Q0_m3_s"]), PINS["v_bar_sim_m_s"], PINS["t_tr_sim_s"]
-    qs = [(t, abs(q) / q0) for t, q in m.get("q_series") or []]
+    qs = [(t, abs(q) / q0) for t, q in m.get("q_series") or [] if cut is None or t <= cut + 1e-12]
     fails, nm = [], []
+    if y and o is None:
+        nm.append("outlet_rule")
 
     def item(key, bad, why):
         v = m.get(key)
@@ -420,8 +525,8 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
                 for k, got, w in (("E1", e1, bn["E1_sim_pa"]), ("E2", e2, bn["E2_sim_pa"]), ("G", float(gl[0]), e1 / 2.0)):
                     if not math.isclose(got, w, rel_tol=rel):
                         fails.append(f"banner {k} {got:.6g} is not {'E1/2' if k == 'G' else 'the card' + chr(39) + 's'} {w:.6g}")
-    item("core_median_dlam_sealed", lambda v: v > PINS["dlam_core_sealed_max"], lambda v: f"sealed core-median lambda1 - 1 = {v:.3g} > 0.19")
-    item("distal_strain", lambda v: not PINS["distal_strain_min"] <= v <= PINS["distal_strain_max"], lambda v: f"distal strain {v:.3g} outside 5-40%")
+    for key, bad, why in probe_items(lim):
+        item(key, bad, why)
     item("J_min", lambda v: v <= PINS["J_min_floor"], lambda v: f"J {v:.3g} <= 0.76")
     item("core_rupt_cells_while_sealed", lambda v: v > 0, lambda v: f"{v} core cells flagged ruptured (lambda1 reached lambda_c) while sealed")
     item("clot_speed_max", lambda v: v > PINS["speed_over_vbar_max"] * vbar, lambda v: f"clot speed {v:.3g} m/s > 2 v_bar")
@@ -501,10 +606,17 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
     else:
         verdict = "UNDECIDED"
     rising = len(qs) >= 4 and qs[-1][1] > qs[len(qs) // 2][1]
-    return {"verdict": verdict, "fails": fails, "not_measured": nm, "complete": not nm, "flags": flags,
-            "extend": verdict == "UNDECIDED" and q_end is not None and (PINS["extend_q_lo"] < q_end <= PINS["extend_q_hi"] or rising),
-            "logged": {"min_q_inlet_signed": min((q for _, q in m.get("q_series") or []), default=None), "q_over_q0_end": q_end, "q_hold_t_tr": q_tail / t_tr if qs else None,
-                       "step1": s1, "probes": m.get("probe_detail"), "class_note": "B86 classes (A1': no contact is class 5); logged, not judged"}}
+    calls = ymca_calls(y, m, verdict, q_tail / t_tr, sp) if y else None
+    for key in ("whole", "squeeze"):
+        if calls and calls[key] is None:
+            nm.append(key)
+    out = {"verdict": verdict, "fails": fails, "not_measured": nm, "complete": not nm, "flags": flags,
+           "extend": verdict == "UNDECIDED" and q_end is not None and (PINS["extend_q_lo"] < q_end <= PINS["extend_q_hi"] or rising),
+           "logged": {"min_q_inlet_signed": min((q for _, q in m.get("q_series") or []), default=None), "q_over_q0_end": q_end, "q_hold_t_tr": q_tail / t_tr if qs else None,
+                      "step1": s1, "probes": m.get("probe_detail"), "class_note": "B86 classes (A1': no contact is class 5); logged, not judged"}}
+    if y:                                                                    # y_mca only, so a y_mm verdict is unchanged key for key
+        out["ymca"] = {**calls, "outlet_rule": o, "contact_layer_median": m.get("contact_layer_median"), "limits": y}
+    return out
 
 
 # ---- one returned case -------------------------------------------------------------------------------------------------------------------------------------------------
@@ -544,7 +656,7 @@ def assess_dir(case: Path, role: str, card=None, steady_dp=None, offset=None, st
     out["gates"]["G4"] = g4({"q_in": s["q_in"], "p_in": s["p_in"], "u2_in": s["u2_in"]}, fan["a0"], -fan["a1"], offset)
     if role == "gate":
         if g3_form(card) == "split":
-            out["gates"]["G3"] = g3_split(ratio_series(s["q_in"], s["q_d1"]), steady_split, q_last, steady_q)
+            out["gates"]["G3"] = g3_split(ratio_series(s["q_in"], s["q_d1"]), steady_split, q_last, steady_q, s_ref=g3_split_ref(card))
         else:
             out["gates"]["G3"] = (g3(out["dp_dom"], steady_dp, q_last, steady_q) if steady_dp and steady_q else
                                   {"gate": "G3", "verdict": INCOMPLETE, "why": "MM_STEADY's dP_dom and last Q_inlet were not both given (G3 is judged at matched flow)"})
@@ -574,6 +686,149 @@ def closure_fixture() -> bool:
     return got is not None and math.isclose(got, 1.5e-26 / 5.8863e-13, rel_tol=1e-3) and step1_closure(qi, q1[:1], q2) is None and step1_closure([(0.0, 0.0), (6e-6, 0.0)], q1, q2) is None
 
 
+def _mca_card(**pending) -> dict:
+    """a filled y_mca card: _card() + gates.g3 split + the Amendment 1.2 banner + ymca_pending (the docket template's numbers, overridable)"""
+    c = _card()
+    c["gates"] = {"g3": "split"}
+    c["banner"].update(G_sim_pa=24.958481611681997, E1_sim_pa=49.91696322336399, E2_sim_pa=29.80673838452597)
+    c["ymca_pending"] = {"core_median_dlam_sealed_max": 0.065, "distal_strain_band": [0.05, 0.40], "whole_ruptured_fraction_max": 0.01, "squeeze_centroid_offset_d0": 0.1,
+                         "squeeze_front_speed_d0_per_t_tr": 0.1, "front_stalled_d0_per_t_tr": 0.02, "outlet_rule_d0": 1.0, **pending}
+    return c
+
+
+def ymca_self_test(check, refused, good, mgood, log, elog, qlt, tt, q0) -> None:
+    """Amendment 1.6 items 1-4 on lt_verdict: each number read from the card (a fixture that passes, one that fails, and the card moving the line), WHOLE, SQUEEZE,
+    the stalled wording and the outlet cut"""
+    T = PINS["t_tr_sim_s"]
+    v = lambda card, mm, lg=elog: lt_verdict(card, mm, lg)
+    fail_of = lambda r, key: next((f for f in r["fails"] if f.startswith(key)), None)
+    core = lambda x, **c: fail_of(v(_mca_card(**c), {**mgood, "core_median_dlam_sealed": x}), "core_median_dlam_sealed")
+    r = v(_mca_card(), mgood)
+    check(r["verdict"] == "CLOG" and not r["fails"] and r["ymca"]["limits"]["core_median_dlam_sealed_max"] == 0.065, f"y_mca card: CLOG, no fail, the card's numbers logged ({r['fails']})")
+    check(not core(0.064) and core(0.066) and "> 0.065" in core(0.066), f"y_mca core bracket: 0.064 passes, 0.066 FAILS ({core(0.066)})")
+    check(not core(0.066, core_median_dlam_sealed_max=0.07), "the core line is the CARD's: a card at 0.07 passes 0.066")
+    check(not fail_of(lt_verdict(_card(), {**good, "core_median_dlam_sealed": 0.066}, log), "core"), "a y_mm card keeps 0.19: 0.066 passes there")
+    dis = lambda x, **c: fail_of(v(_mca_card(**c), {**mgood, "distal_strain": x}), "distal_strain")
+    check(dis(0.049) and not dis(0.051) and not dis(0.399) and dis(0.401), "y_mca distal band [0.05, 0.40]: 0.049 and 0.401 FAIL, 0.051 and 0.399 pass")
+    check(dis(0.35, distal_strain_band=[0.05, 0.30]) and not dis(0.35), "the distal band is the CARD's: [0.05, 0.30] fails 0.35")
+    for k in YMCA_KEYS:
+        c = _mca_card()
+        del c["ymca_pending"][k]
+        refused(lambda c=c: v(c, mgood), f"a y_mca card without ymca_pending.{k} is Refused, never defaulted")
+    for k in YMCA_BANNER:
+        c = _mca_card()
+        del c["banner"][k]
+        refused(lambda c=c: v(c, mgood), f"a y_mca card without banner.{k} is Refused")
+    for bad_v in (None, True, "0.065", math.nan):
+        refused(lambda b=bad_v: v(_mca_card(core_median_dlam_sealed_max=b), mgood), f"ymca_pending core max {bad_v!r} is Refused")
+    for band in ([0.4, 0.05], [0.05], [0.05, None]):
+        refused(lambda b=band: v(_mca_card(distal_strain_band=b), mgood), f"distal_strain_band {band!r} is Refused")
+    c = _mca_card()
+    del c["ymca_pending"]
+    refused(lambda: v(c, mgood), "a card marked y_mca (gates.g3 split) with no ymca_pending block is Refused")
+    check(g3_form(_card()) == "dp" and limits(_card())["ymca"] is None, "gates.g3 keeps its dp default; a y_mm card is not y_mca")
+    # WHOLE = pieces 1 AND rupturedContentFraction <= 0.01 AND 0 ruptured core cells
+    w = lambda c=None, **kw: v(c or _mca_card(), {**mgood, **kw})
+    check(w()["ymca"]["whole"] is True and "WHOLE (the whole clot stuck)" in w()["ymca"]["text"], f"WHOLE: 1 piece, 0.004, 0 core cells; CLOG AND WHOLE ({w()['ymca']['text']})")
+    check(w(pieces=2)["ymca"]["whole"] is False and w(core_rupt_cells_end=1)["ymca"]["whole"] is False, "WHOLE: 2 pieces, or 1 ruptured core cell, is not whole")
+    check(w(rupt_fraction_end=0.0099)["ymca"]["whole"] is True and w(rupt_fraction_end=0.0101)["ymca"]["whole"] is False, "WHOLE bracket: rupturedContentFraction 0.0099 whole, 0.0101 not")
+    check(w(_mca_card(whole_ruptured_fraction_max=0.005), rupt_fraction_end=0.0099)["ymca"]["whole"] is False, "WHOLE: the card's 0.005 makes 0.0099 not whole")
+    r = w(rupt_fraction_end=None)
+    check(r["ymca"]["whole"] is None and "whole" in r["not_measured"] and not r["complete"], "WHOLE: an unmeasured fraction is NOT_MEASURED, never whole")
+    # SQUEEZE = centroid > 0.1 D0 off the parent axis toward one daughter AND that daughter's front advancing > 0.1 D0 per t_tr
+    s = lambda cy, fs, **c: w(_mca_card(**c), centroid_y_D0=cy, front_slope_D0_per_t_tr=fs)["ymca"]
+    check(s(0.15, [0.15, 0.0])["squeeze"] is True and "SQUEEZE into daughter 1" in s(0.15, [0.15, 0.0])["text"] and s(-0.15, [0.0, 0.15])["squeeze_daughter"] == 2,
+          "SQUEEZE: centroid +0.15 D0 with daughter 1's front at 0.15 D0/t_tr (and the mirror into daughter 2)")
+    check(s(0.11, [0.15, 0.0])["squeeze"] is True and s(0.09, [0.15, 0.0])["squeeze"] is False, "SQUEEZE centroid bracket: 0.11 D0 yes, 0.09 D0 no")
+    check(s(0.15, [0.11, 0.0])["squeeze"] is True and s(0.15, [0.09, 0.0])["squeeze"] is False, "SQUEEZE speed bracket: 0.11 D0/t_tr yes, 0.09 no")
+    check(s(0.15, [0.0, 0.15])["squeeze"] is False, "SQUEEZE: the other daughter's advancing front does not make a squeeze toward daughter 1")
+    check(s(0.15, [0.15, 0.0], squeeze_centroid_offset_d0=0.2)["squeeze"] is False and s(0.15, [0.15, 0.0], squeeze_front_speed_d0_per_t_tr=0.2)["squeeze"] is False,
+          "SQUEEZE: the card's 0.2 lines move both clauses")
+    r = w(centroid_y_D0=None)
+    check(r["ymca"]["squeeze"] is None and "squeeze" in r["not_measured"], "SQUEEZE: an unmeasured centroid is NOT_MEASURED")
+    # the wording: sealed 2 t_tr, every front < 0.02 D0/t_tr, the centroid clause failing (|V| + 2SE = 0.02 v_bar)
+    slow = {**mgood, "speed": (1e-4, 5e-5, 2e-4)}
+    wd = lambda mm, **c: v(_mca_card(**c), mm)
+    r = wd({**slow, "front_slope_D0_per_t_tr": [0.019, -0.019]})
+    check(r["verdict"] == "UNDECIDED" and r["ymca"]["stalled_wording"] and r["ymca"]["text"].endswith("sealed, front stalled, rear compacting"), f"wording: {r['ymca']['text']!r}")
+    check(not wd({**slow, "front_slope_D0_per_t_tr": [0.021, 0.0]})["ymca"]["stalled_wording"], "wording: a front at 0.021 D0/t_tr is not stalled")
+    check(not wd({**slow, "front_slope_D0_per_t_tr": [0.019, 0.0]}, front_stalled_d0_per_t_tr=0.015)["ymca"]["stalled_wording"], "wording: the card's 0.015 line moves it")
+    check(wd(mgood)["verdict"] == "CLOG" and not wd(mgood)["ymca"]["stalled_wording"], "wording: a CLOG (the centroid clause met) is not reworded")
+    r = wd({**mgood, "front_slope_D0_per_t_tr": [0.01, 0.0], "t_contact": None, "no_contact": True})
+    check(r["verdict"] == "UNDECIDED" and not r["ymca"]["stalled_wording"], "wording: sealed and stalled but the centroid clause MET (UNDECIDED for no contact) is not reworded")
+    short = [(t, -q0 * (1.0 if t < 6.5 * T else 0.02)) for t in tt]
+    check(not wd({**slow, "q_series": short, "lambda_sealed": None})["ymca"]["stalled_wording"], "wording: Q/Q0 <= 0.05 held 1.5 t_tr is not 'sealed'")
+    # the outlet rule: the measures' cut is honoured (Q and the log after it are not judged) and its distance must be the card's
+    o = lambda cut, d0=1.0: {"d0": d0, "t_cut": cut, "t_reached": cut, "scored_frames": 3, "excluded_frames": 2}
+    nanlog = elog + "Time = 0.04s\nPHASE_CLOT_DT step=999999 time=nan deltaT=nan x=1\n"
+    r = v(_mca_card(), {**mgood, "outlet_rule": o(0.03)}, nanlog)
+    check(v(_mca_card(), mgood, nanlog)["verdict"] == FAIL and r["verdict"] == "CLOG" and r["ymca"]["outlet_rule"]["excluded_frames"] == 2,
+          "outlet rule: a NaN after the last scored frame (0.03 s) is outlet reached, not a FAIL (uncut it FAILS); the excluded count is reported")
+    check(v(_mca_card(), {**mgood, "outlet_rule": o(0.025), "lambda_sealed": None})["verdict"] == "UNDECIDED" and v(_mca_card(), {**mgood, "lambda_sealed": None})["verdict"] == "CLOG",
+          "outlet rule: Q after the cut is not read (sealed from 0.0174 s, cut 0.025 s: 1.3 t_tr held, UNDECIDED; uncut CLOG)")
+    refused(lambda: v(_mca_card(), {**mgood, "outlet_rule": o(None, d0=0.5)}), "outlet rule: measures cut at 0.5 D0 against the card's 1.0 D0 is Refused")
+    check("outlet_rule" in v(_mca_card(), {k: x for k, x in mgood.items() if k != "outlet_rule"})["not_measured"], "outlet rule: y_mca measures without it are NOT_MEASURED")
+    check(lt_verdict(_card(), {**good, "outlet_rule": o(0.025)}, log)["verdict"] == "CLOG" and "ymca" not in lt_verdict(_card(), good, log), "a y_mm card neither cuts nor adds a ymca block")
+    check(v(_mca_card(), {**mgood, "contact_layer_median": 5.0})["verdict"] == "CLOG" and v(_mca_card(), mgood)["ymca"]["contact_layer_median"] == 0.3, "contact_layer_median is logged, never judged")
+
+
+def _write_dat(case: Path, name: str, col: str, rows: list) -> None:
+    d = Path(case) / "postProcessing" / name / "0"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "surfaceFieldValue.dat").write_text(f"# Time\t{col}\n" + "".join(f"{t!r}\t{v!r}\n" for t, v in rows))
+
+
+def g3_wiring_self_test(check) -> None:
+    """OI-108 (verification 08 finding 2): G3-split's window (the final 0.5 t_tr), its mean, and its wiring through assess_dir and main"""
+    import contextlib
+    import io
+    import tempfile
+    T, q, s = PINS["t_tr_sim_s"], -5.86e-13, -0.55                          # s: the steady q_d1/q_in (a = 0.05)
+    rows = lambda f: [(k * T / 40, f(k)) for k in range(41)]                 # 1 t_tr of gate rows; the final 0.5 t_tr is k >= 20
+    check(g3_split(rows(lambda k: s - 0.01 if k < 20 else s), s, q, q)["verdict"] == PASS, "G3-split window: 0.01 off before the final 0.5 t_tr is not read (a 1 t_tr window FAILS)")
+    check(g3_split(rows(lambda k: s - 0.006 if 20 <= k < 30 else s), s, q, q)["verdict"] == FAIL, "G3-split window: 0.006 off in the first half of the final 0.5 t_tr FAILS (mean 2.9e-3 off; a 0.25 t_tr window passes)")
+    ramp = g3_split(rows(lambda k: s - 0.01 if k < 20 else s - 0.004 * (k - 30) / 10), s, q, q)
+    check(ramp["verdict"] == PASS and math.isclose(ramp["split_gate_mean"], s, rel_tol=1e-12), f"G3-split mean: a +-0.004 ramp across the window means to s ({ramp['split_gate_mean']}); its first or last row alone FAILS")
+    nanr = g3_split(rows(lambda k: math.nan if k == 40 else s), s, q, q)
+    check(nanr["verdict"] == FAIL and "zero Q_inlet row" in nanr["why"], "G3-split: a NaN row in the window FAILS by the NaN guard")
+    with tempfile.TemporaryDirectory() as td:
+        def gate_case(name, s1, r=1.03):
+            c = Path(td) / name
+            (c / "0").mkdir(parents=True)
+            (c / "0" / "p").write_text(_p_text())
+            ts = [k * T / 40 for k in range(81)]
+            _write_dat(c, "inletFlux", "orientedSum(phi)", [(t, q * r) for t in ts])
+            _write_dat(c, "outletFlux1", "orientedSum(phi)", [(t, -s1 * q * r) for t in ts])
+            _write_dat(c, "outletFlux2", "orientedSum(phi)", [(t, -(1 - s1) * q * r) for t in ts])
+            for nm_, col, val in (("inletP", "areaAverage(p)", 6.35e-3), ("outletP", "areaAverage(p)", 0.0), ("inletU2", "areaAverage(magSqrU)", 2.25e-4)):
+                _write_dat(c, nm_, col, [(t, val) for t in ts])
+            return c
+        card = {**_card(), "gates": {"g3": "split"}}
+        g = assess_dir(gate_case("g", 0.554), "gate", card, steady_q=q, steady_split=s)["gates"]["G3"]
+        check(g["gate"] == "G3-split" and g["verdict"] == PASS and math.isclose(g["r_flow"], 1.03, rel_tol=1e-12) and math.isclose(g["d"], 0.054, rel_tol=1e-9),
+              f"G3-split through assess_dir: daughter 1 at 0.554 with r 1.03 PASSES (d {g['d']:.6g}, hi {g['hi']:.6g}); daughter 2 (0.446) or r swapped to 1/1.03 FAILS")
+        check(assess_dir(gate_case("g2", 0.5555), "gate", card, steady_q=q, steady_split=s)["gates"]["G3"]["verdict"] == FAIL, "G3-split through assess_dir: 0.5555 at r 1.03 FAILS (hi 0.055045)")
+        st = Path(td) / "st"
+        its = range(1, 121)
+        for nm_, col, val in (("inletFlux", "orientedSum(phi)", q), ("outletFlux1", "orientedSum(phi)", -0.55 * q), ("inletP", "areaAverage(p)", 8.6e-5), ("outletP", "areaAverage(p)", 0.0)):
+            _write_dat(st, nm_, col, [(float(k), val) for k in its])
+        (st / "log.foamRun").write_text("".join(f"Time = {k}s\n\nsmoothSolver:  Solving for Ux, Initial residual = 1e-08, Final residual = 1e-09, No Iterations 1\n"
+                                                f"smoothSolver:  Solving for Uy, Initial residual = 1e-08, Final residual = 1e-09, No Iterations 1\n"
+                                                f"GAMG:  Solving for p, Initial residual = 1e-08, Final residual = 1e-10, No Iterations 2\n" for k in its))
+        (Path(td) / "card.json").write_text(json.dumps(card))
+        argv, buf = sys.argv, io.StringIO()
+        sys.argv = ["y_mm_gates.py", "--steady", str(st), "--gate", str(gate_case("g3", 0.554)), "--card", str(Path(td) / "card.json")]
+        try:
+            with contextlib.redirect_stdout(buf):
+                main()
+        finally:
+            sys.argv = argv
+        rep = json.loads(buf.getvalue())
+        g = rep["gate"]["gates"]["G3"]
+        check(math.isclose(rep["steady"]["gates"]["G1"]["split_last"], s, rel_tol=1e-12) and g["verdict"] == PASS and math.isclose(g["split_steady"], s, rel_tol=1e-12),
+              f"G3-split through main: the steady child's G1 split_last ({g['split_steady']}) reaches the gate's G3-split, which PASSES")
+
+
 def self_test() -> int:
     bad = []
     # G3-split (Y_MCA, Amendment 1.4): a gate split 0.5 t_tr long at the steady value + offset. At r = 1: 1.9e-3 passes, 2.1e-3 and 5e-3 fail (either sign of the zone's orientation);
@@ -590,6 +845,31 @@ def self_test() -> int:
             or g3_split(sp(0.5631, 0.0), 0.5631)["verdict"] != INCOMPLETE or g3_split(sp(0.5631, 0.0), math.nan, q, q)["verdict"] != FAIL
             or g3_split(sp(0.5631, 0.0), 0.5631, q, 0.0)["verdict"] != FAIL or g3_split(sp(-0.5631, 0.0), 0.5631, q, q)["verdict"] != FAIL):
         bad.append("G3-split: a short window / no steady value / no flows is not INCOMPLETE, or a NaN / zero Q_steady / a sign change is not FAIL")
+    # Y_MCU G3-split (design 2026-11-12-case-y-mcu section 4): s_ref 0.7715; at a = -0.10, r = 1.00475 offsets +-5e-3 FAIL and -2.5e-3 PASSES (FAILS at r = 1); at a = -0.13, r = 1.03 an
+    # offset of -5e-3 FAILS on the cap |a| |r^2 - 1| <= 2e-3 alone (inside the bracket); the steady band [0.55, 0.80] fails swapped outlets (0.30) and equal widths (0.509)
+    sr = 0.7715
+    for s_st, off, r, want, why in ((sr - 0.10, 0.0, 1.00475, PASS, ""), (sr - 0.10, 5e-3, 1.00475, FAIL, "outside the bracket"), (sr - 0.10, -5e-3, 1.00475, FAIL, "outside the bracket"),
+                                    (sr - 0.10, -2.5e-3, 1.00475, PASS, ""), (sr - 0.10, -2.5e-3, 1.0, FAIL, "outside the bracket"), (-(sr - 0.10), -2.5e-3, 1.00475, PASS, ""),
+                                    (sr - 0.13, -5e-3, 1.03, FAIL, "|a| |r^2 - 1|"), (sr + 0.02, 0.0, 1.0, PASS, ""), (0.30, 0.0, 1.0, FAIL, "outside [0.55, 0.8]"),
+                                    (0.509, 0.0, 1.0, FAIL, "outside [0.55, 0.8]"), (0.549, 0.0, 1.0, FAIL, "outside [0.55, 0.8]"), (0.551, 0.0, 1.0, PASS, "")):
+        base = s_st
+        got = g3_split([(t_, (abs(v) + off) * (1 if base > 0 else -1)) for t_, v in sp(base, 0.0)], base, q * r, q, s_ref=sr)
+        if got["verdict"] != want or why not in got["why"]:
+            bad.append(f"Y_MCU G3-split steady {base} offset {off} r {r}: {got['verdict']} ({got['why']}) is not {want} for {why!r}")
+    legacy = g3_split(sp(0.5631, 1.9e-3), 0.5631, q * 1.00475, q)
+    if "s_ref" in legacy or "cap" in legacy or legacy["verdict"] != PASS:
+        bad.append(f"G3-split without s_ref is not the y_mca form: {legacy}")
+    mca_card = {"gates": {"g3": "split"}}
+    if g3_split_ref(mca_card) is not None or g3_split_ref({**mca_card, "series": "y_mca"}) is not None or g3_split_ref(None) is not None \
+            or g3_split_ref({"series": "y_mcu", "gates": {"g3": "split", "g3_split_ref": 0.7715}}) != 0.7715:
+        bad.append("g3_split_ref: a y_mm / y_mca card does not use 0.5 (None), or a y_mcu card's 0.7715 is not read")
+    for lbl, cd in (("a y_mcu card without g3_split_ref", {"series": "y_mcu", "gates": {"g3": "split"}}), ("g3_split_ref 1.2", {"series": "y_mcu", "gates": {"g3_split_ref": 1.2}}),
+                    ("g3_split_ref true", {"gates": {"g3_split_ref": True}}), ("series y_mcx", {"series": "y_mcx"})):
+        try:
+            g3_split_ref(cd)
+            bad.append(f"g3_split_ref accepted {lbl}")
+        except Refused:
+            pass
     if g3_form(None) != "dp" or g3_form({"gates": {"g3": "split"}}) != "split":
         bad.append("G3 form: the default is not dp or the card's split is not read")
     try:
@@ -610,6 +890,7 @@ def self_test() -> int:
             check(True, what)
         else:
             check(False, what + " (not refused)")
+    g3_wiring_self_test(check)
     # -- G1 (Amendment 3 item 2 / 3.1 C3): p_in and the daughter split, each relative to the window's last value; the residual clause is unchanged --
     q0 = 5.86e-13
     P_IN = 8.6e-5                                                              # ~ dP_dom in simulation units (the red team's 8.600e-05): p_in at the inlet of a steady with a velocity inlet
@@ -753,20 +1034,23 @@ def self_test() -> int:
     check(lt_verdict(_card(), good, log.replace("G=7.41", "G=3.7"))["verdict"] == FAIL, "LT FAIL list: the banner G is half the card's")
     check(lt_verdict(_card(), good, log.replace("timeScale=0.6662", "timeScale=8.333"))["verdict"] == FAIL, "LT FAIL list: the banner time scale is W_281's 8.333")
     # Y_MCA banner (Amendment 1.2): E1, E2 from the card, G = E1/2; the card's numbers are y_mm_units' (G0 24.958, E1 49.917, E2 29.807), never the rounded 49.92 / 29.80
-    ec = _card(); ec["banner"].update(G_sim_pa=24.958481611681997, E1_sim_pa=49.91696322336399, E2_sim_pa=29.80673838452597)
+    ec = _mca_card()
+    mgood = {**good, "core_median_dlam_sealed": 0.05, "rupt_fraction_end": 0.004, "core_rupt_cells_end": 0, "centroid_y_D0": 0.02, "front_slope_D0_per_t_tr": [0.005, -0.003],
+             "outlet_rule": {"d0": 1.0, "t_cut": None, "t_reached": None, "scored_frames": 80, "excluded_frames": 0}, "contact_layer_median": 0.3}   # a y_mca CLOG under 0.065
     elog = log.replace("G=7.41", "G=24.958481611681997").replace("x=1\n", "ltE1=49.91696322336399 ltE2=29.80673838452597 ltD1=0.188\n")
-    check(lt_verdict(ec, good, elog)["verdict"] == "CLOG", "LT banner E: the y_mca card's G, E1, E2 met")
+    check(lt_verdict(ec, mgood, elog)["verdict"] == "CLOG", "LT banner E: the y_mca card's G, E1, E2 met")
     for frag, rep, why in (("ltE1=49.91696322336399", "ltE1=14.821760411032994", "E1"), ("ltE2=29.80673838452597", "ltE2=8.8504649810708518", "E2"),
                            ("ltE2=29.80673838452597", "ltE2=29.77", "E2"), ("G=24.958481611681997", "G=24.9", "G")):   # 29.77: 1.2e-3 off, just outside banner_rel
-        r = lt_verdict(ec, good, elog.replace(frag, rep))
+        r = lt_verdict(ec, mgood, elog.replace(frag, rep))
         check(r["verdict"] == FAIL and any(f.startswith(f"banner {why} ") for f in r["fails"]), f"LT banner E: {rep} fails on {why}")
-    e60 = _card(); e60["banner"].update(G_sim_pa=24.958481611681997, E1_sim_pa=60.0, E2_sim_pa=29.80673838452597)
-    r = lt_verdict(e60, good, elog.replace("ltE1=49.91696322336399", "ltE1=60.0"))
+    e60 = _mca_card(); e60["banner"].update(E1_sim_pa=60.0)
+    r = lt_verdict(e60, mgood, elog.replace("ltE1=49.91696322336399", "ltE1=60.0"))
     check(r["verdict"] == FAIL and [f for f in r["fails"] if f.startswith("banner")] == ["banner G 24.9585 is not E1/2 30"], "LT banner E: card and log agree on E1 60 but G is not E1/2")
-    check("banner_E" in lt_verdict(ec, good, log.replace("G=7.41", "G=24.958481611681997"))["not_measured"], "LT banner E: a log without ltE1/ltE2 is NOT_MEASURED, not passed")
+    check("banner_E" in lt_verdict(ec, mgood, log.replace("G=7.41", "G=24.958481611681997"))["not_measured"], "LT banner E: a log without ltE1/ltE2 is NOT_MEASURED, not passed")
     check(lt_verdict(_card(), good, log.replace("x=1\n", "ltE1=1 ltE2=1\n"))["verdict"] == "CLOG", "LT banner E: a y_mm card (no E keys) does not judge ltE1 / ltE2")
     half = _card(); half["banner"]["E1_sim_pa"] = 49.9
     refused(lambda: lt_verdict(half, good, elog), "LT banner E: E1_sim_pa without E2_sim_pa is refused")
+    ymca_self_test(check, refused, good, mgood, log, elog, qlt, tt, q0)
     check(lt_verdict(_card(), good, log + "PHASE_CLOT_DT step=999999 time=nan deltaT=nan x=1\n")["verdict"] == FAIL, "LT FAIL list: a NaN line")
     slow = ("".join(f"PHASE_CLOT_DT step={i} time={t!r} deltaT={(d if t < 2 * T else d / 20)!r} x=1\n" for i, (t, d) in enumerate(steps, 1)) + log[log.index("PHASE_CLOT_LAMBDA"):])
     r = lt_verdict(_card(), good, slow)

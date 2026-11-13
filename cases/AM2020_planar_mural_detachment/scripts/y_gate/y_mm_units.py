@@ -33,7 +33,7 @@ DESIGN = {
 # Y_MCA (design research/designs/2026-11-12-case-y-mca-stiff-clot.md section 2): the same map, drive and every other number; only the material is the 29.3 kPa clot,
 # the whole tau(lambda) curve scaled with G0 (E1 = 2 G0, E2/E1 kept). The design prints G0 / E1 / E2 sim = 24.96 / 49.92 / 29.80 Pa.
 DESIGN_Y_MCA = dict(DESIGN, G0_sim_pa=(24.96, 1e-3), E1_sim_pa=(49.92, 1e-3), E2_sim_pa=(29.80, 1e-3))
-SERIES_DESIGN = {"y_mm": DESIGN, "y_mca": DESIGN_Y_MCA}
+SERIES_DESIGN = {"y_mm": DESIGN, "y_mca": DESIGN_Y_MCA, "y_mcu": DESIGN_Y_MCA}     # y_mcu: the y_mca clot unchanged (design 2026-11-12-case-y-mcu section 2)
 
 
 def unit_map(d0_phys: float, v_phys: float, d0_sim: float, v_sim: float, rho_phys: float, rho_sim: float) -> dict:

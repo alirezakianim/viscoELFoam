@@ -330,7 +330,7 @@ def synthesise_child(
     # BATCH 79 (the Y gate's child only): options for scripts/y_gate/y_synth.py build_case, each planting ONE defect (split=, q0_scale=, last_k=, content=, ...)
     y_options: dict | None = None,
 ) -> None:
-    if spec.get("series") in ("y_mm", "y_mca"):      # y_mca (design 2026-11-12): the same chain on the measured-angle Y, the same log forms
+    if spec.get("series") in ("y_mm", "y_mca", "y_mcu"):      # y_mcu as y_mca; y_mca (design 2026-11-12): the same chain on the measured-angle Y, the same log forms
         assert not y_options, f"{spec['child_id']}: y_options is read only by the Y child"
         return synthesise_ymm_child(case, spec, exit_code=exit_code, short=short)
     if spec.get("series") == "s262_wideclot":
@@ -1393,9 +1393,9 @@ def _y_edit(c: dict, path: tuple, value) -> None:
 
 Y_GATE_REFUSALS = (
     ("y_gate block on another series", lambda c: c["series"]["s25_5a"].update({"y_gate": _y_series(c)["y_gate"]}),
-     "y_gate is read only for the Y series s25_ygate, s25_ys794, s25_ys850, s25_ys794_plug, s25_ys850_plug, s262_wideclot, y_mm, y_mca; here it would be silently inert"),
+     "y_gate is read only for the Y series s25_ygate, s25_ys794, s25_ys850, s25_ys794_plug, s25_ys850_plug, s262_wideclot, y_mm, y_mca, y_mcu; here it would be silently inert"),
     ("non_orthogonal_correctors on another series", lambda c: c["series"]["s25_5a"].update({"non_orthogonal_correctors": 2}),
-     "non_orthogonal_correctors is read only for the Y series s25_ygate, s25_ys794, s25_ys850, s25_ys794_plug, s25_ys850_plug, s262_wideclot, y_mm, y_mca; here it would be silently inert"),
+     "non_orthogonal_correctors is read only for the Y series s25_ygate, s25_ys794, s25_ys850, s25_ys794_plug, s25_ys850_plug, s262_wideclot, y_mm, y_mca, y_mcu; here it would be silently inert"),
     ("the Y series without non_orthogonal_correctors", lambda c: _y_edit(c, ("non_orthogonal_correctors",), None),
      "non_orthogonal_correctors is required by the Y series"),
     ("write_every_n_steps (the rev. 2.1 step schedule) on the Y child", lambda c: _s16(c, "B79_Y_GATE", write_every_n_steps=163),
@@ -4561,7 +4561,7 @@ def _s262_batch86_section() -> None:
     nbsel = importlib.util.module_from_spec(sp)
     sp.loader.exec_module(nbsel)
     batch, batches = nbsel.parse(nbsel.source_of(nbp))
-    assert batch == max(batches) == 88 and 86 in batches, (batch, max(batches))      # BATCH 88 (y_mca) is the newest (87, y_mm, before it); BATCH 86 stays in the notebook and its checks run unchanged
+    assert batch == max(batches) == 89 and 86 in batches, (batch, max(batches))      # BATCH 89 (y_mcu) is the newest (88, y_mca, before it) (87, y_mm, before it); BATCH 86 stays in the notebook and its checks run unchanged
     assert 85 not in nbsel.notebook_names(nbsel.launch_cell(nbp))["LAUNCHES"], "BATCH 85 is retired: it must not be launchable"
     assert batches[86].split() == S262_CHILDREN + S262_PROBES + S262_SOFT, batches[86]
     controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
@@ -4964,7 +4964,7 @@ YMM_DESIGN = "research/designs/2026-11-09-case-y-mm-clot.md"
 # Amendments 3 and 3.1 (lines 151-193, appended at the end: lines <= 149 are unchanged) are carried by MM_STEADY (its inlet, G1, the seed guard) and MM_GATE (C1 the 3 t_tr hold, C2 G3 at matched flow); MM_LT is byte-identical.
 YMM_LINES = {"MM_STEADY": ((63, 63), (65, 65), (121, 128), (151, 193)), "MM_GATE": ((63, 63), (67, 71), (121, 128), (151, 193)), "MM_LT": ((63, 63), (73, 89), (121, 128))}
 YMM_CHILDREN = ["MM_STEADY", "MM_GATE", "MM_LT"]
-YMM_STOCK_CHILDREN = ["MM_STEADY", "MCA_STEADY"]           # runs the stock foamRun: no phaseClotProperties, no clot dictionaries (MCA_STEADY: series y_mca, the same steady child)
+YMM_STOCK_CHILDREN = ["MM_STEADY", "MCA_STEADY", "MCU_STEADY"]           # runs the stock foamRun: no phaseClotProperties, no clot dictionaries (MCA_STEADY: series y_mca, the same steady child)
 YMM_SCRIPTS = Path(__file__).resolve().parent
 
 
@@ -5270,7 +5270,7 @@ def _ymm_batch87_section() -> None:
     sp.loader.exec_module(nbsel)
     nbp = S262_REPO / "notebooks" / "AM2020_main_case_colab.ipynb"
     batch, batches = nbsel.parse(nbsel.source_of(nbp))
-    assert batch == max(batches) == 88 and 87 in batches and 86 in batches, (batch, max(batches))      # BATCH 88 (y_mca) is the newest; BATCH 87 stays launchable
+    assert batch == max(batches) == 89 and 88 in batches and 87 in batches and 86 in batches, (batch, max(batches))      # BATCH 89 (y_mcu) is the newest; BATCH 87 stays launchable
     assert batches[87].split() == YMM_CHILDREN, batches[87]
     names = nbsel.notebook_names(nbsel.launch_cell(nbp))
     assert names["LAUNCHES"][87] == {1: ("MM_STEADY MM_GATE", 9.5), 2: ("MM_LT", 9.7)}, names["LAUNCHES"][87]    # launch 1 = 4.6 + 4.86 = 9.46 h of child wall time at the caps (Amendment 3.1 C1)
@@ -5390,23 +5390,24 @@ def _ymca_runner():
     return mod
 
 
-def _ymca_batch88_section() -> None:
+def _ymca_batch88_section(B: int = 88, kids: list = YMCA_CHILDREN) -> None:
+    """BATCH 88 (y_mca) or, with B 89 and YMCU_CHILDREN, BATCH 89 (y_mcu): the same two launches."""
     import importlib.util
     sp = importlib.util.spec_from_file_location("nbsel_ymca", S262_REPO / "scripts" / "check_notebook_batch_selector.py")
     nbsel = importlib.util.module_from_spec(sp)
     sp.loader.exec_module(nbsel)
     nbp = S262_REPO / "notebooks" / "AM2020_main_case_colab.ipynb"
     batch, batches = nbsel.parse(nbsel.source_of(nbp))
-    assert batch == max(batches) == 88 and 87 in batches, (batch, max(batches))
-    assert batches[88].split() == YMCA_CHILDREN, batches[88]
+    assert batch == max(batches) == 89 and 88 in batches and 87 in batches, (batch, max(batches))
+    assert batches[B].split() == kids, batches[B]
     names = nbsel.notebook_names(nbsel.launch_cell(nbp))
-    assert names["LAUNCHES"][88] == {1: ("MCA_STEADY MCA_GATE", 9.5), 2: ("MCA_S29", 9.7)}, names["LAUNCHES"][88]    # launch 1 = 4.6 + 4.86 = 9.46 h; launch 2 = wall_budget_h 9.72
-    assert 88 in names["ONE_CORE_BATCHES"] and names["LAUNCH_CONCURRENCY"][88] == 1, "BATCH 88 must run on the 1-core runtime"
-    launch_filters_generate(nbsel, 88, filtered_generation)
+    assert names["LAUNCHES"][B] == {1: (" ".join(kids[:2]), 9.5), 2: (kids[2], 9.7)}, names["LAUNCHES"][B]    # launch 1 = 4.6 + 4.86 = 9.46 h; launch 2 = wall_budget_h 9.72
+    assert B in names["ONE_CORE_BATCHES"] and names["LAUNCH_CONCURRENCY"][B] == 1, f"BATCH {B} must run on the 1-core runtime"
+    launch_filters_generate(nbsel, B, filtered_generation)
     records = nbsel.check_launches(nbsel.launch_cell(nbp), CASE / "constant" / "mainCaseControls.json", 72)
-    by = {(r["launch"], r.get("variant", "cold")): r for r in records if r["batch"] == 88}
+    by = {(r["launch"], r.get("variant", "cold")): r for r in records if r["batch"] == B}
     assert sorted(by) == [(1, "cold"), (2, "cold"), (2, "restart")], sorted(by)
-    want = {1: ["MCA_STEADY", "MCA_GATE"], 2: ["MCA_S29"]}
+    want = {1: kids[:2], 2: kids[2:]}
     for (n, variant_), rec in by.items():
         a = rec["argv"]
         assert rec["children"] == want[n] and a[a.index("--only") + 1].split() == want[n], (n, variant_, rec["children"], a)
@@ -5418,7 +5419,7 @@ def _ymca_batch88_section() -> None:
     assert any("ONLY AFTER" in ln.upper() and "READY ON LAUNCH 1" in ln.upper() for ln in by[(2, "cold")]["printed"]), "launch 2 does not print that it starts only after launch 1 is READY"
     # the BATCH 88 branch of the notebook's own launch_plan, each refusal on its own
     fn = nbsel.launch_functions(nbsel.launch_cell(nbp))
-    plan = lambda lnum, restart="", seed="": fn["launch_plan"](88, lnum, names["BATCHES"], names["LAUNCHES"], names["REFERENCE_LIBRARY_BY_BATCH"], names["REFERENCE_LIBRARY_BY_LAUNCH"], 1, say=lambda _l: None,
+    plan = lambda lnum, restart="", seed="": fn["launch_plan"](B, lnum, names["BATCHES"], names["LAUNCHES"], names["REFERENCE_LIBRARY_BY_BATCH"], names["REFERENCE_LIBRARY_BY_LAUNCH"], 1, say=lambda _l: None,
                                                                one_core={"batches": names["ONE_CORE_BATCHES"], "threads": 1}, restart_from=restart, seed_from=seed)
     for label, args, frag in (("launch 1 with a seed", (1, "", "s.tar.gz"), "launch 1 is a cold start"), ("launch 1 restarted", (1, "r.tar.gz", ""), "launch 1 is a cold start"),
                               ("launch 2 with neither", (2, "", ""), "EXACTLY ONE of SEED_FROM"), ("launch 2 with both", (2, "r.tar.gz", "s.tar.gz"), "EXACTLY ONE of SEED_FROM"),
@@ -5428,14 +5429,14 @@ def _ymca_batch88_section() -> None:
         except ValueError as error:
             assert frag in str(error), (label, str(error))
         else:
-            raise AssertionError(f"BATCH 88 {label}: launch_plan accepted it")
-    print("   ymca batch88: the newest batch is 88 (87 stays launchable); launches {1: MCA_STEADY MCA_GATE 9.5 h, 2: MCA_S29 9.7 h} on the 1-core runtime; launch 1 cold, launch 2 session 1 "
+            raise AssertionError(f"BATCH {B} {label}: launch_plan accepted it")
+    print(f"   batch{B}: the newest batch is 89 (87, 88 stay launchable); launches {{1: {kids[0]} {kids[1]} 9.5 h, 2: {kids[2]} 9.7 h}} on the 1-core runtime; launch 1 cold, launch 2 session 1 "
           "--seed-from, later sessions --restart-from; 5 launch_plan refusals shown; each filter generates by itself")
 
 
-def _ymca_frames_section() -> None:
+def _ymca_frames_section(cid: str = "MCA_S29") -> None:
     with tempfile.TemporaryDirectory(prefix="ymca-frames-") as tmp:
-        case = _ymca_generated("MCA_S29", Path(tmp))
+        case = _ymca_generated(cid, Path(tmp))
         text = (case / "system" / "controlDict").read_text()
     assert ymca_frame_defects(text) == [], ymca_frame_defects(text)
     assert "writeInterval   0.0011;" in text, "MCA_S29's movie interval is not Amendment 1.1's 1.1e-3 s"
@@ -5444,10 +5445,11 @@ def _ymca_frames_section() -> None:
                              ("the movie starting at 0.005 s", text.replace("startTime       0;\n        endTime         0.048400001;", "startTime       0.005;\n        endTime         0.048400001;"), [0.0022, 0.0044])):
         got = ymca_frame_defects(bad)
         assert got == want, (label, got)
-    print(f"   ymca frames: MCA_S29's written controlDict writes U at every MM_LT frame time 0.0022 k, k = 1..{YMCA_MM_LT_FRAMES}; 3 planted schedules refused")
+    print(f"   frames: {cid}'s written controlDict writes U at every MM_LT frame time 0.0022 k, k = 1..{YMCA_MM_LT_FRAMES}; 3 planted schedules refused")
 
 
-def _ymca_seed_section() -> None:
+def _ymca_seed_section(kids: list = YMCA_CHILDREN, n_want: int = 140250) -> None:
+    """y_mca's seed replay or, with YMCU_CHILDREN and 142,860, y_mcu's; both also refuse a gate that exited 136 (OI-108)."""
     import os
     runner = _ymca_runner()
     starter = YMM_SCRIPTS / "y_gate" / "y_mm_start.py"
@@ -5455,10 +5457,10 @@ def _ymca_seed_section() -> None:
     try:
         with tempfile.TemporaryDirectory(prefix="ymca-seed-") as tmp:
             tmp = Path(tmp)
-            case = _ymca_generated("MCA_S29", tmp / "gen")
+            case = _ymca_generated(kids[2], tmp / "gen")
             controls = tmp / "gen" / "mainCaseControls.json"
             n = int(json.loads((case / "constant" / "yGate.json").read_text())["mesh"]["counts"]["nCells"])
-            assert n == 140250, n
+            assert n == n_want, n
             dims = {f: re.search(r"(?m)^\s*dimensions\s+(\[[^\]]*\])\s*;", (case / "0" / f).read_text()).group(1) for f in ("U", "p")}
             # what the initialiser writes before y_mm_start in Allrun: 0/c (c < 0 in the clot) and its summary
             solid = 17
@@ -5467,28 +5469,29 @@ def _ymca_seed_section() -> None:
             (case / "postProcessing" / "initialisation").mkdir(parents=True)
             (case / "postProcessing" / "initialisation" / "summary.json").write_text(json.dumps({"solid_cells": solid}))
 
-            def gate_tarball(name: str, child: str, cells: int) -> Path:
+            def gate_tarball(name: str, child: str, cells: int, code: str = "0") -> Path:
                 tree = tmp / name / child
                 _ymca_full_write(tree / "0.0174", "0.0174", 1350, cells, dims["U"], dims["p"])
                 (tree / "log.phaseClotAxisymmetricFluid").write_text("End\n")
+                (tree / "run-exit-code.txt").write_text(code + "\n")                 # OI-108: y_mm_start refuses a gate seed that did not exit 0
                 tb = tmp / f"case-after-run-{name}.tar.gz"
                 _ymca_tar(tb, f"case-after-run-{name}", tree, child)
                 return tb
-            good = gate_tarball("L1", "MCA_GATE", n)
-            assert runner.stage_seed("", False, ["MCA_STEADY", "MCA_GATE", "MCA_S29"], controls, starter, tmp / "none") is None, "launch 1 needs no external seed"
-            rec = runner.stage_seed(str(good), False, ["MCA_S29"], controls, starter, tmp / "seed")
+            good = gate_tarball("L1", kids[1], n)
+            assert runner.stage_seed("", False, list(kids), controls, starter, tmp / "none") is None, "launch 1 needs no external seed"
+            rec = runner.stage_seed(str(good), False, [kids[2]], controls, starter, tmp / "seed")
             assert rec is not None and os.environ["AM2020_SEED_FROM"] == str(tmp / "seed"), rec
             r = subprocess.run([sys.executable, "-B", str(starter), str(case), "--source", os.environ["AM2020_SEED_FROM"]], capture_output=True, text=True)
             assert r.returncode == 0, f"y_mm_start.py on MCA_S29 exit {r.returncode}: {(r.stdout + r.stderr)[-400:]}"
             out = json.loads((case / "postProcessing" / "mmStart.json").read_text())
-            assert out["seed_child"] == "MCA_GATE" and out["source_time"] == "0.0174" and out["nCells"] == n and out["Vs"]["clot_cells_c_lt_0"] == solid, out
-            assert "List<vector>\n140250\n(\n(0.25 0.0125 0)\n" in (case / "0" / "U").read_text(), "0/U does not hold the gate's statement"
+            assert out["seed_child"] == kids[1] and out["source_time"] == "0.0174" and out["nCells"] == n and out["Vs"]["clot_cells_c_lt_0"] == solid, out
+            assert f"List<vector>\n{n_want}\n(\n(0.25 0.0125 0)\n" in (case / "0" / "U").read_text(), "0/U does not hold the gate's statement"
             os.environ.pop("AM2020_SEED_FROM", None)
             # negatives, each on its own
             for label, call, frag in (
-                    ("no seed for MCA_S29 alone", lambda: runner.stage_seed("", False, ["MCA_S29"], controls, starter, tmp / "n1"), "seeded from ['MCA_GATE']"),
-                    ("a y_mm launch-1 tarball (MM_GATE, not MCA_GATE)", lambda: runner.stage_seed(str(gate_tarball("YMM", "MM_GATE", 138770)), False, ["MCA_S29"], controls, starter, tmp / "n2"), "Y_MM seed"),
-                    ("a seed together with a restart", lambda: runner.stage_seed(str(good), True, ["MCA_S29"], controls, starter, tmp / "n3"), "--seed-from together with --restart-from")):
+                    ("no seed for MCA_S29 alone", lambda: runner.stage_seed("", False, [kids[2]], controls, starter, tmp / "n1"), f"seeded from ['{kids[1]}']"),
+                    ("a y_mm launch-1 tarball (MM_GATE, not MCA_GATE)", lambda: runner.stage_seed(str(gate_tarball("YMM", "MM_GATE", 138770)), False, [kids[2]], controls, starter, tmp / "n2"), "Y_MM seed"),
+                    ("a seed together with a restart", lambda: runner.stage_seed(str(good), True, [kids[2]], controls, starter, tmp / "n3"), "--seed-from together with --restart-from")):
                 try:
                     call()
                 except RuntimeError as error:
@@ -5496,15 +5499,18 @@ def _ymca_seed_section() -> None:
                 else:
                     raise AssertionError(f"stage_seed accepted {label}")
             os.environ.pop("AM2020_SEED_FROM", None)
-            runner.stage_seed(str(gate_tarball("SMALL", "MCA_GATE", 138770)), False, ["MCA_S29"], controls, starter, tmp / "n4")
+            runner.stage_seed(str(gate_tarball("SMALL", kids[1], 138770)), False, [kids[2]], controls, starter, tmp / "n4")
             r = subprocess.run([sys.executable, "-B", str(starter), str(case), "--source", str(tmp / "n4")], capture_output=True, text=True)
-            assert r.returncode == 3 and "List<vector> 138770, the case needs List<vector> 140250" in r.stdout, (r.returncode, r.stdout[-300:])
+            assert r.returncode == 3 and f"List<vector> 138770, the case needs List<vector> {n_want}" in r.stdout, (r.returncode, r.stdout[-300:])
+            runner.stage_seed(str(gate_tarball("E136", kids[1], n, code="136")), False, [kids[2]], controls, starter, tmp / "n5")      # OI-108: an intact full write of a gate that exited 136
+            r = subprocess.run([sys.executable, "-B", str(starter), str(case), "--source", str(tmp / "n5")], capture_output=True, text=True)
+            assert r.returncode == 2 and "exited with code '136'" in r.stdout, ("a gate seed that exited 136 is not refused (OI-108)", r.returncode, r.stdout[-300:])
     finally:
         os.environ.pop("AM2020_SEED_FROM", None)
         if saved is not None:
             os.environ["AM2020_SEED_FROM"] = saved
-    print("   ymca seed: stage_seed + y_mm_start.py seed MCA_S29 from MCA_GATE's 0.0174 full write (140,250 cells, Vs in the 17 clot cells) up to the solver; "
-          "no seed, a y_mm tarball, seed + restart and a 138,770-cell gate are each refused")
+    print(f"   seed: stage_seed + y_mm_start.py seed {kids[2]} from {kids[1]}'s 0.0174 full write ({n_want:,} cells, Vs in the 17 clot cells) up to the solver; "
+          "no seed, a y_mm tarball, seed + restart, a 138,770-cell gate and a gate that exited 136 are each refused")
 
 
 def _ymca_restart_section() -> None:
@@ -5576,6 +5582,23 @@ def ymca_checks(only: str | None = None) -> None:
         fn()
         ran += 1
     assert ran, f"no BATCH 88 section named {only!r}"
+
+
+# Run alone: python3 -B -c "import dry_run; dry_run.ymcu_checks('<section>')"   (sections: batch89, frames, seed)
+# Y_MCU (design 2026-11-12-case-y-mcu-unequal-daughters.md + Amendment 1; docket 20261112-1500 case-engineer 05): BATCH 88's sections on BATCH 89 (MCU_STEADY, MCU_GATE, MCU_S29;
+# 142,860 cells); the seed replay also refuses a gate that exited 136 (OI-108). The restart replay is y_mca's (the same restart_driver path, schedule and dictionaries but the mesh).
+YMCU_CHILDREN = ["MCU_STEADY", "MCU_GATE", "MCU_S29"]
+
+
+def ymcu_checks(only: str | None = None) -> None:
+    sections = (("batch89", lambda: _ymca_batch88_section(89, YMCU_CHILDREN)), ("frames", lambda: _ymca_frames_section("MCU_S29")), ("seed", lambda: _ymca_seed_section(YMCU_CHILDREN, 142860)))
+    ran = 0
+    for name, fn in sections:
+        if only is not None and only != name:
+            continue
+        fn()
+        ran += 1
+    assert ran, f"no BATCH 89 section named {only!r}"
 
 
 # ---- S27 (research/designs/2026-10-20-S27-ghost-network.md rev. 2 + 2.1 + the CE's E ruling R-E1..R-E3, APPROVED by Alireza 2026-10-20;
@@ -5797,14 +5820,14 @@ def s23_generator_negatives(only: str | None = None) -> None:
         # the legacy children (every child outside the S25 5a series, whose six children (two smoke, the RT-1 pair, BATCH 78's RT-1 pair) state S_t = 25/3 on purpose)
         # (B79_Y_GATE is the 49th child: series s25_ygate, the 5a dictionary at S_t = 25/3 on the Y mesh, so it is outside "legacy" too)
         # (the 6 symmetric-Y children, series s25_ys794 / s25_ys850 / s25_ys794_plug / s25_ys850_plug, are likewise the 5a dictionary at S_t = 25/3 on the f = 2 Y meshes)
-        legacy = [c for c in every if json.loads((root / "runs" / c / "child.json").read_text())["series"] not in ("s25_5a", "s25_ygate", "s25_ys794", "s25_ys850", "s25_ys794_plug", "s25_ys850_plug", "s262_wideclot", "y_mm", "y_mca")]
+        legacy = [c for c in every if json.loads((root / "runs" / c / "child.json").read_text())["series"] not in ("s25_5a", "s25_ygate", "s25_ys794", "s25_ys850", "s25_ys794_plug", "s25_ys850_plug", "s262_wideclot", "y_mm", "y_mca", "y_mcu")]
         # (the 3 BATCH 87 children, series y_mm: MM_STEADY (stock foamRun, no phaseClotProperties), MM_GATE and MM_LT (the clot solver at the derived time_scale 0.6662239929), 71 + 3 = 74, are outside "legacy" too)
         # (the 8 S26 smoke children, BATCH 84, are the same 5a and Y dictionaries at S_t = 25/3: the count is the list's, never a spelt number,
         # which went stale at "- 14" when they were added and stopped the S26 release's dry run)
         # (the 6 BATCH 86 wide-clot children, series s262_wideclot, are likewise the 5a dictionary at S_t = 25/3 on the f = 1 YS794 mesh; they sort between "S26_..." and "Y80_..." ('W' < 'Y'). S28's 2 restart probes
         # W_RS_281 is the same series and sorts after W_GATE_35 ('R' > 'G'); W_281_SOFT sorts after W_281 ('_' > end of string). W_35 and W_RS_35 were removed 2026-10-21. BATCH 85's 7 S261_* children,
         # series s261_smoke, were retired from this list with the controls, release cc301b39)
-        non_legacy = ["B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "MCA_GATE", "MCA_S29", "MCA_STEADY", "MM_GATE", "MM_LT", "MM_STEADY", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
+        non_legacy = ["B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "MCA_GATE", "MCA_S29", "MCA_STEADY", "MCU_GATE", "MCU_S29", "MCU_STEADY", "MM_GATE", "MM_LT", "MM_STEADY", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
                       "S26_5a_B", "S26_5a_C", "S26_DN_B79", "S26_RT_5a_A", "S26_RT_5a_B", "S26_RT_5a_INJ", "S26_Y81_FULL", "S26_Y81_HALF",
                       "W_281", "W_281_SOFT", "W_DRY_281", "W_DRY_35", "W_GATE_281", "W_GATE_35", "W_RS_281",
                       "Y80_RT86_B", "Y80_RT_A", "Y80_RT_B", "Y80_YS794_FLOW", "Y80_YS850_FLOW", "Y81_YS794_PLUG", "Y81_YS850_PLUG"]
@@ -5812,8 +5835,8 @@ def s23_generator_negatives(only: str | None = None) -> None:
         assert all("\ntimeScale 1.0;\n" in props(c) for c in legacy), "a child's dictionary lacks timeScale 1.0"
         assert all(json.loads((root / "runs" / c / "child.json").read_text())["time_scale"] == 1.0 for c in legacy)
         assert [c for c in every if c not in legacy] == non_legacy
-        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy if c not in YMM_CHILDREN + YMCA_CHILDREN)
-        assert all("\ntimeScale 0.6662239929172198;\n" in props(c) for c in ("MM_GATE", "MM_LT", "MCA_GATE", "MCA_S29")) and not any((root / "runs" / c / "constant" / "phaseClotProperties").exists() for c in YMM_STOCK_CHILDREN), "the y_mm / y_mca children's time_scale / the steady children's missing dictionary"
+        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy if c not in YMM_CHILDREN + YMCA_CHILDREN + YMCU_CHILDREN)
+        assert all("\ntimeScale 0.6662239929172198;\n" in props(c) for c in ("MM_GATE", "MM_LT", "MCA_GATE", "MCA_S29", "MCU_GATE", "MCU_S29")) and not any((root / "runs" / c / "constant" / "phaseClotProperties").exists() for c in YMM_STOCK_CHILDREN), "the y_mm / y_mca children's time_scale / the steady children's missing dictionary"
         # THE SYMMETRIC Y (design 2026-10-14-case-symmetric-y-plug.md rev. 2.1; case-engineer 27 and 27b): the schedule and the shared dictionaries, read off the generated files
         _ys = lambda cid, f: (root / "runs" / cid / f).read_text()
         _top = lambda cid: re.sub(r"(?s)functions.*", "", _ys(cid, "system/controlDict"))
@@ -7127,7 +7150,8 @@ S21_GENERATOR_NEGATIVES = (
 # design 2026-10-21-case-w281-soft.md (case-engineer 05): W_35 and W_RS_35 REMOVED from the controls (C1: the series cap of 8.0 GiB counts every child) and W_281_SOFT added: 72 - 2 + 1 = 71.
 # Y_MM (case-engineer 11/13, design 2026-11-09-case-y-mm-clot.md): + MM_STEADY, MM_GATE, MM_LT (series y_mm): 71 + 3 = 74 (generate_cases: "generated 74 main-case children").
 # Y_MCA (case-engineer 05/07, design 2026-11-12-case-y-mca-stiff-clot.md): + MCA_STEADY, MCA_GATE, MCA_S29 (series y_mca): 74 + 3 = 77 ("generated 77 main-case children").
-KEPT_CHILDREN = 77
+# Y_MCU (docket 20261112-1500 case-engineer 05): + MCU_STEADY, MCU_GATE, MCU_S29 (series y_mcu): 77 + 3 = 80.
+KEPT_CHILDREN = 80
 
 
 def s21_generator_negatives() -> None:
@@ -7405,6 +7429,7 @@ def main() -> int:
     run_direct("s262_wideclot_scorer_mesh_rows_generator_pins_restart_and_launches", s262_checks)
     run_direct("ymm_units_scoring_mesh_start_generator_negatives_expectation_batch87_and_runner", ymm_checks)
     run_direct("ymca_batch88_frames_seed_and_restart_replays", ymca_checks)
+    run_direct("ymcu_batch89_frames_and_seed_replays", ymcu_checks)
     run_direct("s27_kernel_tests_e_keys_parse_and_g3_refusals", s27_checks)
 
 
@@ -8237,7 +8262,7 @@ def main() -> int:
         # carries --mkl-threads 1 and NO --mkl-cbwr, design section 12.1), and that filter generates by itself, as the cell hands it to Allrun.
         argvs = nbsel.check_one_core(nbsel.launch_cell(
             Path(__file__).resolve().parents[3] / "notebooks" / "AM2020_main_case_colab.ipynb"), nbsel.CONTROLS)
-        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88], sorted(argvs)   # 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot; 87: the mm-scale Y
+        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89], sorted(argvs)   # 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot; 87: the mm-scale Y
         filt = ["P73_G4_r3_40"]
         rc, built, last = _filtered_generation(filt)
         assert rc == 0, f"the 1-core stand-in filter was refused: {last}"
