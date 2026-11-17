@@ -40,6 +40,7 @@ import argparse
 import ast
 import contextlib
 import io
+import decimal
 import json
 import re
 import sys
@@ -110,12 +111,15 @@ ONE_CORE_SESSIONS = {76: {1: ("B76_OFF_A",), 2: ("B76_OFF_B",),
                    88: {1: ("MCA_STEADY", "MCA_GATE"), 2: ("MCA_S29",)},
                    # BATCH 89, the 29.3 kPa clot at the unequal-daughter Y (design 2026-11-12-case-y-mcu-unequal-daughters.md + Amendment 1): BATCH 88's two launches. Launch 1 = MCU_STEADY then MCU_GATE (cold only);
                    # launch 2 = the MCU_S29 chain (RESTART_OPTIONAL and SEED_LAUNCHES), ONLY AFTER /debug-run SAYS READY ON LAUNCH 1 and MCA_S29 has been scored.
-                   89: {1: ("MCU_STEADY", "MCU_GATE"), 2: ("MCU_S29",)}}
+                   89: {1: ("MCU_STEADY", "MCU_GATE"), 2: ("MCU_S29",)},
+                   # BATCH 90, the S32 restart probes (design 2026-11-16-S32-conservative-network-force.md section 7.1; docket research/investigations/20261116-2150-case-s32-restart-probes/): TWO launches, each ONE restart probe child (PROBE_LAUNCHES), each its own Colab runtime,
+                   # RESTART_FROM = the old MCA_S29 session 1's tarball; no cold launch at all.
+                   90: {1: ("MCA_RS_A",), 2: ("MCA_RS_B",)}}
 # SESSION_SHARERS: two children that MUST run in the SAME cold launch (one Colab session, hence one CPU by construction): BATCH 83's continuous arm and the restarted arm's leg 1 (BATCH 82 was VOID because leg 1 ran on an AMD EPYC and
 # the continuous arm, run in another session, on an Intel Xeon). Each must be in exactly one cold launch, the same one; a restart launch is not a cold launch.
 SESSION_SHARERS = {83: ("Y80_RT_A", "Y80_RT86_B")}
 ONE_CORE_ONE_SESSION = (78, 79)
-ONE_CORE_LIBRARY_LAUNCHES = {76: {1: ["baseline"], 2: [], 3: []}, 78: {1: ["baseline"]}, 79: {1: []}, 80: {1: [], 2: []}, 81: {1: [], 2: []}, 82: {1: [], 2: []}, 83: {1: [], 2: []}, 84: {1: [], 2: []}, 86: {1: [], 3: [], 4: [], 6: []}, 87: {1: [], 2: []}, 88: {1: [], 2: []}, 89: {1: [], 2: []}}
+ONE_CORE_LIBRARY_LAUNCHES = {76: {1: ["baseline"], 2: [], 3: []}, 78: {1: ["baseline"]}, 79: {1: []}, 80: {1: [], 2: []}, 81: {1: [], 2: []}, 82: {1: [], 2: []}, 83: {1: [], 2: []}, 84: {1: [], 2: []}, 86: {1: [], 3: [], 4: [], 6: []}, 87: {1: [], 2: []}, 88: {1: [], 2: []}, 89: {1: [], 2: []}, 90: {1: [], 2: []}}
 # A launch that IS a restart (the runner's --restart-from, RESTART_FROM in the notebook): its children are children of an EARLIER launch of the same batch, so it is exempt from "the launches partition the batch".
 # The notebook's own RESTART_LAUNCHES (inside the launch_plan block, where launch_plan reads it) must be this dict.
 RESTART_LAUNCHES = {80: (2,), 82: (2,), 83: (2,)}
@@ -125,7 +129,7 @@ RETIRED_LAUNCHES = {86: (2, 5)}
 # S28 R5, PROBE_LAUNCHES: the launches that are a RESTART PROBE (BATCH 86 launch 4). Unlike RESTART_LAUNCHES their children are NEW children of the batch (they partition it) that restart ANOTHER session's tarball (the S27 cold run's) for 50 steps;
 # launch_plan REFUSES them cold (RESTART_FROM empty), and the printed lines must carry the numbers the CONTROLS derive (the source child, the restart index, the stop step) and the order "launches 3 and 6 only after the probe passes".
 # The notebook's own PROBE_LAUNCHES (inside the launch_plan block) must be this dict.
-PROBE_LAUNCHES = {86: (4,)}
+PROBE_LAUNCHES = {86: (4,), 90: (1, 2)}
 # STAGED batches (BATCH 81): built into the notebook's BATCHES but NOT selectable as the default. `BATCH` must name the newest entry that is NOT staged, and no staged batch may be the default; a staged batch is packaged
 # only after the batch before it has returned READY (design section 5), so a package built from this notebook cannot start it. The notebook's own STAGED_BATCHES literal must be this tuple (a notebook that empties it
 # would let the newest entry be selected silently, or leave BATCH = 83 refused as stale).
@@ -139,6 +143,7 @@ SEED_LAUNCHES = {87: (2,), 88: (2,), 89: (2,)}
 # RETIRED: the batches whose children left the live controls (BATCH 85, the S26.1 smoke: its S261_* children were removed, DECISIONS 2026-10-19). The notebook's RETIRED_BATCHES must name exactly these; the children are DERIVED from the notebook's own
 # BATCHES entry (not spelt here), and none may be in the controls; a retired batch is in no live table and launch_plan refuses it.
 RETIRED = (85,)
+S32_PROBE_BATCH = 90   # the S32 restart probes: two launches, one probe child each, derived from the controls (check_s32_probes)
 WIDE_BATCH = 86      # the wide clot in the Y without friction: its gate / dry-run / chain split is derived from the controls (check_wide_batch)
 WIDE_CHAIN_LAUNCHES = (3, 6)      # the production chains in the controls' order of modulus (W_281, then its 10x softer child W_281_SOFT); the probe is launch 4
 RESTART_ASSEMBLY = "(['--restart-from', RESTART_FROM] if RESTART_FROM else [])"      # how the notebook appends the flag after launch_plan; the restarted builds below mirror it
@@ -464,6 +469,7 @@ def check_launches(cell: str, controls: Path = CONTROLS, selected: int | None = 
                 restarted.append({"batch": b, "launch": lnum, "children": rplan["only"].split(), "hours": rplan["hours"], "library_passed": passed, "argv": rargv, "printed": rlines, "variant": "restart"})
     records.extend(restarted)
     check_wide_batch(records, controls, batches, launches)
+    check_s32_probes(records, controls, batches, launches)
     # S25 BATCH 76: three sessions, their children in the order they run, the baseline library on launch 1 only
     for b, sessions in ONE_CORE_SESSIONS.items():
         if b not in batches:
@@ -592,6 +598,35 @@ def check_wide_batch(records: list, controls: Path, batches: dict, launches: dic
         raise LaunchError(f"BATCH {WIDE_BATCH} launch {WIDE_CHAIN_LAUNCHES[1]} ({soft}) prints the W_281 order (R8 is W_281's: A4 is its stop rule; the soft child has A4s, A4s', A4s'')")
 
 
+def check_s32_probes(records: list, controls: Path, batches: dict, launches: dict) -> None:
+    """BATCH 90 (the S32 restart probes, docket 20261116-2150-case-s32-restart-probes). Its launches are the controls' restart-probe children of the series y_mca, one each, in the controls' order, each a PROBE launch (never a cold one);
+    every number a launch prints is DERIVED from its controls entry (the source child, the write's index, the restart time, the stop step, the FAIL median), its hours are the child's own wall budget, and it says the long run waits for the CE."""
+    b = S32_PROBE_BATCH
+    if b not in launches:
+        return
+    kids = {c["child_id"]: c for c in json.loads(controls.read_text())["children"] if c.get("child_id")}
+    probes = [i for i, c in kids.items() if c.get("series") == "y_mca" and c.get("restart_source_child") is not None]
+    mine = {r["launch"]: r for r in records if r["batch"] == b and r.get("variant") == "probe"}
+    if sorted(mine) != [1, 2] or len(probes) != 2 or any(r["launch"] in (1, 2) for r in records if r["batch"] == b and r.get("variant", "cold") != "probe"):
+        raise LaunchError(f"BATCH {b}: probe launches {sorted(mine)} and probe children {probes}; the decision is launches 1 and 2, one restart probe child each, and no cold or restarted variant of either")
+    for lnum, want in zip((1, 2), probes):
+        r, k = mine[lnum], kids[want]
+        run = re.search(r"\b(\d{8}-\d{6})\b", k["_every_number_and_its_source"]["restart_source_child"])
+        ms = re.search(r"full write at ([0-9.]+) s \(uniform/time index", k["role"])
+        fail = re.search(r"diluteMaxSlip` over the 75 steps above ([0-9.]+) mm/s", k["_what_a_failing_run_looks_like"])
+        if r["children"] != [want] or run is None or ms is None or fail is None:
+            raise LaunchError(f"BATCH {b} launch {lnum} runs {r['children']}, the restart probe {want}; its controls entry must name the old run id, the restart time and the FAIL median ({run}, {ms}, {fail})")
+        if k["stop_after_step"] != k["restart_source_index"] + k["restart_probe_steps"] or k["restart_probe_steps"] != 75 or kids[k["restart_source_child"]].get("stop_after_step") is not None:
+            raise LaunchError(f"BATCH {b}: {want}'s stop_after_step {k['stop_after_step']} is not restart_source_index {k['restart_source_index']} + 75 (or its source is a dry run)")
+        if abs(r["hours"] - k["wall_budget_h"]) > 1e-9:
+            raise LaunchError(f"BATCH {b} launch {lnum}: hours {r['hours']} is not the probe's wall_budget_h {k['wall_budget_h']} (its own backstop)")
+        t = "\n".join(l for l in r["printed"] if not l.startswith("Batch "))
+        for needle in (f"the {want} RESTART PROBE", f"the case-after-run tarball of the old run {run.group(1)}", f"restarts {k['restart_source_child']} from its full write at {format((decimal.Decimal(ms.group(1)) * 1000).normalize(), 'f')} ms (uniform/time index {k['restart_source_index']}",
+                       f"stop_after_step {k['stop_after_step']}", "LAUNCHED ONLY AFTER THE CE READS BOTH PROBES", "label carrier; FAIL above 37 of 75", "FAIL above 10 times the old run"):
+            if needle not in t:
+                raise LaunchError(f"BATCH {b} launch {lnum} does not print {needle!r} (derived from the controls); it prints {r['printed']}")
+
+
 def check_one_core(cell: str, controls: Path = CONTROLS, concurrency: int = 1) -> dict:
     """S25 (the 1-core runtime batches). BATCHES has no entry for batch 76/77 until its children exist, so the
     mechanism is exercised on a SYNTHETIC entry that names an existing child: the notebook's own launch_plan for
@@ -613,8 +648,9 @@ def check_one_core(cell: str, controls: Path = CONTROLS, concurrency: int = 1) -
         batches = {b: (child, 7.5, "S25 synthetic 1-core entry")}
         lines: list = []
         try:
-            chain = {b: {1: (child, 7.5), 2: (child, 7.5)}} if b in RESTART_OPTIONAL else {}      # a chain batch (BATCH 81) is refused without its LAUNCHES entry
-            plan = fn["launch_plan"](b, 1, batches, chain, {}, {}, concurrency, say=lines.append, one_core=one_core)
+            probe1 = 1 in PROBE_LAUNCHES.get(b, ())      # S32 (BATCH 90): launch 1 is a restart probe, refused without its RESTART_FROM
+            chain = {b: {1: (child, 7.5), 2: (child, 7.5)}} if b in RESTART_OPTIONAL or probe1 else {}      # a chain batch (BATCH 81) is refused without its LAUNCHES entry
+            plan = fn["launch_plan"](b, 1, batches, chain, {}, {}, concurrency, say=lines.append, one_core=one_core, restart_from=FAKE_RESTART if probe1 else "")
         except ValueError as error:
             raise LaunchError(f"BATCH {b} (1-core): the notebook refuses it: {error}")
         argv = fn["runner_argv"]("/content/project/cases/AM2020_planar_mural_detachment/scripts/run_main_case_colab.py",
@@ -1061,7 +1097,7 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 72) -> list:
         ("launch_plan stops refusing a cold restart probe", lambda: check_launches(
             _replace_all(cell, "            if not restart_from:\n                raise ValueError(f'BATCH 86 launch {launch} is a RESTART PROBE", "            if False:\n                raise ValueError(f'BATCH 86 launch {launch} is a RESTART PROBE", 1), controls, selected), "ACCEPTED it with RESTART_FROM empty"),
         ("the notebook's PROBE_LAUNCHES is emptied (the probes would be run cold or refused their tarball)", lambda: check_launches(
-            _replace_all(cell, "PROBE_LAUNCHES = {86: (4,)}", "PROBE_LAUNCHES = {}", 1), controls, selected), "PROBE_LAUNCHES"),
+            _replace_all(cell, "PROBE_LAUNCHES = {86: (4,), 90: (1, 2)}", "PROBE_LAUNCHES = {}", 1), controls, selected), "PROBE_LAUNCHES"),
         ("the probe of W_281 prints a stop step that is not restart_source_index + 50", lambda: check_launches(
             _replace_all(cell, "2771, 2821)", "2771, 2831)", 1), controls, selected), "stop_after_step 2821"),
         ("the probe of W_281 prints a restart index that is not the controls'", lambda: check_launches(
@@ -1082,6 +1118,27 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 72) -> list:
             _replace_all(cell, "S28 R5: ONLY AFTER THE CE READS LAUNCH 4 (the W_RS_281 restart probe) AND IT PASSES - a FAILING probe STOPS S28", "", 1), controls, selected), "only after the CE reads launch 4"),
         ("a probe whose stop_after_step is not restart_source_index + 50 in the controls", lambda: check_launches(
             cell, _controls_edit_child(controls, "W_RS_281", stop_after_step=2822), selected), "is not restart_source_index"),
+        # S32: the restart probes (BATCH 90), two launches
+        ("BATCH 90 launch 1 (a restart probe) run COLD", lambda: fn_launch80(cell, 1, controls, batch=90), "needs RESTART_FROM"),
+        ("BATCH 90 launch 2 (a restart probe) run COLD", lambda: fn_launch80(cell, 2, controls, batch=90), "needs RESTART_FROM"),
+        ("launch_plan stops refusing a cold BATCH 90 probe", lambda: check_launches(
+            _replace_all(cell, "        if not restart_from:\n            raise ValueError(f'BATCH 90 launch {launch} is a RESTART PROBE", "        if False:\n            raise ValueError(f'BATCH 90 launch {launch} is a RESTART PROBE", 1), controls, selected), "ACCEPTED it with RESTART_FROM empty"),
+        ("BATCH 90 probe A prints a stop step that is not restart_source_index + 75", lambda: check_launches(
+            _replace_all(cell, "1380, 1455)", "1380, 1465)", 1), controls, selected), "stop_after_step 1455"),
+        ("BATCH 90 probe A prints a restart index that is not the controls'", lambda: check_launches(
+            _replace_all(cell, "1380, 1455)", "1381, 1455)", 1), controls, selected), "uniform/time index 1380"),
+        ("BATCH 90 probe B prints the wrong restart time", lambda: check_launches(
+            _replace_all(cell, "'41.96454448', 2222", "'41.9645', 2222", 1), controls, selected), "at 41.96454448 ms"),
+        ("BATCH 90 probes name another run's tarball", lambda: check_launches(
+            _replace_all(cell, "'MCA_S29', '20261112-220330', '24.2'", "'MCA_S29', '20261113-112341', '24.2'", 1), controls, selected), "the old run 20261112-220330"),
+        ("BATCH 90 launch 1 priced above the probe's backstop", lambda: check_launches(
+            _replace_all(cell, '1: ("MCA_RS_A", 1.0)', '1: ("MCA_RS_A", 2.0)', 1), controls, selected), "its own backstop"),
+        ("BATCH 90 launch 2 does not say the long run waits for the CE", lambda: check_launches(
+            _replace_all(cell, "THE LONG RUN (MCA_S29 from t = 0 on the S32 build) IS LAUNCHED ONLY AFTER THE CE READS BOTH PROBES", "THE LONG RUN FOLLOWS", 1), controls, selected), "LAUNCHED ONLY AFTER THE CE READS BOTH PROBES"),
+        ("BATCH 90 probe A's controls stop step is not restart_source_index + 75", lambda: check_launches(
+            cell, _controls_edit_child(controls, "MCA_RS_A", stop_after_step=1456), selected), "is not restart_source_index"),
+        ("BATCH 90 probe B's controls backstop is not the launch's hours", lambda: check_launches(
+            cell, _controls_edit_child(controls, "MCA_RS_B", wall_budget_h=0.9), selected), "its own backstop"),
         # BATCH 85 is RETIRED (its S261_* children left the live controls): the entry stays as the record, launch_plan refuses it, no live table names it
         (f"BATCH = 85 (the retired batch as the default while {newest} is the newest entry that is not staged)", lambda: check_default_batch(_set_literal(cell, "BATCH", "85")), f"newest entry that is not staged is {newest}"),
         ("the notebook empties RETIRED_BATCHES (BATCH 85 could be launched)", lambda: check_launches(

@@ -4561,7 +4561,7 @@ def _s262_batch86_section() -> None:
     nbsel = importlib.util.module_from_spec(sp)
     sp.loader.exec_module(nbsel)
     batch, batches = nbsel.parse(nbsel.source_of(nbp))
-    assert batch == max(batches) == 89 and 86 in batches, (batch, max(batches))      # BATCH 89 (y_mcu) is the newest (88, y_mca, before it) (87, y_mm, before it); BATCH 86 stays in the notebook and its checks run unchanged
+    assert batch == max(batches) == 90 and 86 in batches, (batch, max(batches))      # BATCH 90 (the S32 restart probes) is the newest (89, y_mcu, 88, y_mca, 87, y_mm before it); BATCH 86 stays in the notebook and its checks run unchanged
     assert 85 not in nbsel.notebook_names(nbsel.launch_cell(nbp))["LAUNCHES"], "BATCH 85 is retired: it must not be launchable"
     assert batches[86].split() == S262_CHILDREN + S262_PROBES + S262_SOFT, batches[86]
     controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
@@ -4772,7 +4772,7 @@ def _s262_probe_section(driver: Path | None = None) -> None:
             ("a source that is not a child", edit("W_RS_281", restart_source_child="W_NO_SUCH"), "must be another child_id of the same series"),
             ("a physics key that differs from the source's (the drive)", edit("W_RS_281", inlet_pressure_m2_s2=1.4e-3), "differs from its source W_281 in ['inlet_pressure_m2_s2']"),
             ("the source's physics edited alone (n_correctors)", edit("W_281", n_correctors=5), "differs from its source W_281 in ['n_correctors']"),
-            ("a backstop above the dry-run form's 0.5 h", edit("W_RS_281", wall_budget_h=0.6), "wall_budget_h in (0, 0.5]"),
+            ("a backstop above the restart probe's 1.0 h (S32: the probe cap, 0.5 h before)", edit("W_RS_281", wall_budget_h=1.1), "wall_budget_h in (0, 1.0]"),
             ("a probe key on a child of another series", edit("em76_G4_s18", restart_source_child="W_281"), "is read only by the wide series")):
         rc, _built, last = filtered_generation(["W_RS_281"], mutate_controls=fn)
         assert rc != 0 and why in last, (label, rc, last[:300])
@@ -4944,6 +4944,177 @@ def s262_checks(only: str | None = None) -> None:
     assert ran, f"no BATCH 86 section named {only!r}"
 
 
+# ---- S32 restart probes (design research/designs/2026-11-16-S32-conservative-network-force.md section 7.1; docket research/investigations/20261116-2150-case-s32-restart-probes/, DECISIONS rulings 1-5; BATCH 90) ----
+# Run alone: python3 -B -c "import dry_run; dry_run.s32_probe_checks('<section>')"   (sections: gen, real)
+#   gen    the two probes MCA_RS_A (index 1380, stop 1455) and MCA_RS_B (index 2222, stop 2297) of MCA_S29 generate by the notebook's BATCH 90 filters; each equals MCA_S29 in every generated file but child.json and the
+#          controlDict, which differs by exactly the 1.0 h stopTime and the stopAfterStep object; each generator refusal fires on its own reason (a backstop above the probe cap 1.0 h, a non-probe dry-run child at 1.0 h, a stop step
+#          that is not index + 75, a physics key, the source (with its gate) edited and the probe not, a second lt child of the series, a third probe over the series' 8.0 GiB cap), and two guards are shown to fail when disabled in a patched generator copy.
+#   real   on the REAL session-1 tarball of the old run (preflight/20261112-220330; its absence is a FAILURE): restart_driver.extract_from_tarball stages MCA_S29 under both probe names; the driver's restart picks the write
+#          0.0242 (index 1380) for A and 0.04196454448 (index 2222) for B although the latest is the second, the dictionaries compare equal (the libm ulp of OI-93 aside), the watcher stops at 1455 / 2297; an index the source lacks
+#          and a probe pinned to the other probe's write... are refused (exit 4).
+S32_PROBES = ["MCA_RS_A", "MCA_RS_B"]
+# per probe: (its source child, the old run whose case-after-run tarball is RESTART_FROM, the write's directory, its uniform/time index)
+S32_PROBE_RUNS = {"MCA_RS_A": ("MCA_S29", "20261112-220330", "0.0242", 1380), "MCA_RS_B": ("MCA_S29", "20261112-220330", "0.04196454448", 2222)}
+
+
+def _s32_gen_section() -> None:
+    import collections
+    import copy
+    import difflib
+    import importlib.util
+    controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
+    kids = {c["child_id"]: c for c in controls["children"]}
+    sp = importlib.util.spec_from_file_location("nbsel_s32", S262_REPO / "scripts" / "check_notebook_batch_selector.py")
+    nbsel = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(nbsel)
+    nbp = S262_REPO / "notebooks" / "AM2020_main_case_colab.ipynb"
+    names = nbsel.notebook_names(nbsel.launch_cell(nbp))
+    assert names["LAUNCHES"][90] == {1: ("MCA_RS_A", 1.0), 2: ("MCA_RS_B", 1.0)} and 90 in names["ONE_CORE_BATCHES"] and names["LAUNCH_CONCURRENCY"][90] == 1, names["LAUNCHES"][90]
+    assert nbsel.launch_functions(nbsel.launch_cell(nbp))["PROBE_LAUNCHES"][90] == (1, 2) == nbsel.PROBE_LAUNCHES[90]
+    launch_filters_generate(nbsel, 90, filtered_generation)
+    for pid, (src, run, wdir, idx) in S32_PROBE_RUNS.items():
+        k = kids[pid]
+        assert (k["restart_source_child"], k["restart_source_index"], k["restart_probe_steps"], k["stop_after_step"], k["wall_budget_h"]) == (src, idx, 75, idx + 75, 1.0), pid
+    series = controls["series"]["y_mca"]
+    assert series["children"] == 5 == sum(1 for c in controls["children"] if c["series"] == "y_mca") and "_why_children_5" in series and "_why_children_3" not in series
+
+    def equal_to_source(root: Path) -> None:
+        for pid in S32_PROBES:
+            a, b = root / "runs" / "MCA_S29", root / "runs" / pid
+            fa = sorted(p.relative_to(a).as_posix() for p in a.rglob("*") if p.is_file())
+            fb = sorted(p.relative_to(b).as_posix() for p in b.rglob("*") if p.is_file())
+            assert fa == fb, (pid, set(fa) ^ set(fb))
+            assert [f for f in fa if (a / f).read_bytes() != (b / f).read_bytes()] == ["child.json", "system/controlDict"], pid
+            changes = [l for l in difflib.unified_diff((a / "system/controlDict").read_text().splitlines(), (b / "system/controlDict").read_text().splitlines(), n=0, lineterm="")
+                       if l[:1] in "+-" and l[:3] not in ("+++", "---")]
+            want = ["-        stopTime        34992;", "+        stopTime        3600;", "+    stopAfterStep", "+    {", "+        type            stopAtFile;",
+                    '+        libs            ("libutilityFunctionObjects.so");', "+        action          writeNow;", "+    }"]
+            assert collections.Counter(changes) == collections.Counter(want), (pid, changes)
+    rc, built, last = filtered_generation(["MCA_S29"] + S32_PROBES, inspect=equal_to_source)
+    assert rc == 0 and built == S32_PROBES + ["MCA_S29"], (rc, built, last)      # the matrix is in child_id order: MCA_RS_A, MCA_RS_B, MCA_S29
+    print("   s32 gen: MCA_RS_A and MCA_RS_B generate by their notebook filters (BATCH 90 launches 1 and 2) and equal MCA_S29 in every generated file but child.json and the controlDict (stopTime 34992 -> 3600 and the stopAfterStep object)")
+
+    def edit(pid, **kw):          # pid: one child id, or a tuple of ids edited alike
+        def m(c):
+            for x in c["children"]:
+                if x["child_id"] in ((pid,) if isinstance(pid, str) else pid):
+                    x.update(kw)
+        return m
+
+    def add(src_id, new_id, lift_cap=False):          # a copy of a child under a new id, the series' child count raised (and, for the pairs rule, its batch cap lifted so that the rule under test is the one that fires)
+        def m(c):
+            n = copy.deepcopy(next(x for x in c["children"] if x["child_id"] == src_id))
+            n["child_id"] = new_id
+            c["children"].append(n)
+            c["series"]["y_mca"]["children"] += 1
+            if lift_cap:
+                c["series"]["y_mca"]["y_gate"]["wide"]["output"]["batch_cap_gib"] = 40.0
+        return m
+    for label, filt, fn, why in (
+            ("a probe backstop above the probe cap (1.1 h)", ["MCA_RS_A"], edit("MCA_RS_A", wall_budget_h=1.1), "wall_budget_h in (0, 1.0]"),
+            ("a NON-probe dry-run child at 1.0 h (the dry-run cap stays 0.5 h)", ["W_DRY_281"], edit("W_DRY_281", wall_budget_h=1.0), "a dry-run wide child needs wall_budget_h in (0, 0.5]"),
+            ("probe A's stop step one above index + 75", ["MCA_RS_A"], edit("MCA_RS_A", stop_after_step=1456), "is not restart_source_index 1380 + restart_probe_steps 75"),
+            ("a physics key of probe B (n_correctors)", ["MCA_RS_B"], edit("MCA_RS_B", n_correctors=5), "differs from its source MCA_S29 in ['n_correctors']"),
+            ("the source edited, the probe not (n_correctors on MCA_S29 and on its gate MCA_GATE, which the clot-child rule holds equal to it)", ["MCA_RS_A"], edit(("MCA_S29", "MCA_GATE"), n_correctors=5), "differs from its source MCA_S29 in ['n_correctors']"),
+            ("a probe that names price_basis (a step-stop child is priced from its steps)", ["MCA_RS_A"], edit("MCA_RS_A", price_basis={"steps_upper": 75, "clock_stop_sets": 0}), "price_basis is not a dry-run key"),
+            ("a probe whose child cap differs from MCA_S29's (4.4 GiB)", ["MCA_RS_A"], edit("MCA_RS_A", child_cap_gib=3.5), "differs from its source MCA_S29 in ['child_cap_gib']"),
+            ("a SECOND lt child that is not a probe (the pairs rule, checked before the batch cap, is still in force)", ["MCA_S29X"], add("MCA_S29", "MCA_S29X"), "once per series"),
+            ("a THIRD probe: the series' 8.0 GiB batch cap (7.403 + 0.935 GiB)", ["MCA_RS_C"], add("MCA_RS_A", "MCA_RS_C"), "over the 8.0 GiB batch cap")):
+        rc, _built, last = filtered_generation(filt, mutate_controls=fn)
+        assert rc != 0 and why in last, (label, rc, last[:400])
+        print(f"   s32 gen: generator refuses {label}: ...{last[-90:]}")
+    # the two rules that let the probes through, each shown to be what lets them through
+    rc, built, last = filtered_generation(["MCA_RS_A"], patch_generator=('if c["series"] == name and "restart_source_child" not in c]', 'if c["series"] == name]'))
+    assert rc != 0 and "once per series" in last, ("with the probe skip of y_mm_pairs_refusal disabled the probe must be refused as a second lt child", rc, last[:300])
+    print("   s32 gen: can fail: with the restart-probe skip of y_mm_pairs_refusal disabled in a patched generator copy, MCA_RS_A is refused as a second lt child")
+    rc, built, last = filtered_generation(["MCA_RS_A"], patch_generator=("RESTART_PROBE_WALL_BUDGET_MAX_H = 1.0  #", "RESTART_PROBE_WALL_BUDGET_MAX_H = 0.5  #"))
+    assert rc != 0 and "wall_budget_h in (0, 0.5]" in last, ("with the probe cap at 0.5 h MCA_RS_A (1.0 h) must be refused", rc, last[:300])
+    print("   s32 gen: can fail: with the probe cap held at the dry-run 0.5 h in a patched generator copy, MCA_RS_A at 1.0 h is refused")
+
+
+def _s32_real_section() -> None:
+    import importlib.util
+    import math
+    rd_path = Path(__file__).resolve().parent / "restart_driver.py"
+    spec_ = importlib.util.spec_from_file_location("restart_driver_s32", rd_path)
+    rd = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(rd)
+    sw_spec = importlib.util.spec_from_file_location("step_stop_watcher_s32", Path(__file__).resolve().parent / "step_stop_watcher.py")
+    sw = importlib.util.module_from_spec(sw_spec)
+    sw_spec.loader.exec_module(sw)
+    controls_path = CASE / "constant" / "mainCaseControls.json"
+    kids = {c["child_id"]: c for c in json.loads(controls_path.read_text())["children"]}
+    run = S32_PROBE_RUNS["MCA_RS_A"][1]
+    tar = S262_REPO / "preflight" / f"{run}-am2020-main-case" / "case-after-run-AM2020_planar_mural_detachment.tar.gz"
+    assert tar.is_file(), f"the old run's session-1 tarball {tar} is absent: the probes are checked against the REAL returned states (preflight/ is evidence; restore it)"
+    with tempfile.TemporaryDirectory(prefix="am2020-s32-real-") as tmp_:
+        tmp = Path(tmp_)
+        dest = tmp / "dest"
+        ex = rd.extract_from_tarball(tar, S32_PROBES, dest, controls_path)
+        assert ex["restart_sources"] == {"MCA_RS_A": "MCA_S29", "MCA_RS_B": "MCA_S29"} and not (dest / "MCA_S29").exists(), ex["restart_sources"]
+        pristine = build_case(tmp)
+        for pid, (src, _run, wdir, idx) in S32_PROBE_RUNS.items():
+            assert {"0.0242", "0.04196454448"} <= set(ex["children"][pid]), (pid, ex["children"][pid])
+            latest, _v = rd.choose(dest / pid)
+            assert latest.name == "0.04196454448", ("the LATEST full write of the old run is the second one", latest.name)
+            def fresh(pid=pid) -> Path:
+                c = tmp / f"case_{pid}_{len(list(tmp.glob(f'case_{pid}_*')))}"
+                shutil.copytree(pristine / "runs" / pid, c)
+                return c
+            case = fresh()
+            differing = rd.compare_dictionaries(case, dest / pid)
+            ctl = (case / "system/controlDict").read_text()
+            if differing:                    # the libm ulp of the daughter-plane normals (OI-93), or nothing
+                assert differing == ["system/controlDict"], (pid, differing)
+                na, nb = rd._normalised_controldict(ctl).splitlines(), rd._normalised_controldict((dest / pid / "system/controlDict").read_text()).splitlines()
+                assert len(na) == len(nb), (pid, len(na), len(nb))
+                lines = [(x, y) for x, y in zip(na, nb) if x != y]
+                num = lambda s: [float(v) for v in re.search(r"\(([^)]*)\)", s).group(1).split()]
+                assert lines and all("normal" in x and len(num(x)) == len(num(y)) == 3 and all(abs(p - q) <= math.ulp(p) for p, q in zip(num(x), num(y))) for x, y in lines), (pid, lines)
+                for x, y in lines:
+                    ctl = ctl.replace(x, y)
+                (case / "system/controlDict").write_text(ctl)
+            assert rd.compare_dictionaries(case, dest / pid) == [], (pid, rd.compare_dictionaries(case, dest / pid))
+            fixed = ctl
+            rec = rd.restart(case, dest / pid, apply=True)       # no --index: the child's own restart_source_index picks the write
+            assert rec["chosen"] == wdir and rec["chosen_index"] == idx and rec["in_place"] is False and rec["requested_index"] is None, (pid, rec["chosen"], rec["chosen_index"])
+            text = (case / "system/controlDict").read_text()
+            assert re.search(r"(?m)^startFrom\s+startTime;", text) and re.search(rf"(?m)^startTime\s+{re.escape(wdir)};", text) and (case / wdir / "w").is_file() and (case / wdir / "uniform" / "phaseClotState").is_file(), pid
+            assert sw.stop_step_of(case) == kids[pid]["stop_after_step"] == idx + 75, (pid, sw.stop_step_of(case))
+            print(f"   s32 real: {pid} restarts MCA_S29 from {wdir} (uniform/time index {idx}; the latest full write is {latest.name}), the dictionaries compare equal (the libm ulp of OI-93 aside), the watcher stops at step {idx + 75}")
+            for label, edit_, code, why in (
+                    ("restart_source_index one above the write's index", lambda cj, idx=idx: cj.update(restart_source_index=idx + 1), 4, f"restart_source_index {idx + 1}"),
+                    ("restart_source_index of the OTHER probe's write", lambda cj, pid=pid: cj.update(restart_source_index=2222 if pid == "MCA_RS_A" else 1380), None, None)):
+                c2 = fresh()
+                (c2 / "system/controlDict").write_text(fixed)
+                cj = json.loads((c2 / "child.json").read_text())
+                edit_(cj)
+                (c2 / "child.json").write_text(json.dumps(cj))
+                if code is None:       # the other probe's index is a real write of the source: the driver restarts from IT (the pin is the child's) and the stop step is then the child's problem, which the generator holds (stop = index + 75)
+                    other = rd.restart(c2, dest / pid, apply=False)
+                    assert other["chosen_index"] == cj["restart_source_index"] and other["chosen"] != wdir, (pid, other["chosen"])
+                    print(f"   s32 real: {pid} with child.json pinned to the other probe's index {cj['restart_source_index']} restarts from {other['chosen']} (the generator's stop = index + 75 rule is what ties the stop step to the pin)")
+                    continue
+                try:
+                    rd.restart(c2, dest / pid, apply=False)
+                except rd.RestartError as error:
+                    assert error.code == code and why in str(error) and "no full intact write with uniform/time index" in str(error), (label, error.code, str(error)[:300])
+                    print(f"   s32 real: refused (exit {error.code}), {pid}: {label}: ...{str(error)[-170:-60]}")
+                else:
+                    raise AssertionError(f"accepted: {pid} {label}")
+
+
+def s32_probe_checks(only: str | None = None) -> None:
+    sections = (("gen", _s32_gen_section), ("real", _s32_real_section))
+    ran = 0
+    for name, fn in sections:
+        if only is not None and only != name:
+            continue
+        fn()
+        ran += 1
+    assert ran, f"no S32 probe section named {only!r}"
+
+
 # ---- BATCH 87, THE Y_MM SERIES (design research/designs/2026-11-09-case-y-mm-clot.md rev. 2 + Amendments 2.1, 2.2; docket research/investigations/20261109-1436-case-y-mm-clot/; case-engineer 11, 13) ----
 # Run alone: python3 -B -c "import dry_run; dry_run.ymm_checks('<section>')"   (sections: units, scoring, mesh, start, gen, inlet, cap, expect, batch87, runner)
 #   inlet     Amendment 3.1 C5: the WRITTEN MM_STEADY inlet is U fixedValue uniform (v_bar 0 0) along the parent axis and p zeroGradient, child.json mm.inlet "fixedValue", and the blockMeshDict's inlet faces give a
@@ -4999,8 +5170,10 @@ def _ymm_units_section() -> None:
 
 
 def _ymm_scoring_section() -> None:
-    for argv in ((str(YMM_SCRIPTS / "y_gate" / "y_mm_gates.py"), "--self-test"), (str(ROOT_SCRIPTS_S26 / "check_y_mm_scoring.py"),)):
-        r = subprocess.run([sys.executable, "-B", *argv], capture_output=True, text=True)
+    import os
+    # check_y_mm_scoring.py FAILS without numpy (V-09), so it runs under the build's exported PY_NUMPY; outside the build it fails loudly.
+    for py, argv in ((sys.executable, (str(YMM_SCRIPTS / "y_gate" / "y_mm_gates.py"), "--self-test")), (os.environ.get("PY_NUMPY", sys.executable), (str(ROOT_SCRIPTS_S26 / "check_y_mm_scoring.py"),))):
+        r = subprocess.run([py, "-B", *argv], capture_output=True, text=True)
         assert r.returncode == 0, f"{Path(argv[0]).name} exit {r.returncode}: {(r.stdout + r.stderr)[-400:]}"
         print(f"   ymm scoring: {Path(argv[0]).name} exit 0 ({(r.stdout.strip().splitlines() or [''])[-1][:70]})")
 
@@ -5270,7 +5443,7 @@ def _ymm_batch87_section() -> None:
     sp.loader.exec_module(nbsel)
     nbp = S262_REPO / "notebooks" / "AM2020_main_case_colab.ipynb"
     batch, batches = nbsel.parse(nbsel.source_of(nbp))
-    assert batch == max(batches) == 89 and 88 in batches and 87 in batches and 86 in batches, (batch, max(batches))      # BATCH 89 (y_mcu) is the newest; BATCH 87 stays launchable
+    assert batch == max(batches) == 90 and 88 in batches and 87 in batches and 86 in batches, (batch, max(batches))      # BATCH 90 (the S32 restart probes) is the newest; BATCH 87 stays launchable
     assert batches[87].split() == YMM_CHILDREN, batches[87]
     names = nbsel.notebook_names(nbsel.launch_cell(nbp))
     assert names["LAUNCHES"][87] == {1: ("MM_STEADY MM_GATE", 9.5), 2: ("MM_LT", 9.7)}, names["LAUNCHES"][87]    # launch 1 = 4.6 + 4.86 = 9.46 h of child wall time at the caps (Amendment 3.1 C1)
@@ -5398,7 +5571,7 @@ def _ymca_batch88_section(B: int = 88, kids: list = YMCA_CHILDREN) -> None:
     sp.loader.exec_module(nbsel)
     nbp = S262_REPO / "notebooks" / "AM2020_main_case_colab.ipynb"
     batch, batches = nbsel.parse(nbsel.source_of(nbp))
-    assert batch == max(batches) == 89 and 88 in batches and 87 in batches, (batch, max(batches))
+    assert batch == max(batches) == 90 and 88 in batches and 87 in batches, (batch, max(batches))
     assert batches[B].split() == kids, batches[B]
     names = nbsel.notebook_names(nbsel.launch_cell(nbp))
     assert names["LAUNCHES"][B] == {1: (" ".join(kids[:2]), 9.5), 2: (kids[2], 9.7)}, names["LAUNCHES"][B]    # launch 1 = 4.6 + 4.86 = 9.46 h; launch 2 = wall_budget_h 9.72
@@ -5827,7 +6000,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
         # (the 6 BATCH 86 wide-clot children, series s262_wideclot, are likewise the 5a dictionary at S_t = 25/3 on the f = 1 YS794 mesh; they sort between "S26_..." and "Y80_..." ('W' < 'Y'). S28's 2 restart probes
         # W_RS_281 is the same series and sorts after W_GATE_35 ('R' > 'G'); W_281_SOFT sorts after W_281 ('_' > end of string). W_35 and W_RS_35 were removed 2026-10-21. BATCH 85's 7 S261_* children,
         # series s261_smoke, were retired from this list with the controls, release cc301b39)
-        non_legacy = ["B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "MCA_GATE", "MCA_S29", "MCA_STEADY", "MCU_GATE", "MCU_S29", "MCU_STEADY", "MM_GATE", "MM_LT", "MM_STEADY", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
+        non_legacy = ["B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "MCA_GATE", "MCA_RS_A", "MCA_RS_B", "MCA_S29", "MCA_STEADY", "MCU_GATE", "MCU_S29", "MCU_STEADY", "MM_GATE", "MM_LT", "MM_STEADY", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
                       "S26_5a_B", "S26_5a_C", "S26_DN_B79", "S26_RT_5a_A", "S26_RT_5a_B", "S26_RT_5a_INJ", "S26_Y81_FULL", "S26_Y81_HALF",
                       "W_281", "W_281_SOFT", "W_DRY_281", "W_DRY_35", "W_GATE_281", "W_GATE_35", "W_RS_281",
                       "Y80_RT86_B", "Y80_RT_A", "Y80_RT_B", "Y80_YS794_FLOW", "Y80_YS850_FLOW", "Y81_YS794_PLUG", "Y81_YS850_PLUG"]
@@ -5835,8 +6008,8 @@ def s23_generator_negatives(only: str | None = None) -> None:
         assert all("\ntimeScale 1.0;\n" in props(c) for c in legacy), "a child's dictionary lacks timeScale 1.0"
         assert all(json.loads((root / "runs" / c / "child.json").read_text())["time_scale"] == 1.0 for c in legacy)
         assert [c for c in every if c not in legacy] == non_legacy
-        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy if c not in YMM_CHILDREN + YMCA_CHILDREN + YMCU_CHILDREN)
-        assert all("\ntimeScale 0.6662239929172198;\n" in props(c) for c in ("MM_GATE", "MM_LT", "MCA_GATE", "MCA_S29", "MCU_GATE", "MCU_S29")) and not any((root / "runs" / c / "constant" / "phaseClotProperties").exists() for c in YMM_STOCK_CHILDREN), "the y_mm / y_mca children's time_scale / the steady children's missing dictionary"
+        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy if c not in YMM_CHILDREN + YMCA_CHILDREN + YMCU_CHILDREN + S32_PROBES)
+        assert all("\ntimeScale 0.6662239929172198;\n" in props(c) for c in ("MM_GATE", "MM_LT", "MCA_GATE", "MCA_S29", "MCU_GATE", "MCU_S29") + tuple(S32_PROBES)) and not any((root / "runs" / c / "constant" / "phaseClotProperties").exists() for c in YMM_STOCK_CHILDREN), "the y_mm / y_mca children's time_scale / the steady children's missing dictionary"
         # THE SYMMETRIC Y (design 2026-10-14-case-symmetric-y-plug.md rev. 2.1; case-engineer 27 and 27b): the schedule and the shared dictionaries, read off the generated files
         _ys = lambda cid, f: (root / "runs" / cid / f).read_text()
         _top = lambda cid: re.sub(r"(?s)functions.*", "", _ys(cid, "system/controlDict"))
@@ -7151,7 +7324,8 @@ S21_GENERATOR_NEGATIVES = (
 # Y_MM (case-engineer 11/13, design 2026-11-09-case-y-mm-clot.md): + MM_STEADY, MM_GATE, MM_LT (series y_mm): 71 + 3 = 74 (generate_cases: "generated 74 main-case children").
 # Y_MCA (case-engineer 05/07, design 2026-11-12-case-y-mca-stiff-clot.md): + MCA_STEADY, MCA_GATE, MCA_S29 (series y_mca): 74 + 3 = 77 ("generated 77 main-case children").
 # Y_MCU (docket 20261112-1500 case-engineer 05): + MCU_STEADY, MCU_GATE, MCU_S29 (series y_mcu): 77 + 3 = 80.
-KEPT_CHILDREN = 80
+# S32 restart probes (docket 20261116-2150-case-s32-restart-probes): + MCA_RS_A, MCA_RS_B (series y_mca): 80 + 2 = 82.
+KEPT_CHILDREN = 82
 
 
 def s21_generator_negatives() -> None:
@@ -7430,6 +7604,7 @@ def main() -> int:
     run_direct("ymm_units_scoring_mesh_start_generator_negatives_expectation_batch87_and_runner", ymm_checks)
     run_direct("ymca_batch88_frames_seed_and_restart_replays", ymca_checks)
     run_direct("ymcu_batch89_frames_and_seed_replays", ymcu_checks)
+    run_direct("s32_restart_probes_generation_negatives_and_real_tarball_restart", s32_probe_checks)
     run_direct("s27_kernel_tests_e_keys_parse_and_g3_refusals", s27_checks)
 
 
@@ -8262,7 +8437,7 @@ def main() -> int:
         # carries --mkl-threads 1 and NO --mkl-cbwr, design section 12.1), and that filter generates by itself, as the cell hands it to Allrun.
         argvs = nbsel.check_one_core(nbsel.launch_cell(
             Path(__file__).resolve().parents[3] / "notebooks" / "AM2020_main_case_colab.ipynb"), nbsel.CONTROLS)
-        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89], sorted(argvs)   # 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot; 87: the mm-scale Y
+        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 90], sorted(argvs)   # 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot; 90: the S32 restart probes; 87: the mm-scale Y
         filt = ["P73_G4_r3_40"]
         rc, built, last = _filtered_generation(filt)
         assert rc == 0, f"the 1-core stand-in filter was refused: {last}"

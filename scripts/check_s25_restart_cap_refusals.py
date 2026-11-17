@@ -114,7 +114,7 @@ def P_c_restart_io(f):
 
 def P_c_seeds(f):
     c = f["C"]
-    once(c, 'phi_*dimensionedScalar("zero", dimless, 0)\n    ),\n    skeletonDivergenceRun_')
+    once(c, 'phi_*dimensionedScalar("zero", dimless, 0)\n    ),\n    deltaTIncrement_')
     if PRE.is_file():
         pre = PRE.read_text()
         for m in ("phiSkel_", "phiFluidOwn_", "phiSkelOwn_", "thetaPendingB_", "thetaPendingP_"):
@@ -232,7 +232,7 @@ PROPS = [
     ("restart members: READ_IF_PRESENT + AUTO_WRITE", P_c_restart_io,
      rep("C", '"phiSkelOwn", runTime.name(), mesh,\n            IOobject::READ_IF_PRESENT', '"phiSkelOwn", runTime.name(), mesh,\n            IOobject::NO_READ')),
     ("cold-start seed of phiSkelOwn_ is phi_*0 (as pre-S25)", P_c_seeds,
-     rep("C", 'phi_*dimensionedScalar("zero", dimless, 0)\n    ),\n    skeletonDivergenceRun_', 'phi_\n    ),\n    skeletonDivergenceRun_')),
+     rep("C", 'phi_*dimensionedScalar("zero", dimless, 0)\n    ),\n    deltaTIncrement_', 'phi_\n    ),\n    deltaTIncrement_')),
     ("restoreRestartState returns first on an empty file", P_c_restore,
      rep("C", '        Info<< "PHASE_CLOT_S25_RESTART state=seeded" << endl;\n        return;\n', '        Info<< "PHASE_CLOT_S25_RESTART state=seeded" << endl;\n')),
     ("store and restore name the state table's keys", P_c_restore,

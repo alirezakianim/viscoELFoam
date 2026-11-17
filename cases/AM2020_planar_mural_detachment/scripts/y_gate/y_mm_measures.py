@@ -26,9 +26,11 @@ A frame with no clot content (s262.frame_obs raises Refused) is skipped and coun
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import math
 import re
+import shutil
 import statistics
 import sys
 import tempfile
@@ -92,6 +94,10 @@ def mca_geometry(root: Path, j: dict) -> dict:
     ax = g.get("axes_deg") or {}
     if not (math.isclose(g.get("D0_m", math.nan), D0, rel_tol=1e-9) and g.get("node_m") == [0.0, 0.0] and ax.get("parent") == 0.0):
         raise Refused(f"{root}: yGate.json geometry_sim is neither the pinned YS794 nor a y_mca Y (D0 {D0}, node (0, 0), parent axis 0): {g.get('D0_m')}, {g.get('node_m')}, {ax}")
+    wd = (g.get("d1_over_D0"), g.get("d2_over_D0"))                              # Y_MCU (design 2026-11-12-case-y-mcu section 5 item 4): the series' widths; absent = y_mca as before
+    series = "y_mca" if wd == (None, None) else next((s for s, w in MC.WIDTHS_D0.items() if (w[1], w[2]) == wd), None)
+    if series is None:
+        raise Refused(f"{root}: yGate.json geometry_sim widths (d1, d2) {wd} D0 are no series' in y_mca_mesh.WIDTHS_D0 {MC.WIDTHS_D0}")
     p = root.parents[1] / str(mesh.get("blockMeshDict"))
     if not p.is_file():
         raise Refused(f"{root}: yGate.json mesh.blockMeshDict {mesh.get('blockMeshDict')!r} is not a file under {root.parents[1]}")
@@ -100,12 +106,12 @@ def mca_geometry(root: Path, j: dict) -> dict:
         raise Refused(f"{root}: {p.name} does not hash to yGate.json's blockMeshDict_sha256")
     text = raw.decode()
     try:
-        sg = MC.shape_gate(text)                                                     # the y_mca shape (42.9 / -52.5 deg, 0.7937 D0, node on the axis), else ValueError
+        sg = MC.shape_gate(text, widths=MC.WIDTHS_D0[series])                       # the series' shape (42.9 / -52.5 deg, its widths, node on the axis), else ValueError
         f = MC.M._facts(text)
         v, b = f["v"], f["b"]
         dau = {d: MC._daughter(v, b, d) for d in (1, 2)}
     except (ValueError, KeyError) as e:
-        raise Refused(f"{root}: {p.name} is not the y_mca Y: {e}")
+        raise Refused(f"{root}: {p.name} is not the {series} Y: {e}")
     for d, k in ((1, "d1"), (2, "d2")):
         if not abs(ax.get(k, math.nan) - sg[d]["deflection_deg"]) <= MC.ANGLE_TOL_DEG:
             raise Refused(f"{root}: yGate.json axes_deg.{k} {ax.get(k)!r} is not the dictionary's {sg[d]['deflection_deg']:.4f} deg")
@@ -139,7 +145,37 @@ def mca_geometry(root: Path, j: dict) -> dict:
         o_, i_ = (v[x] for x in MC.M.OUTLET_VERTS[d][:2])                            # Oo, Oi: the outlet edge on z = 0
         outlets.append(((0.5 * (o_[2] + i_[2]), 0.5 * (o_[3] + i_[3])), dau[d]["axis"]))
     card = {"geometry": {"D0_m": D0, "tip_m": [tip[0], tip[1]], "mouth_normals": [list(dau[1]["axis"]), list(dau[2]["axis"])], "eps_m": S.PINNED["eps_m"], "h_m": S.PINNED["h_m"]}}
-    return {"series": "y_mca", "card": card, "apex": (cx, cy, r), "outlets": outlets, "n_cells": n}
+    out = {"series": series, "card": card, "apex": (cx, cy, r), "outlets": outlets, "n_cells": n}
+    if series == "y_mcu":
+        out.update(mcu_geometry(root, p.name, text, f, dau, (cx, cy, r)))
+    return out
+
+
+def mcu_geometry(root: Path, name: str, text: str, f: dict, dau: dict, apex: tuple) -> dict:
+    """design 2026-11-12-case-y-mcu section 4 (the three new measures), off the dictionary: tip_bisector = the apex circle's point on the bisector of the two daughter axes
+    (Amendment 1.2's tip, (0.56982, -0.15659) D0; the Y_MCA tip_m, the circle's least-x point, is kept for the front, contact and reach); straight = the z = 0 quads of
+    daughter 1's straight outlet blocks (y_mca_mesh.DAUGHTER_BLOCKS[1]), each of their edges straight (no arc / polyLine on it), else Refused"""
+    import y_mca_mesh as MC
+    cx, cy, r = apex
+    ux, uy = dau[1]["axis"][0] + dau[2]["axis"][0], dau[1]["axis"][1] + dau[2]["axis"][1]
+    k = math.hypot(ux, uy)
+    curved = {frozenset(map(int, e)) for e in re.findall(r"(?m)^\s*(?:arc|polyLine|spline|BSpline)\s+(\d+)\s+(\d+)\b", re.sub(r"//[^\n]*", "", text))}
+    quads = []
+    for blk in MC.DAUGHTER_BLOCKS[1]:
+        ids = [int(x) for x in re.match(r"\s*hex\s*\(([\d\s]+)\)", f["lines"][f["b"][blk][0]]).group(1).split()][:4]
+        if any(f["v"][i][4] != 0.0 for i in ids) or any(frozenset((ids[j], ids[(j + 1) % 4])) in curved for j in range(4)):
+            raise Refused(f"{root}: {name} block {blk} is not a straight z = 0 quad (a curved edge or a z != 0 vertex among {ids})")
+        quads.append([(f["v"][i][2], f["v"][i][3]) for i in ids])
+    return {"tip_bisector": (cx - r * ux / k, cy - r * uy / k), "straight": quads}
+
+
+def in_quads(p, quads: list) -> bool:
+    """p inside (or on) any of the convex quads"""
+    for q in quads:
+        s = [(q[(j + 1) % 4][0] - q[j][0]) * (p[1] - q[j][1]) - (q[(j + 1) % 4][1] - q[j][1]) * (p[0] - q[j][0]) for j in range(4)]
+        if all(x >= 0.0 for x in s) or all(x <= 0.0 for x in s):
+            return True
+    return False
 
 
 def rebuild_flux(root: Path):
@@ -297,8 +333,9 @@ def q_over_q0(q_series: list, q0: float, t: float):
     return None if r is None else abs(r) / abs(q0)
 
 
-def field_probes(root: Path, c: "S.Case", held: list, q_series: list, q0, window_s: float, sealed_line: float = None, apex=None, t_max: float = None) -> tuple:
-    """-> (values, why, detail) for PROBE_KEYS (+ contact_layer_median, logged, when the geometry has an apex circle: y_mca)"""
+def field_probes(root: Path, c: "S.Case", held: list, q_series: list, q0, window_s: float, sealed_line: float = None, apex=None, t_max: float = None, tip_x: float = None) -> tuple:
+    """-> (values, why, detail) for PROBE_KEYS (+ contact_layer_median, logged, when the geometry has an apex circle: y_mca). tip_x (y_mcu, design 2026-11-12-case-y-mcu
+    section 4 L88): the core median and the distal band judge only the sealed be frames whose content centroid (theta V) lies upstream of x = tip_x"""
     v, why, det = {}, {}, {}
     pp = (root / "constant" / "phaseClotProperties").read_text(errors="replace")
     mc = re.search(r"^\s*networkCriticalStretch\s+(\S+?);", pp, re.M)
@@ -308,10 +345,15 @@ def field_probes(root: Path, c: "S.Case", held: list, q_series: list, q0, window
     line = G.PINS["clog_q"] if sealed_line is None else sealed_line               # sealed_line is for a demonstration on a real run that never sealed; the scoring path never passes it
     bef = [(t, nm, th) for t, nm, th in held if (root / nm / "be").is_file()]
     pf = [be_probe(c, nm, th, lam_c, apex) for t, nm, th in bef]
-    for f in pf:
+    for (_t, _nm, th), f in zip(bef, pf):
         r = q_over_q0(q_series, q0, f["t"]) if q0 else None
         f["q_over_q0"], f["sealed"] = r, r is not None and r <= line
-    det["be_frames"] = [{k: f[k] for k in ("t", "q_over_q0", "sealed", "core_cells", "core_median_dlam", "core_rupt_cells", "core_lam1_max", "core_lam1_cells", "J_min", "distal_strain") + (("contact_layer_median", "contact_layer_cells") if apex else ())} for f in pf]
+        if tip_x is not None:
+            w = sum(a * v for a, v in zip(th, c.V))
+            f["centroid_x"] = sum(a * v * p[0] for a, v, p in zip(th, c.V, c.C)) / w if w > 0 else None
+            f["upstream"] = f["centroid_x"] is not None and f["centroid_x"] < tip_x
+    det["be_frames"] = [{k: f[k] for k in ("t", "q_over_q0", "sealed", "core_cells", "core_median_dlam", "core_rupt_cells", "core_lam1_max", "core_lam1_cells", "J_min", "distal_strain")
+                         + (("contact_layer_median", "contact_layer_cells") if apex else ()) + (("centroid_x", "upstream") if tip_x is not None else ())} for f in pf]
     ok = [f for f in pf if f["body_cells"]]
     if not ok:
         for k in ("core_median_dlam_sealed", "distal_strain", "J_min", "core_rupt_cells_while_sealed") + (("contact_layer_median",) if apex else ()):
@@ -320,10 +362,13 @@ def field_probes(root: Path, c: "S.Case", held: list, q_series: list, q0, window
         v["J_min"] = agg(min, (f["J_min"] for f in ok))
         sealed = [f for f in ok if f["sealed"]]
         gone = "no Q0 (give --card: drive.Q0_m3_s), so no frame can be called sealed" if not q0 else f"no be frame with Q/Q0 <= {line:g} ({len(ok)} be frames; the vessel was not sealed at a full write)"
-        cm = [f["core_median_dlam"] for f in sealed if f["core_median_dlam"] is not None]
+        scoped = [f for f in sealed if f.get("upstream", True)]
+        if sealed and not scoped:
+            gone = f"{len(sealed)} sealed be frames, each with its content centroid downstream of the tip x {tip_x:.6g} m (y_mcu: not the state the sealed lines were priced for)"
+        cm = [f["core_median_dlam"] for f in scoped if f["core_median_dlam"] is not None]
         v["core_median_dlam_sealed"] = agg(max, cm) if cm else None
         if not cm:
-            why["core_median_dlam_sealed"] = gone if not sealed else "sealed frames hold no core cell (the clot is thinner than 4 epsilonC)"
+            why["core_median_dlam_sealed"] = gone if not scoped else "sealed frames hold no core cell (the clot is thinner than 4 epsilonC)"
         if lam_c is None:
             v["core_rupt_cells_while_sealed"], why["core_rupt_cells_while_sealed"] = None, "no networkCriticalStretch in constant/phaseClotProperties"
         else:
@@ -332,10 +377,10 @@ def field_probes(root: Path, c: "S.Case", held: list, q_series: list, q0, window
             if not rc:
                 why["core_rupt_cells_while_sealed"] = gone if not sealed else "sealed frames hold no core cell"
         t_last = ok[-1]["t"]
-        ds = [f["distal_strain"] for f in sealed if f["distal_strain"] is not None and f["t"] >= t_last - window_s - 1e-12]
+        ds = [f["distal_strain"] for f in scoped if f["distal_strain"] is not None and f["t"] >= t_last - window_s - 1e-12]
         v["distal_strain"] = statistics.fmean(ds) if ds else None
         if not ds:
-            why["distal_strain"] = gone if not sealed else f"no sealed be frame with a distal layer in the final {window_s:.4g} s"
+            why["distal_strain"] = gone if not scoped else f"no sealed be frame with a distal layer in the final {window_s:.4g} s"
         if apex:                                                                # logged only (design 2026-11-12 [RT04 C2]): the max over the sealed frames, as the core key
             cl = [f["contact_layer_median"] for f in sealed if f["contact_layer_median"] is not None]
             v["contact_layer_median"] = agg(max, cl) if cl else None
@@ -370,7 +415,7 @@ def measures(root: Path, window_s: float = None, q0: float = None, sealed_line: 
     y_mca geometry with its synthetic grid's cell count)."""
     root = Path(root)
     geo = check_geometry(root) if geo is None else geo
-    if (geo["series"] == "y_mca") != (outlet_d0 is not None):
+    if (geo["series"] != "y_mm") != (outlet_d0 is not None):                   # y_mca and y_mcu carry the outlet rule
         raise Refused(f"{root}: a {geo['series']} case " + ("is scored with its card's ymca_pending.outlet_rule_d0 (give --card)" if outlet_d0 is None else "has no outlet rule (a y_mca card on it)"))
     window_s = G.PINS["clog_hold_t_tr"] * G.PINS["t_tr_sim_s"] if window_s is None else window_s
     vbar = G.PINS["v_bar_sim_m_s"]
@@ -463,9 +508,12 @@ def measures(root: Path, window_s: float = None, q0: float = None, sealed_line: 
         why["lambda_sealed"] = "no PHASE_CLOT_LAMBDA line with a numeric lambdaClot (a clot-free run prints lambdaClot=none)"
     else:
         why["lambda_sealed"] = "no Q0 (give --card: drive.Q0_m3_s), so no row can be called sealed" if not q0 else f"no logged row with Q/Q0 <= {line:g} in the final window (the vessel was not sealed)"
-    pv, pw, m["probe_detail"] = field_probes(root, c, held, m["q_series"], q0, window_s, sealed_line, geo["apex"], cut)
-    if geo["series"] == "y_mca":
+    mcu = geo["series"] == "y_mcu"
+    pv, pw, m["probe_detail"] = field_probes(root, c, held, m["q_series"], q0, window_s, sealed_line, geo["apex"], cut, geo["tip_bisector"][0] if mcu else None)
+    if geo["series"] != "y_mm":
         ymca_measures(root, c, m, why, frames, held, window_s)
+    if mcu:
+        ymcu_measures(root, c, m, why, held, geo)                              # sealed Lambda stays on every sealed log row, unscoped, as y_mca (Amendment 3.5)
     dom = [S._num(r.get("lambdaDom")) for r in c.log["lambda"] if S._num(r.get("time")) is not None and win and S._num(r.get("time")) >= win[0][0]]
     dom = [v for v in dom if v is not None]
     m["probe_detail"]["lambda_window"] = {"lambdaClot_mean": statistics.fmean(v for t, v in win) if win else None, "lambdaDom_mean": statistics.fmean(dom) if dom else None, "sealed_rows": len(sl), "rows": len(win)}
@@ -527,6 +575,69 @@ def ymca_measures(root: Path, c: "S.Case", m: dict, why: dict, frames: list, hel
         m["core_rupt_cells_end"], m["core_rupt_cells_end_t"] = sum(1 for i in core if core[i] and not ru[i] <= S.RUPT_LINE), last[0]
 
 
+DAUGHTER_SHARE_MIN = 0.20          # design 2026-11-12-case-y-mcu L93: the daughter-body median is judged on a frame only when >= 20% of the body cells are in the straight larger daughter
+
+
+def ymcu_measures(root: Path, c: "S.Case", m: dict, why: dict, held: list, geo: dict) -> None:
+    """the y_mcu keys (design 2026-11-12-case-y-mcu section 4 L90-93, L85), on the scored frames only (held: after the outlet cut). Daughter 1 is the larger (+42.9 deg).
+       content_daughter_end    [d1, d2]: sum(theta V) over the cells with x > x_tip and y > y_tip (d1) / y < y_tip (d2), over sum(theta V) of all cells, at the last scored frame with
+                               content (its time: content_daughter_end_t); content_daughter_max: the max over the scored frames (logged). tip = geo tip_bisector. Content is theta V
+                               (s262 C10; = phi0 (1 - q) V): the design's 'q.V' read as the clot content (07 D1)
+       daughter_median_dlam    max over the judged be frames of the median of lambda1 - 1 over the body cells (theta/phi0 >= 0.5) whose centre lies in daughter 1's straight
+                               outlet blocks (geo straight); a frame is judged only when those are >= DAUGHTER_SHARE_MIN of its body cells; daughter_median_frames = frames judged
+       daughter_core_rupt_new  cells of the straight blocks that are core (s262 core_flags) at two consecutive scored full writes (frames holding `ruptured`) and whose `ruptured`
+                               goes from <= 0.5 to > 0.5 between them, summed over the pairs (07 D2: the Eulerian reading of 'lies in the daughter at both writes'). A RESULT
+                               flag, never a FAIL (Amendment 3.8); its population is logged per pair as [t0, t1, new, eligible], eligible = cells of the straight blocks
+                               core at both writes; with no eligible cell in any pair the key is None (NOT_MEASURED), not 0"""
+    m["series"] = "y_mcu"
+    tx, ty = geo["tip_bisector"]
+    ins = [in_quads(p, geo["straight"]) for p in c.C]
+    rows = []
+    for t, nm, th in held:
+        w = [a * v for a, v in zip(th, c.V)]
+        tot = sum(w)
+        if tot > 0:
+            rows.append((t, [sum(wi for wi, p in zip(w, c.C) if p[0] > tx and (p[1] > ty if d == 1 else p[1] < ty)) / tot for d in (1, 2)]))
+    m["content_daughter_end"] = rows[-1][1] if rows else None
+    m["content_daughter_end_t"] = rows[-1][0] if rows else None
+    m["content_daughter_max"] = [max(r[1][k] for r in rows) for k in (0, 1)] if rows else None
+    if not rows:
+        why["content_daughter_end"] = "no scored frame with clot content"
+    fr = []
+    for t, nm, th in held:
+        body = [i for i, x in enumerate(th) if x / c.phi0 >= S.BODY_LINE] if (root / nm / "be").is_file() else []
+        if not body:
+            continue
+        inn = [i for i in body if ins[i]]
+        rec = {"t": t, "body_cells": len(body), "cells": len(inn), "share": len(inn) / len(body), "median": None}
+        if rec["share"] >= DAUGHTER_SHARE_MIN:
+            be = S._read_tuples(root / nm / "be", "symmTensor", c.n)
+            rec["median"] = statistics.median(math.sqrt(S._eig_max(be[i])) - 1.0 for i in inn) if all(math.isfinite(x) for i in inn for x in be[i]) else math.nan
+        fr.append(rec)
+    judged = [r["median"] for r in fr if r["median"] is not None]
+    m["daughter_median_dlam"] = agg(max, judged) if judged else None
+    m["daughter_median_frames"] = len(judged)
+    m["probe_detail"]["daughter_frames"] = fr
+    if not judged:
+        why["daughter_median_dlam"] = f"no scored be frame with >= {DAUGHTER_SHARE_MIN:g} of its body cells in the straight larger daughter ({len(fr)} be frames with a body)"
+    fw = [(t, nm, th) for t, nm, th in held if (root / nm / "ruptured").is_file()]
+    pairs, prev = [], None
+    for t, nm, th in fw:
+        core = S.core_flags(c.C, [x / c.phi0 for x in th], S.PINNED["eps_m"])
+        ru = S.read_scalar(root / nm / "ruptured", c.n)
+        if prev is not None:
+            pcore, pru = prev[1], prev[2]
+            el = [i for i in core if core[i] and ins[i] and pcore.get(i)]
+            pairs.append([prev[0], t, sum(1 for i in el if pru[i] <= S.RUPT_LINE and not ru[i] <= S.RUPT_LINE), len(el)])
+        prev = (t, core, ru)
+    m["daughter_core_rupt_new"] = sum(p[2] for p in pairs) if any(p[3] for p in pairs) else None
+    m["probe_detail"]["daughter_core_rupt_pairs"] = pairs
+    if not pairs:
+        why["daughter_core_rupt_new"] = f"{len(fw)} scored full writes hold `ruptured` (two are needed)"
+    elif m["daughter_core_rupt_new"] is None:
+        why["daughter_core_rupt_new"] = f"no cell of the straight larger daughter is core at both writes of any of the {len(pairs)} pairs of full writes (Amendment 3.8: NOT_MEASURED, not 0)"
+
+
 def report(m: dict, why: dict) -> str:
     out = []
     for k in sorted(m):
@@ -544,6 +655,7 @@ def self_test() -> int:
         if not cond:
             bad.append(what)
     tmp = Path(tempfile.mkdtemp(prefix="ymm_measures_"))
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)  # about 120 MB of fixtures a run; unremoved, 528 runs filled the disk
     ub, T = S.ST_UBAR["281"], S.ST_T
     Q0 = abs(S.ST_Q0["281"])
 
@@ -775,6 +887,7 @@ def self_test() -> int:
     check(abs(eig_min((2.0, 0.3, 0.0, 1.0, 0.0, 1.5)) - ((3.0 - math.hypot(1.0, 0.6)) / 2)) < 1e-12 and abs(det3((2.0 - eig_min((2.0, 0.3, 0.1, 1.0, 0.2, 0.5)), 0.3, 0.1, 1.0 - eig_min((2.0, 0.3, 0.1, 1.0, 0.2, 0.5)), 0.2, 0.5 - eig_min((2.0, 0.3, 0.1, 1.0, 0.2, 0.5))))) < 1e-12 and math.isclose(det3((2.0, 0.3, 0.1, 1.0, 0.2, 0.5)), 2.0 * (0.5 - 0.04) - 0.3 * (0.15 - 0.02) + 0.1 * (0.06 - 0.1), rel_tol=1e-12),
           "eig_min and det3 on hand-computed tensors")
     ymca_self_test(tmp, check, child, Q0)
+    ymcu_self_test(tmp, check, child, Q0)
     print("y_mm_measures self-test:", "PASS" if not bad else f"FAIL ({len(bad)})")
     return 1 if bad else 0
 
@@ -911,6 +1024,178 @@ def ymca_self_test(tmp: Path, check, child, Q0: float) -> None:
     with contextlib.redirect_stdout(io.StringIO()):
         rc = (be_frame_check(lc, 0.02, card), be_frame_check(lc, 0.02, G._card()))
     check(rc == (1, 0), f"be-frame card check: core 0.10 FAILS the y_mca card's 0.065 (exit {rc[0]}) and passes a y_mm card's 0.19 (exit {rc[1]}): the card's line is the one read")
+    # OI-109 (verification 10 of docket 20261112-0025): W11, K03b / K03c, O12
+    w11 = child("w11", lambda t: [(-30e-6, 0.0, 9e-6)], qfn=lambda t: 0.02, rup_shell=3, rup_from=0.02, t_end=0.04)
+    mw_ = measures(w11, window_s=0.04, q0=Q0, outlet_d0=1.0, geo=sg(w11))[0]
+    nfl = sum(1 for x in S.read_scalar(w11 / S._tname(0.04) / "ruptured", S.Case(w11).n) if x > S.RUPT_LINE)
+    check(nfl == 3 and mw_["core_rupt_cells_end"] == 0, f"W11: 3 SHELL cells flagged ruptured at 0.04 s ({nfl}) give core_rupt_cells_end {mw_['core_rupt_cells_end']} (core cells only; a body count gives 3)")
+    c_ = S.Case(cc)
+    nm_, th_ = S._tname(0.01), c_.theta(S._tname(0.01))
+    f0 = frame_with(c_, nm_, th_, sg(cc))["front"]
+    at = lambda tgt: frame_with(c_, nm_, th_, {**sg(cc), "apex": (cx, cy, r - (tgt - f0))})["contact"]       # front' = f0 + (r - r') = tgt
+    check(at(3.4e-6) is True and at(4.0e-6) is False, "K03b/K03c: the contact line is eps + h = 3.75e-6 m from both sides: a front at 3.4e-6 m is contact (eps alone 3e-6 says no), 4.0e-6 m is not (2(eps + h) says yes)")
+    o12 = child("o12", pos, qfn=lambda t: 0.02, t_end=0.06)
+    (o12 / "log.phaseClotAxisymmetricFluid").write_text("".join(f"PHASE_CLOT_LAMBDA time={0.005 * k!r} step={k} G=7.41 clotCells=9 lambdaClot={2.0 if 0.005 * k <= 0.04 + 1e-9 else 7.0!r} lambdaDom=1\n" for k in range(1, 13)))
+    m12 = measures(o12, window_s=0.04, q0=Q0, outlet_d0=1.0, geo=sg(o12) | {"outlets": near["outlets"]})[0]
+    check(m12["outlet_rule"]["t_cut"] == 0.04 and m12["lambda_sealed"] == 2.0, f"O12: lambda rows after the outlet cut (0.04 s; 7.0 from 0.045 s) are not read: lambda_sealed {m12['lambda_sealed']} = 2.0")
+
+
+def ymcu_self_test(tmp: Path, check, child, Q0: float) -> None:
+    """design 2026-11-12-case-y-mcu section 4 / section 5 item 4 on this adapter: the y_mcu geometry (per-daughter widths, the bisector tip, the straight blocks) and its
+    refusals; the three new measures (content in a daughter, the straight larger daughter, the daughter-body median with its 20% rule) and the core-rupture line, each with a
+    fixture and a failing negative; the sealed lines scoped to frames whose content centroid is upstream of the tip. s262's synthetic grid (3168 cells)."""
+    import hashlib
+    import shutil
+    D0 = S.PINNED["D0_m"]
+    dic = HERE.parents[1] / "constant" / "yGate" / "mcu_blockMeshDict_Bp_L914"
+
+    def mcu_root(name, fn=lambda j: None, text=None, src=dic):
+        main = tmp / f"mcu_{name}"
+        (main / "constant" / "yGate").mkdir(parents=True)
+        dst = main / "constant" / "yGate" / src.name
+        dst.write_text(text) if text is not None else shutil.copy(src, dst)
+        root = main / "runs" / "MCU_S29"
+        (root / "constant").mkdir(parents=True)
+        j = {"geometry_sim": {"D0_m": D0, "node_m": [0.0, 0.0], "axes_deg": {"parent": 0.0, "d1": 42.9, "d2": -52.5}, "d1_over_D0": 0.875, "d2_over_D0": 0.5833},
+             "mesh": {"blockMeshDict": f"constant/yGate/{src.name}", "blockMeshDict_sha256": hashlib.sha256(dst.read_bytes()).hexdigest(), "counts": {"nCells": 142860}},
+             "plug": {"resolved_D0": {"tip_D0": 0.5689410281204572}}}
+        fn(j)
+        (root / "constant" / "yGate.json").write_text(json.dumps(j))
+        (root / "constant" / "phaseClotProperties").write_text("skeletonVolumeFraction 0.45;\nepsilonC [0 1 0 0 0 0 0] 3e-06;\nnetworkCriticalStretch 1.55;\n")
+        return root
+    geo = check_geometry(mcu_root("ok"))
+    (cx, cy, r), tb = geo["apex"], geo["tip_bisector"]
+    check(geo["series"] == "y_mcu" and geo["n_cells"] == 142860 and abs(tb[0] / D0 - 0.56982) < 1e-5 and abs(tb[1] / D0 + 0.15659) < 1e-5 and abs(cx / D0 - 0.81894) < 1e-5
+          and abs(cy / D0 + 0.17751) < 1e-5 and abs(geo["card"]["geometry"]["tip_m"][0] / D0 - 0.5689410281) < 1e-9,
+          f"y_mcu adapter: bisector tip ({tb[0] / D0:.5f}, {tb[1] / D0:.5f}) D0 and centre ({cx / D0:.5f}, {cy / D0:.5f}) = Amendment 1.2's (0.56982, -0.15659), (0.81894, -0.17751); the Y_MCA least-x tip 0.568941 kept")
+    import y_mca_mesh as MC
+    v = MC.M._facts(dic.read_text())["v"]
+    qi, qo, oi = [(v[i][2], v[i][3]) for i in (15, 14, 18)]                    # Qi1, Qo1, Oi1 (labels checked by shape_gate)
+    ln = math.hypot(oi[0] - qi[0], oi[1] - qi[1])
+    ax_, nx_ = ((oi[0] - qi[0]) / ln, (oi[1] - qi[1]) / ln), ((qo[0] - qi[0]) / 0.875 / D0, (qo[1] - qi[1]) / 0.875 / D0)
+    area = sum(0.5 * abs(sum(q[j][0] * q[(j + 1) % 4][1] - q[(j + 1) % 4][0] * q[j][1] for j in range(4))) for q in geo["straight"])
+    check(math.isclose(area, 0.875 * D0 * ln, rel_tol=1e-9) and len(geo["straight"]) == 2,
+          f"straight larger daughter: Up3 + C3 cover {area / D0 ** 2:.6f} D0^2 = 0.875 D0 x the {ln / D0:.4f} D0 Qi1-Oi1 edge (daughter 1's straight blocks, read from the dictionary)")
+    sgd = lambda root: {**geo, "n_cells": S.Case(root).n}
+    g0 = child("mcu_grid", lambda t: [(-30e-6, 0.0, 9e-6)], t_end=0.01)
+    C0 = S.Case(g0).C
+    mine = {i for i, p in enumerate(C0) if in_quads(p, geo["straight"])}
+    proj = {i for i, p in enumerate(C0) if 0.0 <= (p[0] - qi[0]) * ax_[0] + (p[1] - qi[1]) * ax_[1] <= ln and 0.0 <= (p[0] - qi[0]) * nx_[0] + (p[1] - qi[1]) * nx_[1] <= 0.875 * D0}
+    check(mine == proj and len(mine) > 50, f"straight cells: {len(mine)} synthetic cells in the quads = the cells within [0, len] along daughter 1's axis and [0, 0.875 D0] across it from Qi1 ({len(proj)})")
+    bad_arc = dic.read_text().replace("edges\n(\n", "edges\n(\n    arc 16 19 (2.4e-04 2.3e-04 0)\n", 1)
+    for name, kw in (("widths 0.7937 / 0.7937 (y_mca's) on the y_mcu dictionary", dict(fn=lambda j: j["geometry_sim"].update(d1_over_D0=0.7937, d2_over_D0=0.7937))),
+                     ("widths 0.88 / 0.5833 (no series)", dict(fn=lambda j: j["geometry_sim"].update(d1_over_D0=0.88))),
+                     ("the bisector tip 0.56982 as plug tip_D0", dict(fn=lambda j: j["plug"]["resolved_D0"].update(tip_D0=0.56982))),
+                     ("y_mcu widths on the y_mca dictionary", dict(src=HERE.parents[1] / "constant" / "yGate" / "mca_blockMeshDict_P1b_L914", fn=lambda j: j["mesh"]["counts"].update(nCells=140250))),
+                     ("an arc on Up3's edge 16-19", dict(text=bad_arc))):
+        try:
+            check_geometry(mcu_root(name.replace(" ", "_").replace("/", "")[:40], **kw))
+            check(False, f"a y_mcu geometry with {name} is refused")
+        except Refused as e:
+            check(True, f"a y_mcu geometry with {name} is refused: {str(e).split(': ', 1)[1][:90]}")
+    card = G._mcu_card()
+    mv = lambda root, gg=None, **kw: measures(root, window_s=0.04, q0=Q0, outlet_d0=1.0, geo=gg or sgd(root), **kw)
+    # (1) content in a daughter: two equal disks 40 cells apart, one past the tip on daughter 1's side, one in the parent: 0.5 / 0
+    m1, w1 = mv(child("mcu_c1", lambda t: [(80e-6, 25e-6, 6e-6), (-20e-6, 25e-6, 6e-6)], t_end=0.02))
+    c1 = m1["content_daughter_end"]
+    k1 = S.Case(tmp / "mcu_c1")
+    qq = k1.q("0.02", k1.theta("0.02"))
+    qv = sum(a * b for a, b, p in zip(qq, k1.V, k1.C) if p[0] > tb[0] and p[1] > tb[1]) / sum(a * b for a, b in zip(qq, k1.V))
+    check(abs(c1[0] - 0.5) < 1e-5 and c1[1] < 1e-5 and m1["content_daughter_end_t"] == 0.02 and abs(qv - 0.5) > 0.1,
+          f"content in a daughter: [{c1[0]:.7f}, {c1[1]:.2e}] = [0.5, 0] (theta V); the literal q.V reading gives {qv:.3f} (the fluid share, 07 D1)")
+    m2, _ = mv(child("mcu_c2", lambda t: [(80e-6, -30e-6, 6e-6)] if t < 0.015 else [(-20e-6, 25e-6, 6e-6)], t_end=0.02))
+    check(m2["content_daughter_end"][1] < 1e-5 and m2["content_daughter_max"][1] > 0.99, f"content: judged at the last scored frame ({m2['content_daughter_end'][1]:.2e} in daughter 2), the max over frames logged ({m2['content_daughter_max'][1]:.6f})")
+    m4 = mv(child("mcu_c4", lambda t: [(16e-6, 25e-6, 3e-6)], t_end=0.01))[0]["content_daughter_end"]
+    m5 = mv(child("mcu_c5", lambda t: [(80e-6, -4.5e-6, 2e-6)], t_end=0.01))[0]["content_daughter_end"]
+    check(m4[0] < 0.01 and m5[0] > 0.75 and m5[1] < 0.25, f"content: the tip's x (33.2 um) and y (-9.13 um) split, not the node's 0: a clot at x 16 um is upstream ({m4[0]:.2e}); one at y -4.5 um is daughter 1's ({m5[0]:.3f}, {m5[1]:.3f})")
+    m3, _ = mv(child("mcu_c3", lambda t: [(80e-6, -30e-6, 6e-6)], t_end=0.02))
+    r3 = G.lt_verdict(card, m3, "")["ymcu"]
+    check(m3["content_daughter_end"][1] > 0.99 and "smaller_content_above" in r3["falsified_by"] and r3["predicted"]["smaller_content_below"] is False,
+          f"content negative: {m3['content_daughter_end'][1]:.4f} of the content in daughter 2 falsifies the call (> 0.50, a RESULT: {r3['text']})")
+    # (2)-(3) the daughter-body median over a clean synthetic straight block (x 45-115 um, |y| <= 50 um): lambda1 1.08 inside, 1.30 outside
+    quad = [[(45e-6, -50e-6), (115e-6, -50e-6), (115e-6, 50e-6), (45e-6, 50e-6)]]
+    gq = lambda root: {**sgd(root), "straight": quad}
+
+    def med(name, disks, lam_in=1.08, t_end=0.04):
+        root = child(name, lambda t: disks, t_end=t_end)
+        cs = S.Case(root)
+        for t_, nm_ in cs.times:
+            if (root / nm_ / "be").is_file():
+                li = lam_in(t_) if callable(lam_in) else lam_in
+                S._foam(root / nm_ / "be", "volSymmTensorField", "symmTensor", [(1 / x ** 2, 0.0, 0.0, x ** 2, 0.0, 1.0) for x in (li if 45e-6 <= p[0] <= 115e-6 and abs(p[1]) <= 50e-6 else 1.30 for p in cs.C)])
+        mm, ww = mv(root, gq(root))
+        return mm, ww, G.lt_verdict(card, mm, "")
+    ma, wa, ra = med("mcu_m1", [(80e-6, 0.0, 12e-6)])
+    check(math.isclose(ma["daughter_median_dlam"], 0.08, rel_tol=1e-9) and ma["daughter_median_frames"] == 4 and not any(x.startswith("daughter_median") for x in ra["fails"]),
+          f"daughter-body median: {ma['daughter_median_dlam']:.6g} = 0.08 over {ma['daughter_median_frames']} judged be frames, under 0.20")
+    mb, wb, rb = med("mcu_m2", [(80e-6, 0.0, 12e-6)], lam_in=lambda t: 1.25 if t > 0.025 else 1.08)
+    check(math.isclose(mb["daughter_median_dlam"], 0.25, rel_tol=1e-9) and any(x.startswith("daughter_median_dlam") for x in rb["fails"]) and rb["verdict"] == "FAIL",
+          f"daughter-body median negative: 0.08 at 0.01-0.02 s, 0.25 from 0.03 s: any judged frame above 0.20 FAILS ({next((x for x in rb['fails'] if x.startswith('daughter_median')), None)})")
+    share = lambda mm: mm["probe_detail"]["daughter_frames"][-1]["share"]
+    mc_, wc_, rc_ = med("mcu_m3", [(80e-6, 0.0, 4e-6), (-30e-6, 0.0, 12e-6)])
+    md_, wd_, rd_ = med("mcu_m4", [(80e-6, 0.0, 4e-6), (-30e-6, 0.0, 6e-6)])
+    check(share(mc_) < 0.2 and mc_["daughter_median_dlam"] is None and mc_["daughter_median_frames"] == 0 and "daughter_median_dlam" in rc_["not_measured"] and "0.2" in wc_["daughter_median_dlam"],
+          f"20% rule: {share(mc_):.3f} of the body in the straight daughter is NOT_MEASURED ({wc_['daughter_median_dlam'][:60]})")
+    check(share(md_) >= 0.2 and math.isclose(md_["daughter_median_dlam"], 0.08, rel_tol=1e-9),
+          f"20% rule: {share(md_):.3f} is judged, and the median is over the daughter's body cells only: 0.08 (the parent body's 0.30 is not read)")
+    # (4) a core cell first flagged ruptured between two full writes while inside the straight larger daughter
+    def crup(name, pos_, **kw):
+        root = child(name, pos_, **kw)
+        mm, _ = mv(root, gq(root))
+        return mm, G.lt_verdict(card, mm, "")
+    me_, re_ = crup("mcu_r1", lambda t: [(80e-6, 0.0, 15e-6)], rup_core=3, rup_from=0.04, t_end=0.06)
+    pr_ = me_["probe_detail"]["daughter_core_rupt_pairs"]
+    check(me_["daughter_core_rupt_new"] == 3 and [p[:3] for p in pr_] == [[0.02, 0.04, 3], [0.04, 0.06, 0]] and all(p[3] >= 3 for p in pr_) and not any(x.startswith("daughter_core_rupt") for x in re_["fails"])
+          and re_["ymcu"]["daughter_core_rupt"] == {"new": 3, "pairs": pr_, "result": True},
+          f"core rupture in the straight daughter (3.8): 3 core cells first flagged between the 0.02 s and 0.04 s full writes are a RESULT flag with the eligible count per pair, not a FAIL ({pr_})")
+    for what, pos_, kw in (("carried in (the clot was upstream at the earlier write)", lambda t: [(-30e-6, 0.0, 15e-6)] if t < 0.03 else [(80e-6, 0.0, 15e-6)], dict(rup_core=3)),
+                           ("shell cells only", lambda t: [(80e-6, 0.0, 15e-6)], dict(rup_shell=3))):
+        mm, rr = crup("mcu_r_" + what.split()[0], pos_, rup_from=0.04, t_end=0.06, **kw)
+        el_ = [p[3] for p in mm["probe_detail"]["daughter_core_rupt_pairs"]]
+        check(mm["daughter_core_rupt_new"] == 0 and any(el_) and rr["ymcu"]["daughter_core_rupt"]["result"] is False, f"core rupture flag: {what} is 0 over eligible cells {el_}")
+    mo_, ro_ = crup("mcu_r_core", lambda t: [(-30e-6, 0.0, 15e-6)], rup_core=3, rup_from=0.04, t_end=0.06)
+    wo_ = measures(tmp / "mcu_r_core", window_s=0.04, q0=Q0, outlet_d0=1.0, geo=gq(tmp / "mcu_r_core"))[1]
+    check(mo_["daughter_core_rupt_new"] is None and [p[3] for p in mo_["probe_detail"]["daughter_core_rupt_pairs"]] == [0, 0] and ro_["ymcu"]["daughter_core_rupt"]["result"] is None
+          and "core at both writes" in wo_["daughter_core_rupt_new"], f"core rupture flag (3.8): core cells outside the straight daughter, 0 eligible in both pairs: NOT_MEASURED, not 0 ({str(wo_.get('daughter_core_rupt_new'))[:60]})")
+    mn_, rn_ = crup("mcu_r_one", lambda t: [(80e-6, 0.0, 15e-6)], rup_core=3, t_end=0.02)
+    check(mn_["daughter_core_rupt_new"] is None and rn_["ymcu"]["daughter_core_rupt"]["result"] is None and "daughter_core_rupt_new" not in rn_["not_measured"],
+          "core rupture flag: one full write is NOT_MEASURED (result None), never 0; a RESULT, so not a judged line (3.8)")
+    # the sealed lines judge only sealed frames whose content centroid is upstream of the tip (design L88); y_mca keeps judging every sealed frame
+    def scope(name, x, gg):
+        root = child(name, lambda t: [(x, 0.0, 9e-6)], qfn=lambda t: 0.02, t_end=0.04)
+        cs = S.Case(root)
+        for t_, nm_ in cs.times:
+            if (root / nm_ / "be").is_file():
+                S._foam(root / nm_ / "be", "volSymmTensorField", "symmTensor", [(1 / 1.1 ** 2, 0.0, 0.0, 1.1 ** 2, 0.0, 1.0)] * cs.n)
+        return measures(root, window_s=0.04, q0=Q0, outlet_d0=1.0, geo=gg(root))
+    mup, wup = scope("mcu_s_up", 20e-6, sgd)
+    mdn, wdn = scope("mcu_s_dn", 50e-6, sgd)
+    rup_, rdn_ = G.lt_verdict(card, mup, ""), G.lt_verdict(card, mdn, "")
+    check(math.isclose(mup["core_median_dlam_sealed"], 0.10, rel_tol=1e-9) and any(x.startswith("core_median_dlam_sealed") for x in rup_["fails"]),
+          "sealed scope: a sealed clot with its centroid 20 um (upstream of the 33.2 um tip): core median 0.10 > 0.065 FAILS")
+    check(mdn["core_median_dlam_sealed"] is None and mdn["distal_strain"] is None and "downstream of the tip" in wdn["core_median_dlam_sealed"] and "core_median_dlam_sealed" in rdn_["not_measured"]
+          and not any(x.startswith("core_median") for x in rdn_["fails"]), f"sealed scope negative: centroid at 50 um (downstream): NOT_MEASURED ({wdn['core_median_dlam_sealed'][:70]})")
+    gmca = check_geometry(tmp / "mca_ok" / "runs" / "MCA_S29")
+    mca_dn = measures(tmp / "mcu_s_dn", window_s=0.04, q0=Q0, outlet_d0=1.0, geo={**gmca, "n_cells": S.Case(tmp / "mcu_s_dn").n})[0]
+    check(math.isclose(mca_dn["core_median_dlam_sealed"], 0.10, rel_tol=1e-9) and "series" not in mca_dn, "sealed scope: the same frames under y_mca's geometry are judged (0.10), as before")
+    lam_ = (card["load"]["P_over_G0"]) * (1.0 - 0.02)                        # (P*/G0)(1 - Q/Q0) at the fixture's sealed Q/Q0 0.02
+    lg_ = tmp / "mcu_s_dn" / "log.phaseClotAxisymmetricFluid"
+    lg_.write_text(re.sub(r"lambdaClot=\S+", f"lambdaClot={lam_!r}", lg_.read_text()))
+    mdl = measures(tmp / "mcu_s_dn", window_s=0.04, q0=Q0, outlet_d0=1.0, geo=sgd(tmp / "mcu_s_dn"))[0]
+    mcl = measures(tmp / "mcu_s_dn", window_s=0.04, q0=Q0, outlet_d0=1.0, geo={**gmca, "n_cells": S.Case(tmp / "mcu_s_dn").n})[0]
+    rdl = G.lt_verdict(card, mdl, "")
+    check(mup["lambda_sealed"] is not None and "lambda_sealed_unscoped" not in mup["probe_detail"] and math.isclose(mdl["lambda_sealed"], lam_, rel_tol=1e-12)
+          and mdl["lambda_sealed"] == mcl["lambda_sealed"] and mdl["core_median_dlam_sealed"] is None and not any(x.startswith("sealed Lambda") for x in rdl["fails"]) and "lambda_sealed" not in rdl["not_measured"],
+          f"sealed Lambda on y_mcu (3.5): judged on every sealed log row, unscoped: centroid downstream of the tip (strain lines NOT_MEASURED), Lambda {mdl['lambda_sealed']} read as y_mca's {mcl['lambda_sealed']} and passes")
+    rdn_l = G.lt_verdict(card, mdn, "")
+    check(any(x.startswith("sealed Lambda") for x in rdn_l["fails"]) and rdn_l["verdict"] == "FAIL",
+          f"sealed Lambda negative (3.5): the fixture's logged lambdaClot {mdn['lambda_sealed']} is not the balance {lam_:.3g}: FAILS on y_mcu, centroid downstream ({next((x for x in rdn_l['fails'] if x.startswith('sealed Lambda')), None)})")
+    for what, fn in (("y_mcu measures with a y_mca card", lambda: G.lt_verdict(G._mca_card(), mup, "")), ("y_mca measures with a y_mcu card", lambda: G.lt_verdict(card, mca_dn, ""))):
+        try:
+            fn()
+            check(False, f"lt_verdict refuses {what}")
+        except G.Refused as e:
+            check(True, f"lt_verdict refuses {what}: {str(e)[:80]}")
 
 
 def main() -> int:

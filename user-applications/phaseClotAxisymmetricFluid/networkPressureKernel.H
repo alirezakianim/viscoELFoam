@@ -36,6 +36,8 @@
 #define networkPressureKernel_H
 
 #include <cmath>
+#include <cstring>
+#include <vector>
 
 namespace networkPressureKernel
 {
@@ -87,6 +89,286 @@ inline double totalStretch(const double ref, const double theta, const double b1
     const double t = has ? theta : 1.0;
     const double v = std::cbrt(ref/t)*std::sqrt(b1);
     return has ? v : -1.0;
+}
+
+
+//- S31 2.0 (design 2026-11-16-S31, amendment 2.1.4): the class of a patch
+//  for the skeleton face stress. isWall is the solver's isA<wallFvPatch>;
+//  type is the polyPatch type name. "patch" (the generic type: the inlet and
+//  outlet of every Y case) is open; the six constraint types keep today's
+//  value; any other type (mappedPatch, ...) is refused, never guessed.
+enum PatchClass { wallPatch, openPatch, constraintPatch, refusedPatch };
+
+inline PatchClass skeletonPatchClass(const bool isWall, const char* type)
+{
+    if (isWall)
+    {
+        return wallPatch;
+    }
+    if (std::strcmp(type, "patch") == 0)
+    {
+        return openPatch;
+    }
+    static const char* const constraints[] =
+        {"wedge", "symmetry", "symmetryPlane", "empty", "cyclic", "processor"};
+    for (const char* c : constraints)
+    {
+        if (std::strcmp(type, c) == 0)
+        {
+            return constraintPatch;
+        }
+    }
+    return refusedPatch;
+}
+
+
+//- S31 F1 (design 2.1; numerics 07 "For the design"): a slip wall without
+//  adhesion pushes and does nothing else. From the face value sig of the
+//  deviatoric stress (symmTensor order xx xy xz yy yz zz), the unit normal n
+//  and the network pressure's face value Pi, writes out = s n(x)n with
+//  s = min(n.sig.n, Pi) (Foam::min's form) and returns s. No shear (only
+//  n(x)n), and the normal traction against the wall's isotropic reaction,
+//  s - Pi = min(n.sig.n - Pi, 0), is never positive: no pull.
+inline double wallContactStress
+(
+    const double sig[6], const double n[3], const double Pi, double out[6]
+)
+{
+    const double sn =
+        n[0]*(sig[0]*n[0] + sig[1]*n[1] + sig[2]*n[2])
+      + n[1]*(sig[1]*n[0] + sig[3]*n[1] + sig[4]*n[2])
+      + n[2]*(sig[2]*n[0] + sig[4]*n[1] + sig[5]*n[2]);
+    const double s = (sn < Pi) ? sn : Pi;
+    out[0] = s*n[0]*n[0];
+    out[1] = s*n[0]*n[1];
+    out[2] = s*n[0]*n[2];
+    out[3] = s*n[1]*n[1];
+    out[4] = s*n[1]*n[2];
+    out[5] = s*n[2]*n[2];
+    return s;
+}
+
+
+// ---- S32 (design 2026-11-16-S32 rev. 2, sections 2.1-2.4 and 2.6) ----
+// One face value of the network pressure, P_f, shared by both cells of the
+// face, so that the Gauss sum of S_f P_f telescopes. Every division is
+// guarded on its own denominator, in the form this header's preamble
+// requires (divide by the guarded value or 1, then select).
+
+//- S32 2.1: the network pressure per unit weight, Pi/w; 0 where w = 0 (a
+//  cell with no load-bearing weight carries no pressure per unit weight).
+inline double pressurePerWeight(const double Pi, const double w)
+{
+    const bool has = w > 0;
+    const double d = has ? w : 1.0;
+    const double q = Pi/d;
+    return has ? q : 0.0;
+}
+
+
+//- S32 2.1 row A (no torn side): Wf interp(Pi/w)_f, with Wf the series
+//  weight the deviatoric face stress uses and the interpolation in OpenFOAM's
+//  linear form, l (qP - qN) + qN (surfaceInterpolationScheme::dotInterpolate),
+//  so that the pressure crosses the face with the deviatoric part's weight.
+inline double intactFacePressure
+(
+    const double Wf, const double l, const double qP, const double qN
+)
+{
+    return Wf*(l*(qP - qN) + qN);
+}
+
+
+//- S32 2.1 row B (a torn side): the contact value C(a, b) = 2ab/(a + b) of
+//  the packing pressures a = max(Pi_P, 0), b = max(Pi_N, 0); 0 where
+//  a + b = 0. Tension does not cross a tear; compression crosses as far as
+//  the side with less of it carries it. The debris pressure enters once.
+inline double contactFacePressure(const double PiP, const double PiN)
+{
+    const double a = PiP > 0 ? PiP : 0.0;
+    const double b = PiN > 0 ? PiN : 0.0;
+    const double s = a + b;
+    const bool has = s > 0;
+    const double d = has ? s : 1.0;
+    const double c = 2.0*a*b/d;
+    return has ? c : 0.0;
+}
+
+
+//- S32 2.1 row C: a wall face's pressure value P_b: the patch value Pi_b,
+//  or max(Pi_b, 0) when the face's cell is torn (a torn cell in tension does
+//  not pull on the wall).
+inline double wallFacePressure(const double Pib, const bool tornCell)
+{
+    return (tornCell && !(Pib > 0)) ? 0.0 : Pib;
+}
+
+
+//- S32 2.4: a wall face is closed (in contact) when its total normal
+//  traction s_b - P_b is negative; an exact tie reads open.
+inline bool wallFaceClosed(const double gap)
+{
+    return gap < 0;
+}
+
+
+//- S32 2.4 / 2.6 wallTensileClosed: the normal reaction at the end of the
+//  step of a face closed at the old level, gap - rho Gamma dc (dVs.n), is
+//  tensile (> 0). Gamma is the pair's wall coefficient (m^2/s), dc the
+//  patch delta coefficient, dVsn the face cell's change in Vs.n over the
+//  step, rho the density that makes Gamma dc dVsn a stress.
+inline bool wallReactionTensile
+(
+    const double gap, const double rho, const double Gamma, const double dc,
+    const double dVsn
+)
+{
+    return gap - rho*Gamma*dc*dVsn > 0;
+}
+
+
+//- S32 2.6: a residual R against the load Fp: along = R.Fp/|Fp|^2 (the
+//  projection on Fp's direction over |Fp|) and magR = |R|/|Fp|. Returns
+//  false, with both 0, where |Fp| = 0: the record prints "skip".
+inline bool residualOverLoad
+(
+    const double R[3], const double Fp[3], double& along, double& magR
+)
+{
+    const double n =
+        std::sqrt(Fp[0]*Fp[0] + Fp[1]*Fp[1] + Fp[2]*Fp[2]);
+    const bool has = n > 0;
+    const double d = has ? n : 1.0;
+    const double a = (R[0]*Fp[0] + R[1]*Fp[1] + R[2]*Fp[2])/(d*d);
+    const double m = std::sqrt(R[0]*R[0] + R[1]*R[1] + R[2]*R[2])/d;
+    along = has ? a : 0.0;
+    magR = has ? m : 0.0;
+    return has;
+}
+
+
+//- S32 2.6: a force as a slip, |F|/K; false (and 0) where K is not > 0:
+//  the record counts that cell (tornLeakZeroK), never divides by it.
+inline bool forceOverDrag(const double magF, const double K, double& slip)
+{
+    const bool has = K > 0;
+    const double d = has ? K : 1.0;
+    const double v = magF/d;
+    slip = has ? v : 0.0;
+    return has;
+}
+
+
+//- S31 2.4 / S32 2.6 devZigzagBody: the line triples of the zigzag score
+//  (S31 probe na_s31_price.py's `pairs`). Per cell, its internal faces are
+//  listed owner faces first then neighbour faces, each in face order, with
+//  the outward unit normal (nh for the owner, -nh for the neighbour); among
+//  the first four, every pair (k < j) whose normals are opposite
+//  (nk.nj < -0.7) gives the triple (cell, neighbour across k, neighbour
+//  across j). nh is the internal faces' unit normal, 3 per face.
+inline void zigzagTriples
+(
+    const int nCells, const int nFaces, const int* own, const int* nei,
+    const double* nh, std::vector<int>& PC, std::vector<int>& PL,
+    std::vector<int>& PR
+)
+{
+    std::vector<int> cnt(nCells, 0);
+    std::vector<int> nbr(4*nCells, -1);
+    std::vector<double> nrm(12*nCells, 0.0);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        for (int f = 0; f < nFaces; ++f)
+        {
+            const int c = pass == 0 ? own[f] : nei[f];
+            const int q = pass == 0 ? nei[f] : own[f];
+            const double sg = pass == 0 ? 1.0 : -1.0;
+            if (cnt[c] < 4)
+            {
+                const int k = cnt[c];
+                nbr[4*c + k] = q;
+                for (int i = 0; i < 3; ++i)
+                {
+                    nrm[12*c + 3*k + i] = sg*nh[3*f + i];
+                }
+            }
+            ++cnt[c];
+        }
+    }
+    PC.clear();
+    PL.clear();
+    PR.clear();
+    for (int k = 0; k < 4; ++k)
+    {
+        for (int j = k + 1; j < 4; ++j)
+        {
+            for (int c = 0; c < nCells; ++c)
+            {
+                if (cnt[c] <= j)
+                {
+                    continue;
+                }
+                const double* a = &nrm[12*c + 3*k];
+                const double* b = &nrm[12*c + 3*j];
+                if (a[0]*b[0] + a[1]*b[1] + a[2]*b[2] < -0.7)
+                {
+                    PC.push_back(c);
+                    PL.push_back(nbr[4*c + k]);
+                    PR.push_back(nbr[4*c + j]);
+                }
+            }
+        }
+    }
+}
+
+
+//- The zigzag score of a cell vector field F (3 per cell) over the cells
+//  with sel != 0: the sum over sel of V min(|dL|, |dR|) per component where
+//  the two one-sided differences along a line change sign, over the sum
+//  over sel of V |F|_1. 0 on a monotone field. Returns false (score 0)
+//  where the denominator is 0: the record prints "skip".
+inline bool zigzagScore
+(
+    const std::vector<int>& PC, const std::vector<int>& PL,
+    const std::vector<int>& PR, const int nCells, const double* F,
+    const double* V, const char* sel, double& score
+)
+{
+    std::vector<double> num(nCells, 0.0);
+    for (std::size_t p = 0; p < PC.size(); ++p)
+    {
+        const int c = PC[p];
+        if (!sel[c])
+        {
+            continue;
+        }
+        double z = 0;
+        for (int i = 0; i < 3; ++i)
+        {
+            const double d1 = F[3*c + i] - F[3*PL[p] + i];
+            const double d2 = F[3*PR[p] + i] - F[3*c + i];
+            if (d1*d2 < 0)
+            {
+                z += std::fabs(d1) < std::fabs(d2) ? std::fabs(d1) : std::fabs(d2);
+            }
+        }
+        num[c] += z;
+    }
+    double top = 0, den = 0;
+    for (int c = 0; c < nCells; ++c)
+    {
+        if (sel[c])
+        {
+            top += V[c]*num[c];
+            den += V[c]*
+                (std::fabs(F[3*c]) + std::fabs(F[3*c + 1]) + std::fabs(F[3*c + 2]));
+        }
+    }
+    const bool has = den > 0;
+    const double d = has ? den : 1.0;
+    const double s = top/d;
+    score = has ? s : 0.0;
+    return has;
 }
 
 } // End namespace networkPressureKernel

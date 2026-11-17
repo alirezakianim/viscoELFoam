@@ -565,6 +565,106 @@ def probe_alias(driver, tmp: Path) -> None:
     case = staged("inplace", 7)
     make_full(case, "0.01", 7)
     expect("a restart probe restarted in place", driver, 4, "in-place restart cannot be a restart probe", case)
+    # S32 probes: a source that holds SEVERAL full writes (the old run's 0.0242 s and 0.04196 s) is restarted from the one the probe names, not from the latest
+    two = tmp / "idx_two"
+    two.mkdir()
+    make_full(two, "0.006", 6)
+    make_full(two, "0.01", 7)
+    assert driver.restart(staged("two6", 6), two, False)["chosen"] == "0.006"
+    assert driver.restart(staged("two7", 7), two, False)["chosen"] == "0.01"
+    print("  accepts  a probe pinned to the EARLIER of two full writes (restart_source_index 6 -> 0.006) and to the later (7 -> 0.01)")
+    expect("restart_source_index 8, no write at that index in a two-write source", driver, 4, "no full intact write with uniform/time index 8", staged("two8", 8), source=two)
+    try:
+        driver.restart(staged("twocli", 6), two, False, index=7)
+    except driver.RestartError as error:
+        assert error.code == 4 and "restart_source_index 6" in str(error) and "0.01" in str(error), error
+        print(f"  refuses  {'--index 7 against a probe pinned to 6':<64} exit {error.code}")
+    else:
+        raise AssertionError("--index 7 against restart_source_index 6 was accepted")
+    nokey = tmp / "idx_nokey"
+    nokey.mkdir()
+    case = make_case(nokey, control=fo_control(wall=wall_fo("1800"), step=step_fo()))
+    (case / "child.json").write_text(json.dumps({"child_id": "W_RS_35"}))
+    assert driver.restart(case, two, False)["chosen"] == "0.01"
+    print("  accepts  a child that names no restart_source_index: the latest full write, as before")
+    cut = tmp / "idx_cut"
+    cut.mkdir()
+    make_full(cut, "0.006", 6)
+    make_full(cut, "0.01", 7)
+    t6 = (cut / "0.006" / "p").read_text()
+    (cut / "0.006" / "p").write_text(t6[: len(t6) // 2])
+    expect("the pinned write (index 6) is cut off", driver, 4, "no full intact write with uniform/time index 6", staged("cut6", 6), source=cut)
+
+
+def roundoff_pair(tmp: Path, name: str, session: str, regenerated: str, *, control: tuple[str, str] | None = None) -> tuple[Path, Path]:
+    """(the regenerated case, the session's tree), differing in constant/phaseClotProperties (and, if given, in controlDict)."""
+    case, src = rc_pair(tmp, f"ro_{name}", control[1] if control else CONTROL, control[0] if control else CONTROL)
+    (case / "constant" / "phaseClotProperties").write_text(regenerated)
+    (src / "constant" / "phaseClotProperties").write_text(session)
+    return case, src
+
+
+NORMAL = "FoamFile\n{\n    object phaseClotProperties;\n}\nnCorrectors2 2;\nlibs (\"libfoo2.so\");\ndaughterNormal (0.6626199 {cos});\nrate 5e-05;\n"
+
+
+def roundoff_tolerance(driver_path: Path, tmp: Path) -> None:
+    """OI-93 option (b): float tokens equal to 1e-14 relative are the same dictionary; every structural difference and every larger number is not."""
+    def run(mod, label, session, regenerated, **kw):
+        case, src = roundoff_pair(tmp, re.sub(r"\W+", "_", label)[:30], session, regenerated, **kw)
+        try:
+            rec = mod.restart(case, src, False)
+        except mod.RestartError as error:
+            assert error.code == 3 and "phaseClotProperties" in str(error), f"{label}: refused for the WRONG reason: {error}"
+            return "refused"
+        assert rec["dictionaries_differ_and_were_accepted"] == []
+        return "accepted"
+
+    ulp = 0.7489557207890021
+    rows = (                                                    # (label, session text, regenerated text, accepted)
+        ("OI-93: cos 41.5 deg ...21 vs ...22", NORMAL.replace("{cos}", "0.7489557207890022"), NORMAL.replace("{cos}", "0.7489557207890021"), True),
+        ("OI-93, the other way round", NORMAL.replace("{cos}", "0.7489557207890021"), NORMAL.replace("{cos}", "0.7489557207890022"), True),
+        ("1 ulp in an exponent form (5e-05)", NORMAL, NORMAL.replace("5e-05", "5.000000000000001e-05"), True),
+        ("1e-12 relative on cos 41.5 deg", NORMAL.replace("{cos}", repr(ulp)), NORMAL.replace("{cos}", repr(ulp * (1 + 1e-12))), False),
+        ("1e-13 relative (above the 1e-14 bound)", NORMAL.replace("{cos}", repr(ulp)), NORMAL.replace("{cos}", repr(ulp * (1 + 1e-13))), False),
+        ("a changed keyword (daughterNormal)", NORMAL.replace("{cos}", "0.5"), NORMAL.replace("{cos}", "0.5").replace("daughterNormal", "daughterNormalX"), False),
+        ("a digit inside an identifier (nCorrectors2 -> nCorrectors3)", NORMAL.replace("{cos}", "0.5"), NORMAL.replace("{cos}", "0.5").replace("nCorrectors2", "nCorrectors3"), False),
+        ("a float-like tail of an identifier (kEps1.5 vs kEps1.5000000000000002)", NORMAL.replace("{cos}", "0.5") + "kEps1.5 1;\n", NORMAL.replace("{cos}", "0.5") + "kEps1.5000000000000002 1;\n", False),
+        ("a digit inside a library name (libfoo2.so -> libfoo3.so)", NORMAL.replace("{cos}", "0.5"), NORMAL.replace("{cos}", "0.5").replace("libfoo2", "libfoo3"), False),
+        ("an extra token", NORMAL.replace("{cos}", "0.5"), NORMAL.replace("{cos}", "0.5") + "sessionEdited 1;\n", False),
+        ("zero against non-zero (rate 0 vs 1e-300)", NORMAL.replace("{cos}", "0.5").replace("5e-05", "0.0"), NORMAL.replace("{cos}", "0.5").replace("5e-05", "1e-300"), False),
+        ("an integer differing in its last digit", NORMAL.replace("{cos}", "0.5") + "seed 12345678901234567;\n", NORMAL.replace("{cos}", "0.5") + "seed 12345678901234568;\n", False),
+        ("a number against a word", NORMAL.replace("{cos}", "0.5"), NORMAL.replace("{cos}", "0.5").replace("5e-05", "off"), False),
+        ("one number split in two (0.5 vs 0 5)", NORMAL.replace("{cos}", "0.5"), NORMAL.replace("{cos}", "0 5"), False),
+    )
+    driver_mod = load(driver_path, "restart_driver_ro")
+    for label, session, regenerated, accept in rows:
+        got = run(driver_mod, label, session, regenerated)
+        assert got == ("accepted" if accept else "refused"), f"{label}: {got}, wanted {'accepted' if accept else 'refused'}"
+        print(f"  {got:<8} {label}")
+    case, src = roundoff_pair(tmp, "control", NORMAL.replace("{cos}", "0.5"), NORMAL.replace("{cos}", "0.5"),
+                              control=(CONTROL.replace("endTime 0.04", "endTime 0.0400000000000000008"), CONTROL))
+    assert driver_mod.restart(case, src, False)["chosen"] == "0.01"
+    print("  accepted 1 ulp in controlDict endTime (0.04 vs 0.0400000000000000008)")
+    case, src = roundoff_pair(tmp, "control_big", NORMAL.replace("{cos}", "0.5"), NORMAL.replace("{cos}", "0.5"),
+                              control=(CONTROL.replace("endTime 0.04", "endTime 0.04000000000004"), CONTROL))
+    expect("1e-12 relative in controlDict endTime", driver_mod, 3, "system/controlDict", case, source=src)
+    # each guard deleted in a scratch copy: the matching fixture must then go the wrong way
+    text = driver_path.read_text()
+    for what, old, new, label in (
+        ("the tolerance", "if not same_up_to_roundoff(ta, tb):", "if ta != tb:", "OI-93: cos 41.5 deg ...21 vs ...22"),
+        ("the 1e-14 bound", "NUMBER_RTOL = 1e-14", "NUMBER_RTOL = 1e-11", "1e-12 relative on cos 41.5 deg"),
+        ("the strict structure", "if ra != rb or len(na) != len(nb):", "if len(na) != len(nb):", "a changed keyword (daughterNormal)"),
+        ("the identifier boundary", r"(?<![\w.])", "", "a float-like tail of an identifier (kEps1.5 vs kEps1.5000000000000002)"),
+        ("the integer exactness", "if not any(c in x or c in y for c in \".eE\"):", "if False:", "an integer differing in its last digit"),
+    ):
+        assert text.count(old) == (2 if "boundary" in what else 1), f"the guard text for {what} moved: {old!r}"
+        scratch = tmp / f"driver_ro_no_{what.replace(' ', '_')}.py"
+        scratch.write_text(text.replace(old, new))
+        mod = load(scratch, f"restart_driver_ro_no_{what.replace(' ', '_')}")
+        (_l, session, regenerated, accept), = [r for r in rows if r[0] == label]
+        got = run(mod, f"mutant {what}", session, regenerated)
+        assert got == ("refused" if accept else "accepted"), f"without {what} the fixture went the right way ({got}): the test cannot fail"
+        print(f"  can fail: without {what}, '{label}' goes the wrong way")
 
 
 def guards_can_fail(tmp: Path) -> None:
@@ -585,6 +685,7 @@ def guards_can_fail(tmp: Path) -> None:
         ("the step-stop exemption", 'edits.append((start, end, ""))', "pass"),
         ("the function-object depth", 'fos = [b for b in blocks if b["depth"] == 1 and f["open"] < b["open"] < f["close"]]', 'fos = [b for b in blocks if f["open"] < b["open"] < f["close"]]'),
         ("the restart_source_index test", "if src == case or isinstance(want_index, bool) or not isinstance(want_index, int) or got_index != want_index:", "if False:"),
+        ("the restart_source_index pin", "chosen, verdicts = choose(src, want_index if pinned else index)", "chosen, verdicts = choose(src, index)"),
         ("the restart_source_child alias", "src = named.get(c, c)", "src = c"),
     )
     for what, old, new in edits:
@@ -648,8 +749,22 @@ def guards_can_fail(tmp: Path) -> None:
             r2, tar, controls = probe_fixture(root, "mut")
             mod.extract_from_tarball(tar, ["W_RS_35"], r2 / "dest", controls)
             case = make_case(r2 / "case", control=fo_control())
+            (case / "child.json").write_text(json.dumps({"restart_source_index": True}))
+            assert mod.restart(case, r2 / "dest" / "W_RS_35", False)["chosen"] == "0.01"     # accepted: a boolean index (the pin ignores it; only the guard refuses it)
+        elif what == "the restart_source_index pin":
+            two = root / "two"
+            two.mkdir()
+            make_full(two, "0.006", 6)
+            make_full(two, "0.01", 7)
+            (root / "pcase").mkdir()
+            case = make_case(root / "pcase", control=fo_control(wall=wall_fo("1800"), step=step_fo()))
             (case / "child.json").write_text(json.dumps({"restart_source_index": 6}))
-            assert mod.restart(case, r2 / "dest" / "W_RS_35", False)["chosen"] == "0.01"     # accepted: index 6 asked, the write is at 7
+            try:
+                mod.restart(case, two, False)
+            except mod.RestartError:
+                pass
+            else:
+                raise AssertionError("the probe pinned to the earlier write was accepted without the pin")                # the positive fixture must FAIL under this mutant
         elif what == "the restart_source_child alias":
             r2, tar, controls = probe_fixture(root, "mut")
             try:
@@ -700,6 +815,8 @@ def main() -> int:
         run_control_fos(driver, tmp)
         print("a restart probe restarts from another session's tarball child (S28 R5):")
         probe_alias(driver, tmp)
+        print("a numeric round-off of 1e-14 is not another experiment (OI-93):")
+        roundoff_tolerance(DRIVER, tmp)
         print("the generator's controlDict guard:")
         generator_guard(tmp)
         print("the guards can fail:")

@@ -198,7 +198,8 @@ def main() -> int:
             expect_fail("NEG K2-C mask applied BEFORE reconstruct (FelB moves)", rc, out, BKM)
             shp = args.shipped_kernel_dir
             if (shp / "blockCoupledKernel.H").is_file():
-                rc, out = blk("bship", None, (), shp)
+                # S30: the pre-S27 kernel takes the pre-S30 solveStep call.
+                rc, out = blk("bship", None, ["S27_PRE_S30_KERNEL"], shp)
                 shipDig = re.findall(r"^DIGEST (\S+) (\S+)$", out, re.M)
                 expect_fail("NEG K2-C the pre-S27 kernel itself", rc, out, BKM)
                 ok = len(liveDig) == 2 and liveDig == shipDig

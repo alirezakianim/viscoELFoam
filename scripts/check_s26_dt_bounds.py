@@ -29,8 +29,9 @@ What it pins:
  16  maxDeltaT's S26 block and 17 the block path's S26 elastic block, each pinned WHOLE by the sha256 of its comment-free,
      whitespace-free text (solver-engineer 10: a floor, a mask and a x0.5 factor passed every predicate above)
  18  the four S26 members written only at their nine sites (a scale or floor outside the pinned blocks)
- 19  the Jacobi rotation tangent branch-free (hypot(theta, 1)); predicate 2 also runs the trapped test at -O2 in the
-     compiler's default FP semantics, where clang executed the old 0.5/theta at theta = 0
+ 19  the Jacobi rotation tangent branch-free and theta-free (hypot(D, 2 apq), D = m_qq - m_pp; T3-12, OI-84: theta
+     overflowed at apq = 1e-310); predicate 2 also runs the trapped test at -O2 in the compiler's default FP semantics,
+     where clang executed the old 0.5/theta at theta = 0
 S26.1 (design research/designs/2026-10-18-S26.1-transient-transport-weighted-accuracy.md rev. 2 + amendment rev. 2.1;
 solver-engineer 09, docket research/investigations/20261018-0100-S26.1-transient-accuracy/):
  20  F1: updateTransientRate forms |dVs|_w, |Vs^n|_w, |Vs^(n-1)|_w, |U|_w on w = (thetaC + thetaH) V, calls the kernel and
@@ -366,10 +367,12 @@ def p_writers(t):
 
 
 def p_jacobi(t):
-    """solver-engineer 10: the Jacobi rotation tangent has no branch and no division by theta (hypot(theta, 1) >= 1)."""
+    """solver-engineer 10 + T3-12 (OI-84): the Jacobi rotation tangent has no branch and never forms theta =
+    D/(2 apq), which overflowed at a subnormal apq; its divisor |D| + hypot(D, 2 apq) is > 0 wherever apq != 0."""
     k = ns(t["K"])
-    return ("constdoublet=(theta>=0?1.0:-1.0)/(std::fabs(theta)+std::hypot(theta,1.0));" in k
-            and "/theta" not in k and "theta*theta" not in k and k.count("std::hypot(") == 1)
+    return ("constdoubleD=m[q][q]-m[p][p];constdoublet=(D>=0?2.0:-2.0)*apq/(std::fabs(D)+std::hypot(D,2.0*apq));" in k
+            and "(m[q][q]-m[p][p])/" not in k and "/theta" not in k and "theta*theta" not in k
+            and k.count("std::hypot(") == 1)
 
 
 PREDICATES = (
@@ -391,7 +394,7 @@ PREDICATES = (
     ("maxDeltaT's S26 block pinned whole (no floor, mask, factor or cap)", p_be_block_pinned),
     ("solveBlockCoupledStep's S26 elastic block pinned whole", p_elastic_block_pinned),
     ("the S26 members are written only at their nine sites (no scale or floor elsewhere)", p_writers),
-    ("Jacobi tangent branch-free: hypot(theta, 1), no division by theta", p_jacobi),
+    ("Jacobi tangent branch-free and theta-free: hypot(D, 2 apq)", p_jacobi),
 )
 
 MUTATIONS = (
@@ -456,9 +459,11 @@ MUTATIONS = (
     ("K", "    muPrime = mobility*fracS/dt;", "    muPrime = mobility*fracS*dt;", 0),
     ("K", "    if (!(ratio > 4.0))\n    {\n        return elasticOk;\n    }\n    if (!(mobility > 0))",
      "    if (!(ratio > 5.0))\n    {\n        return elasticOk;\n    }\n    if (!(mobility > 0))", 0),
-    ("K", "                const double t =\n                    (theta >= 0 ? 1.0 : -1.0)\n                   /(std::fabs(theta) + std::hypot(theta, 1.0));",
-     "                const double t =\n                    std::fabs(theta) > 1e150\n                  ? 0.5/theta\n                  : (theta >= 0 ? 1.0 : -1.0)\n"
-     "                   /(std::fabs(theta) + std::sqrt(theta*theta + 1.0));", 18),
+    # T3-12: the theta form shipped until 2026-11-16 (it overflows at apq = 1e-310)
+    ("K", "                const double D = m[q][q] - m[p][p];\n                const double t =\n"
+     "                    (D >= 0 ? 2.0 : -2.0)*apq\n                   /(std::fabs(D) + std::hypot(D, 2.0*apq));",
+     "                const double theta = (m[q][q] - m[p][p])/(2.0*apq);\n                const double t =\n"
+     "                    (theta >= 0 ? 1.0 : -1.0)\n                   /(std::fabs(theta) + std::hypot(theta, 1.0));", 18),
 )
 
 

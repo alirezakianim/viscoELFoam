@@ -15,8 +15,13 @@
 //   K3  k = 2 back-substitutions equal the reference chain x2 (rel. 1e-9),
 //       the final cell sums of F_f vanish (<= 1e-12 of the flux scale), and
 //       the lagged chain x1 differs from x2 by more than 1e-6
-//   K4  the symbolic factorisation is redone on a pattern change (count +1,
-//       solution correct) and kept on a value-only change (count +0)
+//   K4  (restated by S30, design 2026-11-16-S30-kept-analysis.md rev. 2,
+//       section 6 check 3) under eliminate: rule 1 (the first step) builds
+//       S = dilate(isSkel, blockPatternBand) and analyses; a mask change
+//       inside S keeps the analysis (solution correct); a skeleton cell
+//       outside S (rule 2) and the step after a write time (rule 3) rebuild
+//       S and analyse; and the LU itself redoes its analysis on a pattern
+//       change (count +1, solution correct)
 //   K5  R3: rigid translation and rigid rotation on a theta ramp give zero
 //       force (<= 1e-12 relative), on a skewed mesh
 //   K6  R3: -sum Vs.R3(Vs) >= 0 on 100 random fields over a random
@@ -81,6 +86,31 @@
 //       equals identityRows to max|d|/max|x| <= 1e-12 for U, p, skeleton Vs
 //       and lumen Vs (= U), and the eliminated matrix factors in BOTH
 //       orientations with NOFF_DIAG 0. Run only when all else passed.
+//
+// S30 (research/designs/2026-11-16-S30-kept-analysis.md rev. 2, section 6;
+// docket research/investigations/20261116-1630-S30-kept-analysis/). Every
+// solveStep takes the R3 stencil and the Pattern; K14's reference carries
+// S30's two identityRows-visible changes; K15's n is 5N - 2 (lumen - band).
+//   K17 (check 1) on a moving front with R3 on: the solution with S equals
+//       the solution with S = isSkel (1e-10 per variable) and Vs == U
+//       exactly in every cell that is not isSkel; (S31 D1) a band cell's Vs
+//       row carries the diagonal the same cell carries when flagged isSkel,
+//       dVs + (K + Kres) V, and -that on its U column
+//   K18 (check 2) A.p and A.i identical across a mask change inside S and a
+//       change of the nu3w zero set
+//   K19 (check 4) a test LU (PlantLU) plants, on a kept analysis, a phase-22
+//       error, a perturbed pivot, the singular warning, linRes 1e-10 and
+//       linResScaled 1e-11: each is redone once with a fresh analysis, the
+//       cause named, tSymbolic/tNumeric/tSolve summed; the same failure
+//       after the fresh analysis, or on a fresh analysis, passes through.
+//       S31 D3: an error returned by backSolve (stage 3) on a kept analysis
+//       is redone too. S31 D2: the two lines, 1e-11 on linRes and 1e-13 on
+//       linResScaled, pinned from both sides: no redo at today's production
+//       maxima (3.3e-13, 3.5e-15) or at 0.9 of either line, a redo at 1.1
+////   K20 (check 5) irFirst = 0 and irFinal > 0 on every step (two kept steps
+//       in a row); refining the first solve too moves the final solution by
+//       at most 1e-12 per variable
+//   K21 (check 6) the cached stencil gives x and F bit for bit
 #include "blockCoupledKernel.H"
 #include "s19a_block_kernel_reference.H"
 
@@ -391,6 +421,61 @@ static double maxRssGB()
 static double linResScaledOf(const Step& s) { return s.bsNorm > 0 ? s.rsNorm/s.bsNorm : s.rsNorm; }
 static double linResOf(const Step& s) { return s.bNorm > 0 ? s.rNorm/s.bNorm : s.rNorm; }
 
+//- S30: the R3 stencil of a step with no history (the solver computes it
+//  once and keeps it, design section 2.8); empty with R3 off.
+static std::vector<LsqRow> stencil(const Mesh& m, const Coeffs& c)
+{
+    std::vector<LsqRow> L;
+    if (c.r3) lsqRows(m, L);
+    return L;
+}
+
+//- S30 (design section 6 check 4): a test LU over UmfpackLU that plants, on
+//  a kept analysis (or on every analysis when `always`), a phase-22 error
+//  (-4; mode 6: the same error from backSolve), a perturbed pivot, UMFPACK's singular warning, or a residual r in
+//  the final back-substitution; it reports fixed seconds (tSymFix on an
+//  analysis, tNumFix every factor) and sleeps sleepS per back-substitution.
+//  refineAll: every back-substitution refined (K20's comparison).
+struct PlantLU
+{
+    static const int statusOk = UMFPACK_OK;
+    UmfpackLU in;
+    int mode = 0;
+    bool always = false, kept = false, refineAll = false;
+    int perturbed = 0;
+    double tSymFix = -1, tNumFix = -1, sleepS = 0;
+    std::vector<double> r;
+    long symbolicCount() const { return in.symbolicCount(); }
+    int factor(const Csr& A, double& ts, double& tn, int& stage, const bool fresh)
+    {
+        const long c0 = in.symbolicCount();
+        const int st = in.factor(A, ts, tn, stage, fresh);
+        kept = in.symbolicCount() == c0;
+        if (tNumFix >= 0) { ts = kept ? 0.0 : tSymFix; tn = tNumFix; }
+        perturbed = 0;
+        if (st != statusOk || !(kept || always)) return st;
+        if (mode == 1) { stage = 2; return -4; }
+        if (mode == 2) { stage = 2; perturbed = 3; return 1; }
+        if (mode == 3) { stage = 2; return UMFPACK_WARNING_singular_matrix; }
+        return st;
+    }
+    void stats(Step& s) const { in.stats(s); s.perturbedPivots = perturbed; }
+    void solveStats(Step& s) const { in.solveStats(s); }
+    int irTaken() const { return in.irTaken(); }
+    int backSolve(const Csr& A, const std::vector<double>& b, std::vector<double>& x, const bool refine)
+    {
+        if (sleepS > 0) std::this_thread::sleep_for(std::chrono::duration<double>(sleepS));
+        if (mode == 6 && (kept || always)) return -4;   // S31 D3: the error comes from the solve (stage 3), factor() is OK
+        if ((mode == 4 || mode == 5) && refine && (kept || always))
+        {
+            std::vector<double> bb(b);
+            for (std::size_t i = 0; i < bb.size(); ++i) bb[i] += r[i];
+            return in.backSolve(A, bb, x, refine);
+        }
+        return in.backSolve(A, b, x, refine || refineAll);
+    }
+};
+
 // ---------------------------------------------------------------------------
 // The independent dense reference, block layout [Ux|Uy|Vsx|Vsy|p].
 // ---------------------------------------------------------------------------
@@ -575,14 +660,14 @@ int main()
     Ref R = reference(m, c);
     std::vector<GradRow> G = gaussGradRows(m, c); std::vector<LsqRow> L;
     Csr A; Vec b0; Layout lay;
-    assemble(m, c, G, L, A, b0, lay);
+    assemble(m, c, G, L, A, b0, lay, c.isSkel);
     {
         Vec xs(5*N); for (auto& v : xs) v = Upm(rng);
         Vec bs = mv(R.A, xs);
         UmfpackLU lu; double ts, tn; int stage;
-        const int st = lu.factor(A, ts, tn, stage);
+        const int st = lu.factor(A, ts, tn, stage, true);
         Vec bi = toInter(bs, N), x;
-        const int st2 = lu.backSolve(A, bi, x);
+        const int st2 = lu.backSolve(A, bi, x, true);
         double rn, bn; residualNorms(A, x, bi, rn, bn);
         check(st == UMFPACK_OK && st2 == UMFPACK_OK, "K1", "UMFPACK status OK", double(st));
         check(relmax(toBlock(x, N), xs) <= 1e-10, "K1", "known solution recovered", relmax(toBlock(x, N), xs));
@@ -591,8 +676,8 @@ int main()
     check(relmax(toBlock(b0, N), R.b0) <= 1e-12, "K2", "right-hand side equals the reference", relmax(toBlock(b0, N), R.b0));
     {
         Vec x0(5*N); for (auto& v : x0) v = 0.05*Upm(rng);
-        UmfpackLU lu; Step s;
-        solveStep(m, c, 2, x0, lu, s);
+        UmfpackLU lu; Step s; Pattern pat;
+        solveStep(m, c, 2, x0, lu, s, stencil(m, c), pat);
         const Vec x2 = refStep(R, toBlock(x0, N), N, 2), x1 = refStep(R, toBlock(x0, N), N, 1);
         double fs = 0, cs = 0; for (std::size_t f = 0; f < s.F.size(); ++f) fs = std::max(fs, std::fabs(s.F[f]));
         for (double v : s.cellSum) cs = std::max(cs, std::fabs(v));
@@ -603,26 +688,60 @@ int main()
         check(relmax(x1, x2) > 1e-6, "K3", "the lagged chain (k=1) differs from k=2", relmax(x1, x2));
     }
 
-    // ---------------- K4: symbolic keyed to the pattern ----------------
+    // ---------------- K4 (S30 section 2.4; design section 6 check 3, K4 restated) ----------------
+    // A front: isSkel = the first fr columns of a 12 x 6 mesh, eliminate. S =
+    // dilate(isSkel, blockPatternBand) is the first fr + 2 columns. The
+    // analysis is kept across a mask change inside S and redone on rule 1 (no
+    // S yet), rule 2 (a skeleton cell outside S) and rule 3 (after a write).
     {
-        UmfpackLU lu; Step s; Vec x0(5*N, 0.0);
-        solveStep(m, c, 0, x0, lu, s);
+        Geo g4 = makeMesh(12, 6, 0.3, 1.3); const Mesh& m4 = g4.m; const int N4 = m4.nCells;
+        std::mt19937 r4(30);
+        Coeffs c4 = makeCoeffs(g4, r4, 0.0); c4.eliminateLumen = true;
+        auto front = [&](Coeffs& cc, int fr) { for (int P = 0; P < N4; ++P) cc.isSkel[P] = (P % 12) < fr ? 1 : 0; };
+        front(c4, 4);
+        const std::vector<LsqRow> L4;
+        UmfpackLU lu; Pattern pat; Step s; Vec x0(5*N4, 0.0);
+        auto ref0 = [&](const Coeffs& cc) { return refStep(reference(m4, cc), toBlock(x0, N4), N4, 0); };
+        auto err = [&](const Coeffs& cc) { return s.status == UMFPACK_OK ? relmax(toBlock(s.x, N4), ref0(cc)) : 1.0; };
+        solveStep(m4, c4, 0, x0, lu, s, L4, pat);
         const long n1 = lu.symbolicCount();
-        Coeffs c2 = c; int flips = 0;
-        for (int P = 0; P < N && flips < 4; ++P) if (P % 7 == 3) { c2.isSkel[P] = !c2.isSkel[P]; ++flips; }
-        Ref R2 = reference(m, c2);
-        solveStep(m, c2, 0, x0, lu, s);
-        const long n2 = lu.symbolicCount();
-        const Vec xr = refStep(R2, toBlock(x0, N), N, 0);
-        check(s.status == UMFPACK_OK, "K4", "status OK after the pattern change", double(s.status));
-        check(n2 == n1 + 1, "K4", "symbolic redone on a pattern change", double(n2 - n1));
-        check(s.status == UMFPACK_OK && relmax(toBlock(s.x, N), xr) <= 1e-9, "K4", "solution correct after the pattern change", s.x.empty() ? 1.0 : relmax(toBlock(s.x, N), xr));
-        Coeffs c3 = c2; for (int P = 0; P < N; ++P) c3.K[P] *= 1.7;
-        Ref R3 = reference(m, c3);
-        solveStep(m, c3, 0, x0, lu, s);
-        const Vec xr3 = refStep(R3, toBlock(x0, N), N, 0);
-        check(lu.symbolicCount() == n2, "K4", "symbolic kept on a value-only change", double(lu.symbolicCount() - n2));
-        check(s.status == UMFPACK_OK && relmax(toBlock(s.x, N), xr3) <= 1e-9, "K4", "solution correct on the kept symbolic", s.x.empty() ? 1.0 : relmax(toBlock(s.x, N), xr3));
+        check(s.status == UMFPACK_OK && n1 == 1 && pat.rebuilds == 1 && s.analysed, "K4", "rule 1: the first step builds S and analyses", double(n1));
+        std::printf("K4 S: patternCells %d patternBand %d patternEliminated %d lumenEliminated %d n %d\n",
+                    s.patternCells, s.patternBand, s.patternEliminated, s.nEliminated, s.n);
+        check(s.patternCells == 36 && s.patternBand == 12 && s.patternEliminated == 36 && s.nEliminated == 48 && s.n == 5*N4 - 2*36,
+              "K4", "S = isSkel dilated by blockPatternBand: |S| 36, band 12, N - |S| 36, lumenEliminated 48", double(s.patternCells));
+        Coeffs c5 = c4; front(c5, 5); for (int P = 0; P < N4; ++P) c5.K[P] *= 1.7;
+        solveStep(m4, c5, 0, x0, lu, s, L4, pat);
+        check(lu.symbolicCount() == n1 && pat.rebuilds == 1 && !s.analysed && pat.staleRedos == 0, "K4",
+              "symbolic kept on a mask change inside S (values changed too)", double(lu.symbolicCount() - n1));
+        check(err(c5) <= 1e-9, "K4", "solution correct on the kept symbolic", err(c5));
+        Coeffs c7 = c5; front(c7, 7);
+        solveStep(m4, c7, 0, x0, lu, s, L4, pat);
+        check(lu.symbolicCount() == n1 + 1 && pat.rebuilds == 2 && s.analysed && s.patternCells == 54, "K4",
+              "rule 2: a skeleton cell outside S rebuilds S and analyses", double(lu.symbolicCount() - n1));
+        check(err(c7) <= 1e-9, "K4", "solution correct after the rebuild", err(c7));
+        pat.afterWrite = true;
+        solveStep(m4, c7, 0, x0, lu, s, L4, pat);
+        check(lu.symbolicCount() == n1 + 2 && pat.rebuilds == 3 && s.analysed && !pat.afterWrite, "K4",
+              "rule 3: the step after a write time rebuilds S and analyses (the flag is consumed)", double(lu.symbolicCount() - n1));
+        Coeffs c6 = c7; front(c6, 6);
+        solveStep(m4, c6, 0, x0, lu, s, L4, pat);
+        check(lu.symbolicCount() == n1 + 2 && pat.rebuilds == 3 && !s.analysed, "K4",
+              "no rule: the next step and a mask shrinking inside S keep the analysis", double(lu.symbolicCount() - n1));
+        check(err(c6) <= 1e-9, "K4", "solution correct on the kept symbolic after the shrink", err(c6));
+        // The LU keys its analysis to the CSR pattern (S19) with no forced
+        // rebuild: two patterns in a row.
+        UmfpackLU lu2; double ts, tn; int stg;
+        Csr A1, A2; Vec b1, b2; Layout l1, l2;
+        assemble(m4, c4, gaussGradRows(m4, c4), L4, A1, b1, l1, c4.isSkel);
+        assemble(m4, c7, gaussGradRows(m4, c7), L4, A2, b2, l2, c7.isSkel);
+        lu2.factor(A1, ts, tn, stg, false);
+        const long k1 = lu2.symbolicCount();
+        const int st2 = lu2.factor(A2, ts, tn, stg, false);
+        Vec x2; const int sb = st2 == UMFPACK_OK ? lu2.backSolve(A2, b2, x2, true) : st2;
+        double rn = 1, bn = 1; if (sb == UMFPACK_OK) residualNorms(A2, x2, b2, rn, bn);
+        check(st2 == UMFPACK_OK && lu2.symbolicCount() == k1 + 1, "K4", "symbolic redone on a pattern change", double(lu2.symbolicCount() - k1));
+        check(sb == UMFPACK_OK && rn <= 1e-12*bn, "K4", "solution correct after the pattern change", bn > 0 ? rn/bn : rn);
     }
 
     // ---------------- K5-K9: R3 ----------------
@@ -668,7 +787,7 @@ int main()
         Vec bw(m.bCell.size(), 0.7); r3ZeroBoundaryWeights(bw);
         double mxb = 0; for (double v : bw) mxb = std::max(mxb, std::fabs(v));
         Coeffs cw = cr; cw.bNu3w = bw;
-        UmfpackLU lu; Step s; Vec x0(5*N, 0.0); solveStep(m, cw, 2, x0, lu, s);
+        UmfpackLU lu; Step s; Pattern pat; Vec x0(5*N, 0.0); solveStep(m, cw, 2, x0, lu, s, stencil(m, cw), pat);
         check(mxb == 0.0, "K8", "every boundary R3 weight is 0", mxb);
         check(s.status == UMFPACK_OK, "K8", "the step runs with R3 on", double(s.status));
     }
@@ -679,7 +798,7 @@ int main()
         for (std::size_t f = 0; f < ca.nu3w.size(); ++f) ca.nu3w[f] = 0.2 + 0.6*U01(rng);
         Coeffs cb = ca; cb.r3 = false;
         Csr Aa, Ab; Vec ba, bb; std::vector<GradRow> Ga = gaussGradRows(m, ca); Layout la, lb;
-        assemble(m, ca, Ga, Lq, Aa, ba, la); assemble(m, cb, Ga, Lq, Ab, bb, lb);
+        assemble(m, ca, Ga, Lq, Aa, ba, la, ca.isSkel); assemble(m, cb, Ga, Lq, Ab, bb, lb, cb.isSkel);
         Vec x(5*N); for (auto& v : x) v = Upm(rng);
         auto apply = [&](const Csr& M, const Vec& v) { Vec y(M.n, 0.0); for (int r = 0; r < M.n; ++r) for (int j = M.p[r]; j < M.p[r + 1]; ++j) y[r] += M.x[j]*v[M.i[j]]; return y; };
         Vec ya = apply(Aa, x), yb = apply(Ab, x), vx(N), vy(N), fx, fy;
@@ -764,6 +883,252 @@ int main()
         check(worst <= 1e-12, "K11", "uniform-cell face coefficient = theta(1 - d) eta_n gD at G 4/40/400", worst);
     }
 
+    // ---------------- S30 (research/designs/2026-11-16-S30-kept-analysis.md rev. 2, section 6) ----------------
+    // A moving front on a 12 x 6 skewed mesh, eliminate, R3 on at O(1)
+    // weight on every face (so R3 reaches every row it can).
+    Geo g30 = makeMesh(12, 6, 0.3, 1.3); const Mesh& m30 = g30.m; const int N30 = m30.nCells;
+    std::mt19937 r30(3017);
+    Coeffs c30 = makeCoeffs(g30, r30, 0.0); c30.eliminateLumen = true; c30.r3 = true;
+    for (std::size_t f = 0; f < c30.nu3w.size(); ++f) c30.nu3w[f] = 0.2 + 0.6*U01(r30);
+    std::vector<LsqRow> L30; lsqRows(m30, L30);
+    Vec x30(5*N30); for (auto& v : x30) v = 0.05*Upm(r30);
+    auto front30 = [&](int fr, int stp) { Coeffs cc = c30; for (int P = 0; P < N30; ++P) { cc.isSkel[P] = (P % 12) < fr ? 1 : 0; cc.K[P] *= 1 + 0.1*stp; } return cc; };
+    auto relByVar = [&](const Vec& a, const Vec& b, int N) { double w = 0; for (int k = 0; k < 5; ++k) { double d = 0, sc = 0; for (int P = 0; P < N; ++P) { d = std::max(d, std::fabs(a[idx(P, k)] - b[idx(P, k)])); sc = std::max(sc, std::fabs(b[idx(P, k)])); } w = std::max(w, sc > 0 ? d/sc : d); } return w; };
+
+    // K17 (check 1): the solution with S equals the solution with S = isSkel.
+    {
+        UmfpackLU lu; Pattern pat; Step s;
+        const int fronts[3] = {4, 5, 4};
+        double worst = 0, worstVs = 0; int kept = 0, band = 0, refBand = -1;
+        for (int stp = 0; stp < 3; ++stp)
+        {
+            const Coeffs cs = front30(fronts[stp], stp);
+            solveStep(m30, cs, 2, x30, lu, s, L30, pat);
+            UmfpackLU luR; Pattern pR; pR.S = cs.isSkel; Step sR;   // S = isSkel: no rule fires
+            solveStep(m30, cs, 2, x30, luR, sR, L30, pR);
+            if (s.status != UMFPACK_OK || sR.status != UMFPACK_OK) { worst = 1; break; }
+            worst = std::max(worst, relByVar(s.x, sR.x, N30));
+            kept += s.analysed ? 0 : 1; band = std::max(band, s.patternBand); refBand = std::max(refBand, sR.patternBand);
+            for (int P = 0; P < N30; ++P) if (!cs.isSkel[P]) for (int k = 0; k < 2; ++k) worstVs = std::max(worstVs, std::fabs(s.x[idx(P, 2 + k)] - s.x[idx(P, k)]));
+        }
+        std::printf("K17: band %d, kept analyses %d of 3, reference band %d, worst rel. %.3e\n", band, kept, refBand, worst);
+        check(band > 0 && kept == 2 && refBand == 0, "K17", "fixture: a band, two kept analyses, a reference with S = isSkel", double(kept));
+        check(worst <= 1e-10, "K17", "the solution with S equals the solution with S = isSkel (every unknown, rel. per variable)", worst);
+        check(worstVs == 0, "K17", "Vs == U exactly in every cell that is not isSkel", worstVs);
+    }
+
+    // K17 (S31 D1): design 2.2, a band row D (Vs - U) = 0 has D = the diagonal
+    // the cell's skeleton row carries (dVs + (K + Kres) V), so a cell
+    // entering isSkel changes no decade of its row. The reference is the same
+    // cell assembled flagged isSkel in the same S (R3 off: it adds to a
+    // skeleton row's diagonal, D has none). Kres is set large on the band so
+    // that D without Kres is a visible 5 % off, and D is far from 1 and 2 D.
+    {
+        Coeffs cb = front30(4, 0); cb.r3 = false;
+        std::vector<char> Sb; dilatePattern(m30, cb.isSkel, blockPatternBand, Sb);
+        for (int P = 0; P < N30; ++P) if (Sb[P] && !cb.isSkel[P]) cb.Kres[P] = 300.0;
+        Coeffs cr30 = cb; cr30.isSkel = Sb;
+        Csr Ab, Ar; Vec bb, br; Layout lb, lr;
+        assemble(m30, cb, gaussGradRows(m30, cb), L30, Ab, bb, lb, Sb);
+        assemble(m30, cr30, gaussGradRows(m30, cr30), L30, Ar, br, lr, Sb);
+        auto entryOf = [](const Csr& A, const int r, const int c) { for (int q = A.p[r]; q < A.p[r + 1]; ++q) if (A.i[q] == c) return A.x[q]; return std::nan(""); };
+        int nBand = 0, bad = 0, badSkel = 0, farFromUnit = 0, kresShare = 0; double worst = 0, dMin = 1e300, shareMin = 1e300;
+        for (int P = 0; P < N30; ++P)
+        {
+            if (!Sb[P] || cb.isSkel[P]) continue;
+            for (int k = 0; k < 2; ++k)
+            {
+                ++nBand;
+                const int rS = lb.row[idx(P, 2 + k)], cS = lb.col[idx(P, 2 + k)], cU = lb.col[idx(P, k)];
+                const double dBand = entryOf(Ab, rS, cS), dRef = entryOf(Ar, lr.row[idx(P, 2 + k)], lr.col[idx(P, 2 + k)]);
+                const double dDef = cb.dVs[k][P] + (cb.K[P] + cb.Kres[P])*m30.V[P];   // the design's D, from the coefficients
+                const double kresPart = cb.Kres[P]*m30.V[P];
+                if (!(std::fabs(dBand - dRef) <= 1e-12*dRef) || !(std::fabs(entryOf(Ab, rS, cU) + dBand) <= 1e-12*dRef)) ++bad;
+                if (!(std::fabs(dRef - dDef) <= 1e-12*dDef)) ++badSkel;
+                worst = std::max(worst, std::fabs(dBand - dRef)/dRef);
+                dMin = std::min(dMin, dRef); shareMin = std::min(shareMin, kresPart/dRef);
+                farFromUnit += dRef > 1.5 ? 1 : 0;
+                kresShare += kresPart/dRef > 0.05 ? 1 : 0;
+            }
+        }
+        std::printf("K17 band diagonal: %d band rows, min D %.3e, min Kres share %.3e, worst rel. |band - skeleton| %.3e\n", nBand, dMin, shareMin, worst);
+        check(nBand > 0 && farFromUnit == nBand && kresShare == nBand, "K17", "fixture: every band D is above 1.5 and Kres V is above 5 % of it", double(nBand - std::min(farFromUnit, kresShare)));
+        check(badSkel == 0, "K17", "fixture: the flagged-isSkel diagonal is dVs + (K + Kres) V from the coefficients", double(badSkel));
+        check(bad == 0, "K17", "a band cell's Vs row carries the diagonal the same cell carries when flagged isSkel, and minus it on its U column", double(bad));
+    }
+
+    // K18 (check 2): A.p and A.i depend on S, not on isSkel inside S or on nu3w's zero set.
+    {
+        std::vector<char> S; dilatePattern(m30, front30(4, 0).isSkel, blockPatternBand, S);
+        Coeffs ca = front30(4, 0), cb = front30(5, 1), cc = front30(4, 0), cd = front30(3, 2);
+        int zeroTouch = 0;
+        for (std::size_t f = 0; f < cc.nu3w.size(); ++f)
+        {
+            if (U01(r30) < 0.3) { cc.nu3w[f] = 0.0; cd.nu3w[f] = 0.0; if (S[m30.own[f]] || S[m30.nei[f]]) ++zeroTouch; }
+        }
+        const Coeffs* cs[4] = {&ca, &cb, &cc, &cd};
+        Csr A[4]; Vec b[4]; Layout l[4];
+        for (int q = 0; q < 4; ++q) assemble(m30, *cs[q], gaussGradRows(m30, *cs[q]), L30, A[q], b[q], l[q], S);
+        bool same = true;
+        for (int q = 1; q < 4; ++q) same = same && A[q].n == A[0].n && A[q].p == A[0].p && A[q].i == A[0].i;
+        std::printf("K18: n %d nnz %d; faces touching S with nu3w = 0: %d\n", A[0].n, A[0].p[A[0].n], zeroTouch);
+        check(zeroTouch > 0, "K18", "fixture: nu3w = 0 on faces that touch S", double(zeroTouch));
+        check(same, "K18", "A.p and A.i identical across a mask change inside S and a change of the nu3w zero set", 0.0);
+    }
+
+    // K19 (check 4): a kept analysis that does not hold is redone once. The
+    // front, with one skeleton cell's U rows 1e6 times stiffer: a planted
+    // linRes of 1e-10 there stays representable in x and leaves linResScaled
+    // far below 1e-13 (on the production block the unit identity rows put
+    // it below double resolution).
+    {
+        Coeffs cq = front30(4, 0);
+        for (int k = 0; k < 2; ++k) cq.dU[k][0] *= 1e6;
+        const Mesh& mq = m30; const Vec& xq = x30; const std::vector<LsqRow>& Lq0 = L30;
+        std::vector<char> Sq; dilatePattern(mq, cq.isSkel, blockPatternBand, Sq);
+        Csr Aq; Vec bq; Layout lq; assemble(mq, cq, gaussGradRows(mq, cq), Lq0, Aq, bq, lq, Sq);
+        Vec zero(Aq.n, 0.0); double bN, bN2, bsN, bsN2; residualNorms(Aq, zero, bq, bN, bN2); scaledResidualNorms(Aq, zero, bq, bsN, bsN2);
+        int kMax = 0, kMin = 0; for (int k = 0; k < Aq.n; ++k) { if (rowAbsSum(Aq, k) > rowAbsSum(Aq, kMax)) kMax = k; if (rowAbsSum(Aq, k) < rowAbsSum(Aq, kMin)) kMin = k; }
+        Vec rRes(Aq.n, 0.0), rScaled(Aq.n, 0.0);
+        rRes[kMax] = 1e-10*bN;                                  // linRes 1e-10
+        rScaled[kMin] = 1e-11*rowAbsSum(Aq, kMin)*bsN;          // linResScaled 1e-11
+        const double predScaled = rRes[kMax]/rowAbsSum(Aq, kMax)/bsN, predRes = rScaled[kMin]/bN;
+        std::printf("K19 plants: linRes 1e-10 at row %d gives linResScaled %.3e; linResScaled 1e-11 at row %d gives linRes %.3e\n", kMax, predScaled, kMin, predRes);
+        check(predScaled < 1e-13 && predRes < 1e-11, "K19", "fixture: each plant crosses only its own line", std::max(predScaled/1e-13, predRes/1e-11));
+        struct Case { const char* name; int mode; bool always; bool firstStep; };
+        const Case cases[8] = {
+            {"a phase-22 error", 1, false, false}, {"a perturbed pivot", 2, false, false},
+            {"UMFPACK's singular warning", 3, false, false}, {"linRes 1e-10 (linResScaled below its line)", 4, false, false},
+            {"linResScaled 1e-11 (linRes below its line)", 5, false, false},
+            {"a phase-22 error after the fresh analysis too", 1, true, false}, {"a phase-22 error on a fresh analysis", 1, true, true},
+            {"a phase-33 error from backSolve (S31 D3)", 6, false, false}};
+        for (const Case& k : cases)
+        {
+            PlantLU lu; Pattern pat; Step s; char what[200];
+            lu.r = k.mode == 4 ? rRes : rScaled;
+            lu.tSymFix = 10.0; lu.tNumFix = 1.0; lu.sleepS = k.mode == 4 ? 0.05 : 0.0;
+            if (!k.firstStep) { solveStep(mq, cq, 0, xq, lu, s, Lq0, pat); }
+            const long n0 = lu.symbolicCount();
+            lu.mode = k.mode; lu.always = k.always;
+            solveStep(mq, cq, 0, xq, lu, s, Lq0, pat);
+            const long dn = lu.symbolicCount() - n0;
+            std::printf("K19 %s: status %d staleRedo %ld cause %s analyses +%ld keptPerturbed %d perturbedPivots %d tSym %g tNum %g tSolve %.3f linRes %.3e linResScaled %.3e\n",
+                        k.name, s.status, pat.staleRedos, s.staleRedoCause, dn, s.keptPerturbed, s.perturbedPivots, s.tSym, s.tNum, s.tSolve, linResOf(s), linResScaledOf(s));
+            if (k.firstStep)
+            {
+                std::snprintf(what, sizeof what, "%s: nothing redone, the status passed through", k.name);
+                check(pat.staleRedos == 0 && dn == 1 && s.status == -4 && std::strcmp(s.staleRedoCause, "none") == 0, "K19", what, double(pat.staleRedos));
+                continue;
+            }
+            std::snprintf(what, sizeof what, "%s on a kept analysis: redone once with a fresh analysis", k.name);
+            check(pat.staleRedos == 1 && dn == 1 && s.analysed, "K19", what, double(pat.staleRedos));
+            std::snprintf(what, sizeof what, "%s: staleRedoCause names the trigger", k.name);
+            check(std::strcmp(s.staleRedoCause, (k.mode <= 3 || k.mode == 6) ? "status" : "residual") == 0, "K19", what, 0.0);
+            if (k.always)
+            {
+                check(s.status == -4, "K19", "the same status after the fresh analysis is passed through", double(s.status));
+                continue;
+            }
+            std::snprintf(what, sizeof what, "%s: the accepted attempt is OK with linRes and linResScaled <= 1e-12", k.name);
+            check(s.status == UMFPACK_OK && linResOf(s) <= 1e-12 && linResScaledOf(s) <= 1e-12, "K19", what, linResOf(s));
+            std::snprintf(what, sizeof what, "%s: tSymbolic and tNumeric summed over both attempts (10 and 2)", k.name);
+            check(s.tSym == 10.0 && s.tNum == 2.0, "K19", what, s.tNum);
+            if (k.mode == 2) check(s.keptPerturbed == 3 && s.perturbedPivots == 0, "K19", "keptPerturbed holds the kept attempt's count; perturbedPivots the accepted one's", double(s.keptPerturbed));
+            if (k.mode == 4) check(s.tSolve >= 0.1, "K19", "tSolve summed over both attempts (2 x 0.05 s planted)", s.tSolve);
+        }
+
+        // S31 D2: the two lines pinned from both sides, with the design's
+        // literals (1e-11 and 1e-13: 30 x the largest of 3.3e-13 and 3.5e-15
+        // on the two production chains, design section 1), not the kernel's
+        // constants. A plant is one residual entry per line (rRes at the row of
+        // largest abs-sum, rScaled at the smallest, as above). A plant that
+        // is not redone is also measured: the unplanted solve alone gives
+        // linRes 1.2e-15 and linResScaled 6.7e-16 (the redo rows above), under
+        // 1 % of the 1e-13 line; the measured planted values agree to 2 %.
+        {
+            struct Plant { const char* name; double linRes, linResScaled; bool redo; };
+            const Plant plants[5] = {
+                {"today's production maxima (linRes 3.3e-13, linResScaled 3.5e-15)", 3.3e-13, 3.5e-15, false},
+                {"linRes 9e-12 (0.9 of its line)", 9e-12, 0, false},
+                {"linResScaled 9e-14 (0.9 of its line)", 0, 9e-14, false},
+                {"linRes 1.1e-11 (1.1 of its line)", 1.1e-11, 0, true},
+                {"linResScaled 1.1e-13 (1.1 of its line)", 0, 1.1e-13, true}};
+            for (const Plant& pl : plants)
+            {
+                Vec rPl(Aq.n, 0.0);
+                if (pl.linRes > 0) rPl[kMax] = pl.linRes*bN;
+                if (pl.linResScaled > 0) rPl[kMin] = pl.linResScaled*rowAbsSum(Aq, kMin)*bsN;
+                double predRes = 0, predSc = 0;
+                for (int k = 0; k < Aq.n; ++k) { predRes = std::max(predRes, std::fabs(rPl[k])/bN); predSc = std::max(predSc, std::fabs(rPl[k])/rowAbsSum(Aq, k)/bsN); }
+                char what[200];
+                std::snprintf(what, sizeof what, "fixture: %s is %s the lines 1e-11 / 1e-13", pl.name, pl.redo ? "above one of" : "below both");
+                check((predRes > 1e-11 || predSc > 1e-13) == pl.redo, "K19", what, std::max(predRes/1e-11, predSc/1e-13));
+                PlantLU lu; Pattern pat; Step s;
+                lu.r = rPl; lu.tSymFix = 10.0; lu.tNumFix = 1.0;
+                solveStep(mq, cq, 0, xq, lu, s, Lq0, pat);
+                const long n0 = lu.symbolicCount();
+                lu.mode = 4;
+                solveStep(mq, cq, 0, xq, lu, s, Lq0, pat);
+                const long dn = lu.symbolicCount() - n0;
+                std::printf("K19 %s: status %d staleRedo %ld cause %s analyses +%ld predicted linRes %.3e linResScaled %.3e, accepted attempt linRes %.3e linResScaled %.3e\n",
+                            pl.name, s.status, pat.staleRedos, s.staleRedoCause, dn, predRes, predSc, linResOf(s), linResScaledOf(s));
+                std::snprintf(what, sizeof what, "%s: %s", pl.name, pl.redo ? "redone once with a fresh analysis, cause residual" : "no redo, the kept analysis is kept");
+                check(s.status == UMFPACK_OK && pat.staleRedos == (pl.redo ? 1 : 0) && dn == (pl.redo ? 1 : 0) && s.analysed == pl.redo
+                      && std::strcmp(s.staleRedoCause, pl.redo ? "residual" : "none") == 0, "K19", what, double(pat.staleRedos));
+                if (!pl.redo)
+                {
+                    std::snprintf(what, sizeof what, "%s: measured at the planted value (+-30 %%, plus the unplanted solve's 1e-15)", pl.name);
+                    check(std::fabs(linResOf(s) - predRes) <= 0.3*predRes + 1.5e-15 && std::fabs(linResScaledOf(s) - predSc) <= 0.3*predSc + 1.5e-15, "K19", what, linResScaledOf(s));
+                }
+            }
+        }
+    }
+
+    // K20 (check 5): no refinement on the first back-substitution, two on
+    // the final one, every step; the final solution matches refining both.
+    {
+        Geo gq = makeMesh(12, 8, 0.3, 1.3);
+        scaleGeo(gq, 12*4.5e-6, 5e-9);
+        const Mesh& mq = gq.m; const int Nq = mq.nCells;
+        std::mt19937 rq(2006);
+        Coeffs cq = makeProdCoeffs(gq, rq, 3); cq.eliminateLumen = true;
+        Vec xq(5*Nq, 0.0);
+        for (int P = 0; P < Nq; ++P) { xq[idx(P, 0)] = xq[idx(P, 2)] = 0.05*Upm(rq); }
+        const std::vector<LsqRow> Lq0;
+        UmfpackLU lu; Pattern pat; Step s;
+        PlantLU luAll; luAll.refineAll = true; Pattern patAll; Step sAll;
+        int bad = 0, kept = 0; double worst = 0;
+        for (int stp = 0; stp < 3; ++stp)
+        {
+            Coeffs cs = cq; for (int P = 0; P < Nq; ++P) cs.K[P] *= 1 + 0.05*stp;
+            solveStep(mq, cs, 2, xq, lu, s, Lq0, pat);
+            solveStep(mq, cs, 2, xq, luAll, sAll, Lq0, patAll);
+            std::printf("K20 step %d: analysed %d irFirst %d irFinal %d | refining both: irFirst %d irFinal %d\n", stp, int(s.analysed), s.irFirst, s.irFinal, sAll.irFirst, sAll.irFinal);
+            if (s.status != UMFPACK_OK || sAll.status != UMFPACK_OK || s.irFirst != 0 || !(s.irFinal > 0)) ++bad;
+            kept += s.analysed ? 0 : 1;
+            if (s.status == UMFPACK_OK && sAll.status == UMFPACK_OK) worst = std::max(worst, relByVar(s.x, sAll.x, Nq));
+        }
+        check(kept == 2, "K20", "fixture: two kept steps in a row", double(kept));
+        check(bad == 0, "K20", "irFirst = 0 and irFinal > 0 on every step", double(bad));
+        check(worst <= 1e-12, "K20", "the final solution with and without refinement on the first solve agree (rel. per variable)", worst);
+    }
+
+    // K21 (check 6): the cached stencil gives today's solution bit for bit.
+    {
+        UmfpackLU luA, luB; Pattern pA, pB; Step sA, sB; bool same = true;
+        for (int stp = 0; stp < 2; ++stp)
+        {
+            const Coeffs cs = front30(4, stp);
+            solveStep(m30, cs, 2, x30, luA, sA, L30, pA);
+            std::vector<LsqRow> Lnew; lsqRows(m30, Lnew);
+            solveStep(m30, cs, 2, x30, luB, sB, Lnew, pB);
+            same = same && sA.status == UMFPACK_OK && sB.status == UMFPACK_OK && sA.x.size() == sB.x.size()
+                && std::memcmp(sA.x.data(), sB.x.data(), sA.x.size()*sizeof(double)) == 0
+                && std::memcmp(sA.F.data(), sB.F.data(), sA.F.size()*sizeof(double)) == 0;
+        }
+        check(same, "K21", "the cached stencil gives x and F bit-identical to a stencil computed each step", 0.0);
+    }
+
     // ---------------- K12 (S19a): UMFPACK equilibrates A's ROWS ----------------
     // A small production-scale block (V ~ 1e-19 m^3, lumen identity rows).
     // R is read from the numeric factorisation (do_recip honoured) and applied
@@ -777,12 +1142,12 @@ int main()
         const Coeffs cp = makeProdCoeffs(gp, rp, 2);
         Vec x0(5*Np, 0.0);
         for (int P = 0; P < Np; ++P) { x0[idx(P, 0)] = x0[idx(P, 2)] = 0.05*Upm(rp); }
-        UmfpackLU lu; Step s;
-        solveStep(mp, cp, 2, x0, lu, s);
+        UmfpackLU lu; Step s; Pattern pat;
+        solveStep(mp, cp, 2, x0, lu, s, stencil(mp, cp), pat);
         int recip = -1; Vec Rs;
         const int gst = lu.rowScale(Rs, recip);
         std::vector<GradRow> Gp = gaussGradRows(mp, cp); std::vector<LsqRow> Lp; Csr Ap; Vec bp; Layout lp;
-        assemble(mp, cp, Gp, Lp, Ap, bp, lp);
+        assemble(mp, cp, Gp, Lp, Ap, bp, lp, cp.isSkel);
         double lo = 0, hi = 0;
         for (int r = 0; gst == UMFPACK_OK && r < Ap.n; ++r)
         {
@@ -832,8 +1197,8 @@ int main()
         {
             const char* tag = variant ? "K13-R3" : "K13";
             const Coeffs cv = variant ? withR3(mf, cf) : cf;
-            UmfpackLU lu; Step s;
-            solveStep(mf, cv, 2, x0, lu, s);
+            UmfpackLU lu; Step s; Pattern pat;
+            solveStep(mf, cv, 2, x0, lu, s, stencil(mf, cv), pat);
             const double rss = maxRssGB(), tAll = s.tSym + s.tNum + s.tSolve;
             std::printf("%s block: n %d nnz %d identity rows %d eliminated %d | A row abs-sum min %.3e max %.3e | strategy %g ordering %g | lunz %.4g (estimate %.4g) | numericPeakGB %.4f (estimate %.3f) | peak RSS %.3f GB | noffdiag %g | tSym %.2f tNum %.2f tSolve %.2f s | rcond %.3g\n",
                         tag, s.n, s.nnz, s.nIdentity, s.nEliminated, s.rowSumMin, s.rowSumMax, s.strategyUsed, s.orderingUsed,
@@ -854,10 +1219,10 @@ int main()
         // both norms: the orthogonal solve, then x + 1e-6 max|x_class|
         // cos(t) in ONE class (U, Vs, p; lumen or skeleton) at a time.
         {
-            UmfpackLU lu; Step s;
-            solveStep(mf, cf, 0, x0, lu, s);
+            UmfpackLU lu; Step s; Pattern pat;
+            solveStep(mf, cf, 0, x0, lu, s, stencil(mf, cf), pat);
             std::vector<GradRow> Gf = gaussGradRows(mf, cf); std::vector<LsqRow> Lf; Csr Af; Vec bf; Layout lf;
-            assemble(mf, cf, Gf, Lf, Af, bf, lf);
+            assemble(mf, cf, Gf, Lf, Af, bf, lf, cf.isSkel);
             double rn, bn, rsn, bsn;
             residualNorms(Af, s.x, bf, rn, bn); scaledResidualNorms(Af, s.x, bf, rsn, bsn);
             check(s.status == UMFPACK_OK && rn/bn <= 1e-12 && rsn/bsn <= 1e-12, "K13-G6",
@@ -891,10 +1256,10 @@ int main()
         // unknowns; there is no lumen-Vs class (Vs = U is not an unknown).
         {
             Coeffs ce = cf; ce.eliminateLumen = true;
-            UmfpackLU lu; Step s;
-            solveStep(mf, ce, 0, x0, lu, s);
+            UmfpackLU lu; Step s; Pattern pat;
+            solveStep(mf, ce, 0, x0, lu, s, stencil(mf, ce), pat);
             std::vector<GradRow> Gf = gaussGradRows(mf, ce); std::vector<LsqRow> Lf; Csr Af; Vec bf; Layout lf;
-            assemble(mf, ce, Gf, Lf, Af, bf, lf);
+            assemble(mf, ce, Gf, Lf, Af, bf, lf, ce.isSkel);
             Vec xc(lf.n, 0.0);
             for (int i = 0; s.status == UMFPACK_OK && i < lf.nFull; ++i) if (lf.row[i] >= 0) xc[lf.row[i]] = s.x[i];
             double rn, bn, rsn, bsn;
@@ -944,7 +1309,7 @@ int main()
                 std::vector<LsqRow> Ly; if (y.c.r3) lsqRows(mm, Ly);
                 const std::vector<GradRow> Gy = gaussGradRows(mm, y.c);
                 Csr An; Vec bn; Layout ly;
-                assemble(mm, y.c, Gy, Ly, An, bn, ly);
+                assemble(mm, y.c, Gy, Ly, An, bn, ly, y.c.isSkel);
                 bool ident = !ly.eliminate && ly.n == 5*Nm && ly.nFull == 5*Nm && ly.nEliminated == 0;
                 for (int i = 0; ident && i < ly.nFull; ++i) ident = ly.row[i] == i && ly.col[i] == i;
                 char what[160];
@@ -979,7 +1344,7 @@ int main()
                 check(sameA, "K14", what, double(An.p.empty() ? 0 : An.p.back()));
                 std::snprintf(what, sizeof what, "%s: right-hand side byte-identical to S19a's", y.name);
                 check(sameB, "K14", what, double(bn.size()));
-                UmfpackLU lu; Step s; solveStep(mm, y.c, 2, *y.x0, lu, s);
+                UmfpackLU lu; Step s; Pattern pat; solveStep(mm, y.c, 2, *y.x0, lu, s, stencil(mm, y.c), pat);
                 blockCoupledS19a::UmfpackLU luo; blockCoupledS19a::Step so; blockCoupledS19a::solveStep(mo, co, 2, *y.x0, luo, so);
                 const bool sameX = s.status == UMFPACK_OK && so.status == UMFPACK_OK && s.x.size() == so.x.size()
                     && std::memcmp(s.x.data(), so.x.data(), s.x.size()*sizeof(double)) == 0
@@ -1036,16 +1401,18 @@ int main()
                 check(nProw > 0, tag, "class present: p-row lumen-Vs references", double(nProw));
                 check(nBnd > 0, tag, "class present: an open boundary face on a lumen cell", double(nBnd));
 
-                UmfpackLU luI, luE; Step sI, sE;
-                solveStep(mf, cI, 2, x0e, luI, sI);
-                solveStep(mf, cE, 2, x0e, luE, sE);
+                UmfpackLU luI, luE; Step sI, sE; Pattern pI, pE;
+                solveStep(mf, cI, 2, x0e, luI, sI, Lr, pI);
+                solveStep(mf, cE, 2, x0e, luE, sE, Lr, pE);
                 std::printf("%s identityRows: n %d identity rows %d eliminated %d status %d | eliminate: n %d identity rows %d eliminated %d status %d noffdiag %g\n",
                             tag, sI.n, sI.nIdentity, sI.nEliminated, sI.status, sE.n, sE.nIdentity, sE.nEliminated, sE.status, sE.noffdiag);
                 check(sI.status == UMFPACK_OK && sE.status == UMFPACK_OK, tag, "both modes factor and solve OK", double(sE.status));
                 check(sI.nIdentity == nLumen && sI.nEliminated == 0 && sI.n == 5*Nf, tag,
                       "identityRows: identity rows = lumen cells, none eliminated, n = 5N", double(sI.n));
-                check(sE.nIdentity == 0 && sE.nEliminated == nLumen && sE.n == 5*Nf - 2*nLumen, tag,
-                      "eliminate: no identity rows, lumen cells eliminated, n = 5N - 2 x lumen", double(sE.n));
+                // S30 sections 2.1, 2.9: the band keeps its Vs unknowns; lumenEliminated keeps its meaning.
+                check(sE.nIdentity == 0 && sE.nEliminated == nLumen && sE.patternBand > 0
+                      && sE.patternEliminated == nLumen - sE.patternBand && sE.n == 5*Nf - 2*sE.patternEliminated, tag,
+                      "eliminate: no identity rows, lumenEliminated = lumen cells, n = 5N - 2 x (lumen - band)", double(sE.n));
                 if (sI.status != UMFPACK_OK || sE.status != UMFPACK_OK) continue;
                 const char* cls[4] = {"U", "p", "skeleton Vs", "lumen Vs (= U)"};
                 for (int q = 0; q < 4; ++q)
@@ -1076,7 +1443,7 @@ int main()
                 check(sE.noffdiag == 0, tag, "eliminated A factors with NOFF_DIAG 0", sE.noffdiag);
                 {
                     std::vector<GradRow> Ge = gaussGradRows(mf, cE); Csr Ae; Vec be; Layout le;
-                    assemble(mf, cE, Ge, Lr, Ae, be, le);
+                    assemble(mf, cE, Ge, Lr, Ae, be, le, cE.isSkel);
                     void* sym = nullptr; void* num = nullptr;
                     double ctl[UMFPACK_CONTROL], inf[UMFPACK_INFO];
                     umfpack_di_defaults(ctl); ctl[UMFPACK_PRL] = 0;

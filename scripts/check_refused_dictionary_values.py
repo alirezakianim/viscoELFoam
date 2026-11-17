@@ -126,10 +126,12 @@ DELETED = (
     "nSkeletonDivergedSteps", "skeletonDivergenceGrowth", "operatorAuditEvery",
     "phi0", "skeletonFixedPointTolerance", "skeletonImplicitFactor",
     "skeletonUsBound",
+    # T2-07 (2026-11-16): read into members nothing read; deleted and refused like the 22
+    "biharmonicCourant", "skeletonDivergenceRun",
 )
 
 assert len(BUILT_IN) == 78, len(BUILT_IN)
-assert len(DELETED) == 22 and len(set(DELETED)) == 22
+assert len(DELETED) == 24 and len(set(DELETED)) == 24
 assert not set(BUILT_IN) & set(DELETED)
 assert not (set(BUILT_IN) | set(DELETED)) & set(KEPT8)
 assert set(PHASE_BASIS_FROM_MULTILINE) <= set(BUILT_IN)
@@ -219,8 +221,8 @@ def solver_failures(src):
         bad.append(f"s21DeletedKeys lacks {len(miss)} deleted entr(ies) of reports 06/09/10: {miss}")
     if extra:
         bad.append(f"s21DeletedKeys has {len(extra)} entr(ies) no report deleted: {extra}")
-    if len(deleted) != 22:
-        bad.append(f"s21DeletedKeys has {len(deleted)} entries, reports 06/09/10 list 22")
+    if len(deleted) != 24:
+        bad.append(f"s21DeletedKeys has {len(deleted)} entries, reports 06/09/10 list 22 and T2-07 2")
 
     both = sorted(set(have) & set(deleted))
     if both:

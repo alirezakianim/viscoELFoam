@@ -540,31 +540,86 @@ inline void r3AsDiagonal
 //  Assembly
 // ---------------------------------------------------------------------------
 
+//- S30 (research/designs/2026-11-16-S30-kept-analysis.md rev. 2, section
+//  2.1): the width, in face-neighbour steps, of the band of lumen cells
+//  around isSkel that keep their Vs unknowns. A named constant, not a key.
+static const int blockPatternBand = 2;
+
+//- S30 section 2.5: a kept analysis whose solve exceeds either line is
+//  redone with a fresh one (30 times each residual's largest value on the
+//  two production chains; design section 1).
+static const double staleRedoLinRes = 1e-11;
+static const double staleRedoLinResScaled = 1e-13;
+
+//- S30 section 2.1: S = dilate(isSkel, w), the cells within w face-neighbour
+//  steps of a skeleton cell (w = 0: S = isSkel).
+inline void dilatePattern
+(
+    const Mesh& m, const std::vector<char>& isSkel, const int w,
+    std::vector<char>& S
+)
+{
+    S.assign(m.nCells, 0);
+    for (int P = 0; P < m.nCells; ++P)
+    {
+        S[P] = isSkel[P] ? 1 : 0;
+    }
+    std::vector<char> grown;
+    for (int k = 0; k < w; ++k)
+    {
+        grown = S;
+        for (std::size_t f = 0; f < m.own.size(); ++f)
+        {
+            if (S[m.own[f]]) { grown[m.nei[f]] = 1; }
+            if (S[m.nei[f]]) { grown[m.own[f]] = 1; }
+        }
+        S.swap(grown);
+    }
+}
+
+//- S30 section 2.4: the pattern set S kept across block steps and the
+//  record's cumulative counts. The solver holds one; nothing here is written
+//  or restarted (a restart starts with no S: rule 1).
+struct Pattern
+{
+    std::vector<char> S;        // empty: no S yet (rule 1)
+    bool afterWrite = false;    // rule 3: postSolve stores runTime.writeTime()
+    long rebuilds = 0;          // patternRebuilds
+    long staleRedos = 0;        // staleRedo
+};
+
 //- S19b (section 2.1): the unknown numbering. The assembly writes every
 //  coefficient at its (cell, var) number idx(P, k); toCsr carries row i to
 //  row[i] (-1: not emitted) and column i to col[i]. Under eliminateLumen a
 //  lumen cell's Vs rows are not emitted and its Vs columns are its U's, the
 //  same component; otherwise both maps are the identity and n = nVar*N.
+//  S30 section 2.1: the cells eliminated are those outside S (S = isSkel
+//  reproduces S19b).
 struct Layout
 {
     bool eliminate = false;
     int nFull = 0;          // nVar*nCells
     int n = 0;              // the unknowns
-    int nEliminated = 0;    // lumen cells whose Vs is not an unknown
+    int nEliminated = 0;    // cells whose Vs is not an unknown (outside S)
+    int nBandUnit = 0;      // S30 section 2.2: band rows at scale 1
     std::vector<int> row, col;
 };
 
-inline void makeLayout(const Coeffs& c, const int N, Layout& lay)
+inline void makeLayout
+(
+    const Coeffs& c, const std::vector<char>& S, const int N, Layout& lay
+)
 {
     lay.eliminate = c.eliminateLumen;
     lay.nFull = nVar*N;
     lay.n = 0;
     lay.nEliminated = 0;
+    lay.nBandUnit = 0;
     lay.row.assign(lay.nFull, -1);
     lay.col.assign(lay.nFull, -1);
     for (int P = 0; P < N; ++P)
     {
-        const bool lumenVsEliminated = lay.eliminate && !c.isSkel[P];
+        const bool lumenVsEliminated = lay.eliminate && !S[P];
         for (int k = 0; k < nVar; ++k)
         {
             const int i = idx(P, k);
@@ -676,16 +731,19 @@ inline void addRhieChow
 //  non-orthogonal correction (added per back-substitution). Returns the
 //  number of lumen cells carrying identity rows (0 under eliminateLumen).
 //  S19b: `lay` is built here from c (makeLayout); A and b are in its
-//  numbering.
+//  numbering. S30 sections 2.1-2.3: S (S contains isSkel; S = isSkel is S19b's
+//  system) sets the structure; a band cell (S, not isSkel) carries every
+//  structural position of a skeleton row, explicit 0 where it is not its
+//  own identity, so the pattern depends on the mesh, S, R3 and eliminate.
 inline int assemble
 (
     const Mesh& m, const Coeffs& c, const std::vector<GradRow>& G,
     const std::vector<LsqRow>& L, Csr& A, std::vector<double>& b,
-    Layout& lay
+    Layout& lay, const std::vector<char>& S
 )
 {
     const int N = m.nCells;
-    makeLayout(c, N, lay);
+    makeLayout(c, S, N, lay);
     Triplets T(nVar*N);
     b.assign(nVar*N, 0.0);
     int nIdentity = 0;
@@ -710,6 +768,22 @@ inline int assemble
                 T.add(rS, rS, c.dVs[k][P] + KsV);
                 T.add(rS, idx(P, k), -KsV);
                 b[rS] += c.sVs[k][P] + m.V[P]*(k == 0 ? c.FelX[P] : c.FelY[P]);
+            }
+            else if (S[P])
+            {
+                // S30 section 2.2: THE BAND ROW, D (Vs - U) = 0 with D the
+                // diagonal this cell's skeleton row would carry, so a kept
+                // analysis sees no decade change when the cell enters
+                // isSkel; D > 0 while residualPhiS > 0, else scale 1
+                // (counted: bandUnitRows). Right-hand side 0.
+                const double D = c.dVs[k][P] + KsV;
+                const double sc = D > 0 ? D : 1.0;
+                if (!(D > 0))
+                {
+                    ++lay.nBandUnit;
+                }
+                T.add(rS, rS, sc);
+                T.add(rS, idx(P, k), -sc);
             }
             else if (!lay.eliminate)
             {
@@ -739,6 +813,10 @@ inline int assemble
                 {
                     T.add(idx(P, 2 + k), idx(G[P].cell[j], 4), cS*g);
                 }
+                else if (S[P])
+                {
+                    T.add(idx(P, 2 + k), idx(G[P].cell[j], 4), 0.0);
+                }
             }
             const double gc = k == 0 ? G[P].cx : G[P].cy;
             b[idx(P, k)] -= cU*gc;
@@ -761,26 +839,36 @@ inline int assemble
             {
                 T.add(idx(o, 2 + k), idx(n, 2 + k), c.upVs[f]);
             }
+            else if (S[o])
+            {
+                T.add(idx(o, 2 + k), idx(n, 2 + k), 0.0);
+            }
             if (c.isSkel[n])
             {
                 T.add(idx(n, 2 + k), idx(o, 2 + k), c.loVs[f]);
+            }
+            else if (S[n])
+            {
+                T.add(idx(n, 2 + k), idx(o, 2 + k), 0.0);
             }
         }
     }
 
     // R3 on the skeleton rows: -div(tau) integrated is -T on the owner and
-    // +T on the neighbour.
+    // +T on the neighbour. S30 section 2.3: every internal face that touches
+    // S, nu3w = 0 included (the form's stencil does not depend on nu3w); a
+    // band row takes the structure as explicit 0.
     if (c.r3)
     {
         FaceForm F;
         for (std::size_t f = 0; f < m.own.size(); ++f)
         {
-            if (c.nu3w[f] == 0)
+            const int o = m.own[f], n = m.nei[f];
+            if (!S[o] && !S[n])
             {
                 continue;
             }
             r3FaceForm(m, L, f, c.nu3w[f], F);
-            const int o = m.own[f], n = m.nei[f];
             for (std::size_t t = 0; t < F.cell.size(); ++t)
             {
                 const int col = idx(F.cell[t], 2 + F.comp[t]);
@@ -789,10 +877,20 @@ inline int assemble
                     T.add(idx(o, 2), col, -F.c0[t]);
                     T.add(idx(o, 3), col, -F.c1[t]);
                 }
+                else if (S[o])
+                {
+                    T.add(idx(o, 2), col, 0.0);
+                    T.add(idx(o, 3), col, 0.0);
+                }
                 if (c.isSkel[n])
                 {
                     T.add(idx(n, 2), col, F.c0[t]);
                     T.add(idx(n, 3), col, F.c1[t]);
+                }
+                else if (S[n])
+                {
+                    T.add(idx(n, 2), col, 0.0);
+                    T.add(idx(n, 3), col, 0.0);
                 }
             }
         }
@@ -1014,6 +1112,10 @@ public:
     long symbolicCount() const { return symbolicCount_; }
     double rcond() const { return rcond_; }
 
+    //- S30 section 2.6: the refinement steps the last backSolve took
+    //  (Info[UMFPACK_IR_TAKEN]).
+    int irTaken() const { return int(info_[UMFPACK_IR_TAKEN]); }
+
     //- S22 section 2.2: the status of a good factor() and backSolve().
     static const int statusOk = UMFPACK_OK;
 
@@ -1057,15 +1159,19 @@ public:
     //  as A^T and so equilibrated A's columns only). The pattern test still
     //  compares the CSR pattern; the CSC pattern is kept with it. Returns the
     //  first status that is not UMFPACK_OK (the singular-matrix warning
-    //  included), with `stage` 1 symbolic, 2 numeric.
-    int factor(const Csr& A, double& tSym, double& tNum, int& stage)
+    //  included), with `stage` 1 symbolic, 2 numeric. S30 sections 2.4,
+    //  2.5: `fresh` redoes the symbolic factorisation on the same pattern.
+    int factor
+    (
+        const Csr& A, double& tSym, double& tNum, int& stage, const bool fresh
+    )
     {
         tSym = 0;
         tNum = 0;
         stage = 0;
         const bool samePattern = (symbolic_ != nullptr && A.n == n_ && A.p == Ap_ && A.i == Ai_);
         cscOfCsr(A, Cp_, Ci_, Cx_);
-        if (!samePattern)
+        if (!samePattern || fresh)
         {
             const double t0 = now();
             if (symbolic_) { umfpack_di_free_symbolic(&symbolic_); symbolic_ = nullptr; }
@@ -1106,9 +1212,16 @@ public:
     }
 
     //- S19a: solves A x = b (UMFPACK_A) on the CSC factor()'s last call built.
-    int backSolve(const Csr& A, const std::vector<double>& b, std::vector<double>& x)
+    //  S30 section 2.6: iterative refinement (UMFPACK_IRSTEP, default 2) only
+    //  when `refine`, set on every call.
+    int backSolve
+    (
+        const Csr& A, const std::vector<double>& b, std::vector<double>& x,
+        const bool refine
+    )
     {
         x.assign(A.n, 0.0);
+        control_[UMFPACK_IRSTEP] = refine ? UMFPACK_DEFAULT_IRSTEP : 0;
         return umfpack_di_solve
         (
             UMFPACK_A, Cp_.data(), Ci_.data(), Cx_.data(),
@@ -1226,6 +1339,19 @@ struct Step
     int perturbedPivots = -1, irSteps = -1;
     double mklPeakGB = -1;
     double iparm15KB = -1, iparm16KB = -1, iparm17KB = -1;
+    // S30 (research/designs/2026-11-16-S30-kept-analysis.md section 2.9):
+    // |S|, the band |S \ isSkel|, N - |S| and the band rows at scale 1;
+    // whether the accepted attempt analysed; the redo's cause ("none",
+    // "status", "residual") and the kept attempt's perturbed pivots (-1: no
+    // kept attempt this step, or UMFPACK); the refinement steps of the first
+    // and of the final back-substitution (section 2.6); the seconds of the
+    // stencils and the assembly (section 2.7).
+    int patternCells = 0, patternBand = 0, patternEliminated = 0, bandUnitRows = 0;
+    bool analysed = false;
+    const char* staleRedoCause = "none";
+    int keptPerturbed = -1;
+    int irFirst = -1, irFinal = -1;
+    double tAssemble = 0;
     std::vector<double> x;
     // Face fluxes and their parts: F = phiFf Fu + phiSf Fv - rA Xp + cE El.
     std::vector<double> F, Fu, Fv, Xp, El;
@@ -1780,6 +1906,9 @@ public:
 
     long symbolicCount() const { return symbolicCount_; }
     int threads() const { return threads_; }
+
+    //- S30 section 2.6: the refinement steps the last phase 33 took (iparm 7).
+    int irTaken() const { return iparm_[6]; }
     int mklMaxThreads() const { return mklMaxThreads_; }
     int cbwrBranch() const { return cbwrBranch_; }
     int cbwrAutoBranch() const { return cbwrAutoBranch_; }
@@ -1793,14 +1922,19 @@ public:
     //- Phase -1 when a new pattern needs a new analysis, then 11, on the
     //  CSR of A; 22 every call. Returns statusOk, a PARDISO error (stage 1
     //  analysis or its release, 2 numeric) or statusPerturbed (stage 2).
-    int factor(const Csr& A, double& tSym, double& tNum, int& stage)
+    //  S30 sections 2.4, 2.5: `fresh` redoes the analysis on the same
+    //  pattern.
+    int factor
+    (
+        const Csr& A, double& tSym, double& tNum, int& stage, const bool fresh
+    )
     {
         tSym = 0;
         tNum = 0;
         stage = 0;
         irMax_ = -1;
         const bool keptPattern = (live_ && A.n == n_ && A.p == Ap_ && A.i == Ai_);
-        if (!keptPattern)
+        if (!keptPattern || fresh)
         {
             const double t0 = now();
             if (live_)
@@ -1853,10 +1987,18 @@ public:
         return statusOk;
     }
 
-    //- Phase 33: A x = b on factor()'s factorisation of the same A.
-    int backSolve(const Csr& A, const std::vector<double>& b, std::vector<double>& x)
+    //- Phase 33: A x = b on factor()'s factorisation of the same A. S30
+    //  section 2.6: iparm 8 is set on every call (PARDISO re-copies iparm
+    //  only at an analysis): the benchmarked 2 when `refine`, else 0 (which
+    //  refines only after a perturbed pivot, refused).
+    int backSolve
+    (
+        const Csr& A, const std::vector<double>& b, std::vector<double>& x,
+        const bool refine
+    )
     {
         x.assign(A.n, 0.0);
+        iparm_[7] = refine ? iparmIn_[7] : 0;
         b_ = b;
         const int es = phase(33, A.x.data(), b_.data(), x.data());
         if (es != 0)
@@ -1899,44 +2041,29 @@ public:
     }
 };
 
-//- One step: assemble, factor, k back-substitutions, fluxes. x0 holds the
-//  old state (its p is p^n, the start of the explicit correction).
-//  S22 section 2.2: one template over the LU (UmfpackLU, PardisoLU).
+//- S30 section 2.5: one attempt on the assembled system -- factor (a fresh
+//  analysis when `fresh`), the k back-substitutions, the residuals. The
+//  times add to the step's; the residuals and the refinement counts are this
+//  attempt's.
 template<class LU>
-inline void solveStep
+inline void blockSolveAttempt
 (
-    const Mesh& m, const Coeffs& c, const int nNonOrth,
-    const std::vector<double>& x0, LU& lu, Step& s
+    const Mesh& m, const Coeffs& c, const std::vector<GradRow>& G,
+    const Csr& A, const std::vector<double>& b0, const Layout& lay,
+    const int nNonOrth, const std::vector<double>& x0, const bool fresh,
+    LU& lu, Step& s, std::vector<double>& kc, std::vector<double>& rhs,
+    std::vector<double>& xc
 )
 {
     const int N = m.nCells;
-    s = Step();
-    std::vector<LsqRow> L;
-    if (c.r3 && !lsqRows(m, L))
-    {
-        s.status = -1000;
-        s.stage = 4;
-        return;
-    }
-    for (std::size_t bf = 0; bf < c.bNu3w.size(); ++bf)
-    {
-        if (c.bNu3w[bf] != 0)
-        {
-            s.status = -1001;
-            s.stage = 4;
-            return;
-        }
-    }
-    const std::vector<GradRow> G(gaussGradRows(m, c));
-    Csr A;
-    std::vector<double> b0;
-    Layout lay;
-    s.nIdentity = assemble(m, c, G, L, A, b0, lay);
-    s.nEliminated = lay.nEliminated;
-    s.n = A.n;
-    s.nnz = A.p[A.n];
-    rowAbsSumRange(A, s.rowSumMin, s.rowSumMax);
-    s.status = lu.factor(A, s.tSym, s.tNum, s.stage);
+    s.rNorm = s.bNorm = s.rsNorm = s.bsNorm = 0;
+    s.irFirst = s.irFinal = -1;
+    double tSym = 0, tNum = 0;
+    const long nSym0 = lu.symbolicCount();
+    s.status = lu.factor(A, tSym, tNum, s.stage, fresh);
+    s.tSym += tSym;
+    s.tNum += tNum;
+    s.analysed = lu.symbolicCount() != nSym0;
     lu.stats(s);
     if (s.status != LU::statusOk)
     {
@@ -1944,8 +2071,9 @@ inline void solveStep
     }
 
     // S19b: xc is the solution in the Layout's numbering; s.x is expanded
-    // from it below.
-    std::vector<double> pStar(N), kc(m.own.size(), 0.0), rhs, xc;
+    // from it by solveStep.
+    std::vector<double> pStar(N);
+    kc.assign(m.own.size(), 0.0);
     for (int P = 0; P < N; ++P)
     {
         pStar[P] = x0[idx(P, 4)];
@@ -1967,12 +2095,23 @@ inline void solveStep
                 rhs[lay.row[idx(m.nei[f], 4)]] += e;
             }
         }
+        // S30 section 2.6: an earlier back-substitution only supplies p* to
+        // the explicit correction and is not refined; the final one is.
+        const bool refine = it == nSolve - 1;
         const auto t0 = std::chrono::steady_clock::now();
-        const int st = lu.backSolve(A, rhs, xc);
+        const int st = lu.backSolve(A, rhs, xc, refine);
         s.tSolve += std::chrono::duration<double>
         (
             std::chrono::steady_clock::now() - t0
         ).count();
+        if (it == 0)
+        {
+            s.irFirst = lu.irTaken();
+        }
+        if (refine)
+        {
+            s.irFinal = lu.irTaken();
+        }
         if (st != LU::statusOk)
         {
             s.status = st;
@@ -1987,6 +2126,120 @@ inline void solveStep
     lu.solveStats(s);
     residualNorms(A, xc, rhs, s.rNorm, s.bNorm);
     scaledResidualNorms(A, xc, rhs, s.rsNorm, s.bsNorm);
+}
+
+
+//- One step: assemble, factor, k back-substitutions, fluxes. x0 holds the
+//  old state (its p is p^n, the start of the explicit correction).
+//  S22 section 2.2: one template over the LU (UmfpackLU, PardisoLU).
+//  S30 (design 2026-11-16-S30-kept-analysis.md rev. 2): L is the R3 stencil,
+//  computed once by the caller (section 2.8; lsqRows); pat carries S across
+//  steps (sections 2.1, 2.4); a kept analysis that does not hold is redone
+//  once with a fresh one (section 2.5).
+template<class LU>
+inline void solveStep
+(
+    const Mesh& m, const Coeffs& c, const int nNonOrth,
+    const std::vector<double>& x0, LU& lu, Step& s,
+    const std::vector<LsqRow>& L, Pattern& pat
+)
+{
+    const int N = m.nCells;
+    s = Step();
+    if (c.r3 && int(L.size()) != N)
+    {
+        s.status = -1000;
+        s.stage = 4;
+        return;
+    }
+    for (std::size_t bf = 0; bf < c.bNu3w.size(); ++bf)
+    {
+        if (c.bNu3w[bf] != 0)
+        {
+            s.status = -1001;
+            s.stage = 4;
+            return;
+        }
+    }
+    const auto tA0 = std::chrono::steady_clock::now();
+    const std::vector<GradRow> G(gaussGradRows(m, c));
+
+    // ---- S30 section 2.4: S is rebuilt from the current isSkel only on
+    // rule 1 (no S yet), rule 2 (a cell of isSkel outside S) or rule 3 (the
+    // previous step was a write time), and the analysis is then redone.
+    // identityRows (section 5): S is isSkel, rebuilt whenever isSkel moves.
+    const int w = c.eliminateLumen ? blockPatternBand : 0;
+    const bool noS = int(pat.S.size()) != N;
+    bool outside = false;
+    for (int P = 0; !noS && P < N; ++P)
+    {
+        outside = outside || (c.isSkel[P] && !pat.S[P]);
+        if (!c.eliminateLumen && !c.isSkel[P] && pat.S[P])
+        {
+            outside = true;
+        }
+    }
+    const bool rebuild = noS || outside || pat.afterWrite;
+    pat.afterWrite = false;
+    if (rebuild)
+    {
+        dilatePattern(m, c.isSkel, w, pat.S);
+        ++pat.rebuilds;
+    }
+
+    Csr A;
+    std::vector<double> b0;
+    Layout lay;
+    s.nIdentity = assemble(m, c, G, L, A, b0, lay, pat.S);
+    s.tAssemble = std::chrono::duration<double>
+    (
+        std::chrono::steady_clock::now() - tA0
+    ).count();
+    // lumenEliminated keeps its meaning, N - |isSkel| (section 2.9).
+    for (int P = 0; P < N; ++P)
+    {
+        s.nEliminated += (lay.eliminate && !c.isSkel[P]) ? 1 : 0;
+        s.patternCells += pat.S[P] ? 1 : 0;
+        s.patternBand += (pat.S[P] && !c.isSkel[P]) ? 1 : 0;
+    }
+    s.patternEliminated = lay.nEliminated;
+    s.bandUnitRows = lay.nBandUnit;
+    s.n = A.n;
+    s.nnz = A.p[A.n];
+    rowAbsSumRange(A, s.rowSumMin, s.rowSumMax);
+
+    std::vector<double> kc, rhs, xc;
+    blockSolveAttempt
+    (
+        m, c, G, A, b0, lay, nNonOrth, x0, rebuild, lu, s, kc, rhs, xc
+    );
+    // ---- S30 section 2.5: on a kept analysis, a status that is not OK at
+    // the numeric or the solve stage, or a residual above either line, redoes
+    // the step once with a fresh analysis; after a fresh analysis nothing is
+    // redone (the caller judges it as before).
+    if (!s.analysed && s.stage != 1)
+    {
+        s.keptPerturbed = s.perturbedPivots;
+        const bool bad = s.status != LU::statusOk && (s.stage == 2 || s.stage == 3);
+        const double linRes = s.bNorm > 0 ? s.rNorm/s.bNorm : s.rNorm;
+        const double linResScaled =
+            s.bsNorm > 0 ? s.rsNorm/s.bsNorm : s.rsNorm;
+        const bool high = s.status == LU::statusOk
+            && (linRes > staleRedoLinRes || linResScaled > staleRedoLinResScaled);
+        if (bad || high)
+        {
+            s.staleRedoCause = bad ? "status" : "residual";
+            ++pat.staleRedos;
+            blockSolveAttempt
+            (
+                m, c, G, A, b0, lay, nNonOrth, x0, true, lu, s, kc, rhs, xc
+            );
+        }
+    }
+    if (s.status != LU::statusOk)
+    {
+        return;
+    }
 
     // ---- S19b section 2.4: x back to 5 per cell, lumen Vs := U ----
     s.x.assign(lay.nFull, 0.0);
@@ -1994,6 +2247,16 @@ inline void solveStep
     {
         s.x[i] = xc[lay.col[i]];
     }
+    // S30 section 2.2: a band cell's Vs is its U, as the eliminated cells'.
+    for (int P = 0; P < N; ++P)
+    {
+        if (pat.S[P] && !c.isSkel[P])
+        {
+            s.x[idx(P, 2)] = s.x[idx(P, 0)];
+            s.x[idx(P, 3)] = s.x[idx(P, 1)];
+        }
+    }
+    const int nBack = s.nBack;
 
     // ---- the final face fluxes, with the correction the last solve used ----
     std::vector<double> gx, gy;

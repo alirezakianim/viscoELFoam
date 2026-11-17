@@ -37,8 +37,9 @@ WHAT IT DOES. `restart_driver.py CASE [--source DIR] [--apply]`
     full writes and dictionaries under the REQUESTED child's name, which is where Allrun looks (`$AM2020_RESTART_FROM/$child_id`).
     The source child's physics and the probe's are equal by the generator's refusal (create_cases.restart_probe_refusal); the probe differs in
     run control only (its step stop and its wall budget), which the dictionary comparison therefore ignores and nothing else.
-    `restart_source_index` in the case's child.json is the uniform/time index the probe's stop step was derived from; a different chosen
-    write is refused (exit 4), so a wrong tarball cannot silently move the 50-step window.
+    `restart_source_index` in the case's child.json is the uniform/time index the probe's stop step was derived from; the write with that index
+    is chosen (a source holding several full writes is not restarted from its latest, unless `--index` is given), and a source without it,
+    or a different chosen write, is refused (exit 4), so a wrong tarball cannot silently move the step window.
 
 Standard library only (it runs under Allrun's plain python3).
 """
@@ -303,6 +304,31 @@ def _normalised_controldict(text: str) -> str:
     return "".join(out)
 
 
+# OI-93 option (b): a libm-derived constant (cos 41.5 deg) differs by 1 ulp between macOS and glibc. A float token (has a `.` or an exponent,
+# standing alone: not inside an identifier, a lib name or a version string) is compared at a relative 1e-14; integers and everything else stay exact text.
+NUMBER_TOKEN = re.compile(r"(?<![\w.])[-+]?(?:\d+\.\d*|\.\d+|\d+(?=[eE]))(?:[eE][-+]?\d+)?(?![\w.])|(?<![\w.])[-+]?\d+(?![\w.])")
+NUMBER_RTOL = 1e-14
+
+
+def same_up_to_roundoff(ta: str, tb: str) -> bool:
+    """True when two dictionaries are equal in structure (every non-number character) and in every float token to NUMBER_RTOL."""
+    if ta == tb:
+        return True
+    ra, rb = NUMBER_TOKEN.split(ta), NUMBER_TOKEN.split(tb)
+    na, nb = NUMBER_TOKEN.findall(ta), NUMBER_TOKEN.findall(tb)
+    if ra != rb or len(na) != len(nb):
+        return False
+    for x, y in zip(na, nb):
+        if x == y:
+            continue
+        if not any(c in x or c in y for c in ".eE"):          # an integer (index, count, seed): exact text only
+            return False
+        fx, fy = float(x), float(y)
+        if not (math.isfinite(fx) and math.isfinite(fy)) or abs(fx - fy) > NUMBER_RTOL * max(abs(fx), abs(fy)):
+            return False
+    return True
+
+
 def compare_dictionaries(case: Path, source: Path) -> list[str]:
     """The dictionaries in both trees that differ. Only those the source holds are compared."""
     differing = []
@@ -316,7 +342,7 @@ def compare_dictionaries(case: Path, source: Path) -> list[str]:
         ta, tb = a.read_text(), b.read_text()
         if rel == "system/controlDict":
             ta, tb = _normalised_controldict(ta), _normalised_controldict(tb)
-        if ta != tb:
+        if not same_up_to_roundoff(ta, tb):
             differing.append(rel)
     return differing
 
@@ -390,14 +416,23 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     ctl = control.read_text()
     if re.search(r"(?m)^\s*startFrom\s+latestTime\s*;", ctl):
         raise RestartError(4, f"{control} says startFrom latestTime: the restart names its time explicitly")
-    chosen, verdicts = choose(src, index)
     # S28 R5: a restart probe's stop step was derived from the uniform/time index of the write it restarts from (child.json restart_source_index). Any other write moves the window.
     spec_path = case / "child.json"
+    want_index = None
     if spec_path.is_file():
         try:
             want_index = json.loads(spec_path.read_text()).get("restart_source_index")
         except (OSError, ValueError, AttributeError) as error:
             raise RestartError(4, f"{spec_path} cannot be read ({error!r})") from error
+    # S32 probes: a probe whose source holds several full writes (the old run's 0.0242 s and 0.04196 s) restarts from the one it names, not from the latest; an index given on the command line wins (the guard below then compares).
+    pinned = index is None and src != case and type(want_index) is int
+    try:
+        chosen, verdicts = choose(src, want_index if pinned else index)
+    except RestartError as error:
+        if not pinned:
+            raise
+        raise RestartError(4, f"{spec_path} restart_source_index {want_index!r}: {error}") from error
+    if spec_path.is_file():
         if want_index is not None:
             got_index = int(_read_uniform_time(chosen / "uniform" / "time")["index"])
             if src == case or isinstance(want_index, bool) or not isinstance(want_index, int) or got_index != want_index:

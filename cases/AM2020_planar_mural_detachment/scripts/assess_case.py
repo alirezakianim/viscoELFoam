@@ -3974,6 +3974,86 @@ def case_relative_error(exc: BaseException, case: Path | None) -> str:
     return text
 
 
+# S32 (research/designs/2026-11-16-S32-conservative-network-force.md rev. 2.1 sections 2.6, 2.4 and 7.2; docket 20261116-2030-S32,
+# DECISIONS N5): the solver's per-step record PHASE_CLOT_S31. Gates apply only when a PHASE_CLOT_S31 line exists (every earlier log has
+# none and reads "not present"). Verdict strings like S26's; they do NOT alter `admissible`. The `skip` and `none` tokens are sentinels,
+# not numbers; any OTHER non-finite or unparseable value fails the gate it sits in.
+S31_RES_MAX = 1e-10     # G1: forceResidual, devResidual, piResidual and their Mag forms, every step that is not `skip`
+S31_JUMP_REL = 1e-12    # G3: wallPiJump <= this x wallPiMax (this absolute where wallPiMax is 0)
+S31_ZIGZAG_MAX = 0.2    # G6: devZigzagBody wherever it is a number
+S31_SKIP_GRACE = 10     # S31 design 2.4: a step after the first 10 records whose ratios are `skip` fails
+S31_RES_KEYS = ("forceResidual", "forceResidualMag", "devResidual", "devResidualMag", "piResidual", "piResidualMag")
+S31_REPORTED = ("edgeLeak", "edgeLeakMag", "wallSwitched", "wallTensileClosed", "haloAsRunSlipMax", "nearEmptyNetSlipMax", "wallOpenFaces")
+
+
+def s31_report(text: str) -> dict:
+    gates = {"S31-G1": None, "S31-G3": None, "S31-G6": None, "S31-SKIP": None}
+    rows = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S31 (.*)$", text, re.M)]
+    if not rows:
+        return {"present": False, "note": "not present", "gates": gates}
+    NA, BAD = object(), object()      # NA: sentinel or absent key (not judged); BAD: present but not a finite number
+
+    def val(r, k):
+        v = r.get(k)
+        if v is None or v in ("skip", "none"):
+            return NA if v is not None else BAD       # a key missing from the record fails; a sentinel is not judged
+        try:
+            x = float(v)
+        except ValueError:
+            return BAD
+        return x if math.isfinite(x) else BAD
+
+    worst = {g: None for g in gates}      # (value, step, key) of the largest excess
+
+    def judge(g, x, bound, step, key):
+        if x is BAD:
+            worst[g] = (math.inf, step, key)
+            return
+        if x > bound and (worst[g] is None or x / (bound if bound > 0 else 1.0) > worst[g][0]):
+            worst[g] = (x / (bound if bound > 0 else 1.0), step, key)
+
+    judged = {g: 0 for g in gates}
+    skips = []
+    for i, r in enumerate(rows):
+        step = r.get("step")
+        if any(r.get(k) == "skip" for k in S31_RES_KEYS):
+            if i >= S31_SKIP_GRACE:
+                skips.append(step)
+        else:
+            for k in S31_RES_KEYS:
+                x = val(r, k)
+                if x is not NA:
+                    judged["S31-G1"] += 1
+                    judge("S31-G1", x if x is BAD else abs(x), S31_RES_MAX, step, k)     # the along-load residual is signed: judged by magnitude
+        t, j, m = val(r, "wallTensionMax"), val(r, "wallPiJump"), val(r, "wallPiMax")
+        if t is not NA:
+            judged["S31-G3"] += 1
+            judge("S31-G3", t, 0.0, step, "wallTensionMax")
+        if j is not NA:
+            judged["S31-G3"] += 1
+            ok_m = m not in (NA, BAD)         # a numeric wallPiJump beside a sentinel or bad wallPiMax is malformed: fails
+            judge("S31-G3", j if (j is BAD or ok_m) else BAD, S31_JUMP_REL * (m if ok_m and m > 0 else 1.0), step, "wallPiJump")
+        z = val(r, "devZigzagBody")
+        if z is not NA:
+            judged["S31-G6"] += 1
+            judge("S31-G6", z, S31_ZIGZAG_MAX, step, "devZigzagBody")
+    for g in ("S31-G1", "S31-G3", "S31-G6"):
+        gates[g] = None if not judged[g] else ("FAIL" if worst[g] else "PASS")
+    gates["S31-SKIP"] = "FAIL" if skips else "PASS"
+
+    def rep(k):
+        xs = [abs(x) for x in (val(r, k) for r in rows) if x is not NA and x is not BAD]
+        return {"n": len(xs), "maxAbs": max(xs, default=None)}
+
+    return {
+        "present": True, "records": len(rows), "gates": gates, "judged": judged,
+        "worst": {g: ({"excess_over_bound": (w[0] if math.isfinite(w[0]) else "unparseable"), "step": w[1], "key": w[2]} if w else None)
+                  for g, w in worst.items() if g != "S31-SKIP"},
+        "skip_steps_after_grace": skips,
+        "reported": {k: rep(k) for k in S31_REPORTED},
+    }
+
+
 def s19_report(text: str, spec: dict | None = None, case: Path | None = None, card: dict | None = None) -> dict:
     """S19 sections 7 and 12, read from PHASE_CLOT_S19 (one record per step):
     - G0 engagement: a record with mode=blockCoupled at every step (every
@@ -6315,15 +6395,15 @@ def assess_child(case: Path, spec: dict, controls: dict) -> dict:
         completed = False
 
     if spec.get("series") in Y_FLOW_SERIES_NAMES:
-        return y_gate_child(case, spec, text, exit_code, wall_seconds, concurrency, times, watcher_stop,
-                            watcher_verdict, stopped_by_watcher)
+        return {**y_gate_child(case, spec, text, exit_code, wall_seconds, concurrency, times, watcher_stop,
+                               watcher_verdict, stopped_by_watcher), "s31": s31_report(text)}
     if spec.get("series") in Y_PLUG_SERIES_NAMES:
-        return y_plug_child(case, spec, text, exit_code, wall_seconds, concurrency, times, watcher_stop,
-                            watcher_verdict, stopped_by_watcher, controls)
+        return {**y_plug_child(case, spec, text, exit_code, wall_seconds, concurrency, times, watcher_stop,
+                               watcher_verdict, stopped_by_watcher, controls), "s31": s31_report(text)}
     if is_s262_child(spec):
-        return s262_child(case, spec, text, exit_code, wall_seconds, concurrency, times, watcher_stop, stopped_by_watcher)
+        return {**s262_child(case, spec, text, exit_code, wall_seconds, concurrency, times, watcher_stop, stopped_by_watcher), "s31": s31_report(text)}
     if is_y_mm_child(spec):
-        return y_mm_child(case, spec, text, exit_code, wall_seconds, concurrency, times, watcher_stop, stopped_by_watcher)
+        return {**y_mm_child(case, spec, text, exit_code, wall_seconds, concurrency, times, watcher_stop, stopped_by_watcher), "s31": s31_report(text)}
 
     sweeps = [
         {"iterations": int(m[1]), "residual": float(m[3]),
@@ -6516,6 +6596,8 @@ def assess_child(case: Path, spec: dict, controls: dict) -> dict:
         "s25": s25_report(text),
         # S26 (solver-engineer 08): the dt-bound gates on the S26 build; None on an older binary's log.
         "s26": s26_report(text, spec),
+        # S32 (docket 20261116-2030-S32, N5): the PHASE_CLOT_S31 gates; {"present": False} on a log without the record (every earlier run).
+        "s31": s31_report(text),
         # S25.1 C(b): the odd-even stability gate on the clot phase, read from the Vs frames. Report-only for `admissible`. A RT-1 arm
         # stops by design after a few steps (stop_after_step) and has no 1000-step window.
         "s25_stability": (s25_stability_report(case) if spec["series"] in S25_STAB_SERIES and not spec.get("stop_after_step") else None),
@@ -8086,6 +8168,9 @@ def main() -> int:
 
     # S25 build 2: the F3 gate per child and the paired-comparison identity status (report keys; `admissible` untouched).
     s25_f3 = {cid: (c.get("s25") or {}).get("gates", {}).get("F3") for cid, c in children.items()}
+    # S32: the failing PHASE_CLOT_S31 gates per child; no key, no print when none fails (every earlier report is unchanged).
+    s31_fail = {cid: sorted(g for g, v in c["s31"]["gates"].items() if v == "FAIL") for cid, c in children.items()
+                if c.get("s31") and "FAIL" in c["s31"]["gates"].values()}
     s25_pairs = s25_pair_report(children, controls)
     s25_rt1 = s25_rt1_report(runs, children, controls)
     y_rt = y_rt_report(runs, children, controls)
@@ -8108,6 +8193,7 @@ def main() -> int:
         "inadmissible": inadmissible,
         "s25_f3_gate": s25_f3,
         "s25_f3_failures": sorted(cid for cid, v in s25_f3.items() if v == "FAIL"),
+        **({"s31_failures": s31_fail} if s31_fail else {}),
         "s25_paired": s25_pairs,
         "s25_rt1": s25_rt1,
         "y_rt": y_rt,
@@ -8153,6 +8239,7 @@ def main() -> int:
         "library_compile_check": library_compile_check,
         "children_admissible": f"{len(admissible)}/{len(children)}",
         "s25_f3_failures": result["s25_f3_failures"],
+        **({"s31_failures": s31_fail} if s31_fail else {}),
         "s25_paired": {p["pair_id"]: p["status"] for p in s25_pairs},
         "s25_rt1": {p["pair_id"]: p["status"] for p in s25_rt1},
         **({"y_rt": {p["pair_id"]: p["status"] for p in y_rt}} if any(p["status"] != "ARMS_NOT_IN_THIS_RUN" for p in y_rt) else {}),

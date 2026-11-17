@@ -3,6 +3,51 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release f106d2b5 (2026-11-17): the clot's elastic force as one sum of face tractions; restart probes (BATCH 90)
+
+### Solver
+
+- The elastic force of the clot skeleton is now one Gauss sum of one face
+  traction (stages S31 and S32). Summed over the clot body it equals the
+  tractions on the body's boundary, so the body receives no net force from
+  its own stress. Three terms broke that sum before: slip walls carried
+  shear, open patches carried traction, and a torn face lost force instead
+  of traction.
+  - The pressure part and the deviatoric part of the stress cross a face
+    with the same series weight.
+  - A torn face carries its contact value only. A wall face carries contact
+    pressure only, and the implicit tangent pair drops its wall coefficient
+    on a face whose traction is zero.
+  - Each step prints a `PHASE_CLOT_S31` record with the residual of the sum,
+    and the assessor reads it.
+- The direct solver of the block-coupled step keeps its analysis from one
+  time step to the next (stage S30).
+- The segregated pressure-velocity path is deleted, with the members and the
+  thirteen log records that only it used (about 2,200 lines).
+  `momentumPressureCoupling` accepts `blockCoupled` only, as before, and
+  `segregated` is still refused at start-up.
+- Members that nothing read and intermediate values that were overwritten
+  are removed. No result changes.
+
+### Cases and pipeline
+
+- New restart probes `MCA_RS_A` and `MCA_RS_B`. Each restarts this release
+  from a saved state of an earlier `MCA_S29` run (0.0242 s and 0.04196 s)
+  and advances 75 steps, so the new force is compared with the old run at
+  the same state. They need that run's saved state (`RESTART_FROM` in the
+  notebook).
+- The notebook's default is `BATCH = 90` (launch 1: `MCA_RS_A`; launch 2:
+  `MCA_RS_B`).
+- The build runs the checks that need numpy under one named interpreter.
+  Without numpy they now fail; they used to be skipped.
+
+### Not yet shown
+
+- No run of this release has returned. The compile with gcc, the link and
+  the run itself are tested on Colab only.
+- In nearly empty cells at the edge of the clot the pressure per unit
+  content is not maintained. This release does not change that.
+
 ## Release e123b6ad (2026-11-12): BATCH 89, unequal daughters at the measured-angle bifurcation
 
 ### Cases and pipeline

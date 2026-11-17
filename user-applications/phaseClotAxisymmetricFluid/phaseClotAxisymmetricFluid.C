@@ -669,17 +669,6 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     (
         phaseClotProperties_.lookupOrDefault<scalar>("elasticCourant", 0.5)
     ),
-    // 1/16 is the standard 2-D coefficient for an explicit fourth-order
-    // operator. Exposed rather than hard-coded so a case that wants the
-    // stricter 1/32 can say so, but NOT defaulted loose: the failure this
-    // guards against is silent.
-    biharmonicCourant_
-    (
-        phaseClotProperties_.lookupOrDefault<scalar>
-        (
-            "biharmonicCourant", 1.0/16.0
-        )
-    ),
     // 0.2 of tau_kv. Chosen against the measurement rather than picked: the
     // slab gate's worst-behaved child ran at dt/tau_kv = 13.5 and its best at
     // 1.35, so the acceptable region is well below 1, and production already
@@ -1007,13 +996,6 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         ),
         phi_*dimensionedScalar("zero", dimless, 0)
     ),
-    skeletonDivergenceRun_
-    (
-        phaseClotProperties_.lookupOrDefault<label>
-        (
-            "skeletonDivergenceRun", 5
-        )
-    ),
     deltaTIncrement_(runTime.deltaTValue()),
     fsiResidual_
     (
@@ -1043,6 +1025,10 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     tDerived_(0.0),
     tRelease_(0.0),
     tStepStart_(0.0),
+    tBlock_(0.0),
+    tBlockAssemble_(0.0),
+    tPredictor_(0.0),
+    blockDtAnalysis_(0.0),
 
 
     nPhaseCorrectors_
@@ -1583,12 +1569,15 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     // ---- S21: THE DELETED KEYS ----------------------------------------
     //
     // Each entry in this table was read only by code S21 deleted (groups A,
-    // B and C): no value of it has any effect any more. A dictionary that
+    // B and C; biharmonicCourant and skeletonDivergenceRun: read into members
+    // nothing read, deleted 2026-11-16, T2-07): no value of it has any effect
+    // any more. A dictionary that
     // still names one is REFUSED, so a case cannot believe it sets
     // something the solver no longer reads.
     {
         static const char* const s21DeletedKeys[] =
         {
+            "biharmonicCourant",
             "fsiNormProbeFraction",
             "fsiOmegaMax",
             "fsiOmegaMin",
@@ -1608,6 +1597,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
             "releasedMaskLimit",
             "releasedMaskSweeps",
             "skeletonDivergenceGrowth",
+            "skeletonDivergenceRun",
             "skeletonFixedPointTolerance",
             "skeletonImplicitFactor",
             "skeletonUsBound"
@@ -2049,6 +2039,41 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         }
     }
 
+    // S31 2.0 (amendment 2.1.4): skeletonFaceStress() has a rule for three
+    // patch classes only, and its wall rule is the contact law of a SLIP wall.
+    forAll(mesh.boundary(), patchi)
+    {
+        const fvPatch& pp = mesh.boundary()[patchi];
+        const networkPressureKernel::PatchClass pc =
+            networkPressureKernel::skeletonPatchClass
+            (
+                isA<wallFvPatch>(pp), pp.patch().type().c_str()
+            );
+        if (pc == networkPressureKernel::refusedPatch)
+        {
+            FatalErrorInFunction
+                << "S31: patch " << pp.name() << " has type "
+                << pp.patch().type() << ", which is not a wall, not the "
+                << "generic patch type (an open inlet or outlet) and not a "
+                << "constraint type (wedge, symmetry, symmetryPlane, empty, "
+                << "cyclic, processor). The skeleton face stress has no rule "
+                << "for it." << exit(FatalError);
+        }
+        if
+        (
+            pc == networkPressureKernel::wallPatch
+         && !isA<slipFvPatchVectorField>(Vs_.boundaryField()[patchi])
+        )
+        {
+            FatalErrorInFunction
+                << "S31: wall patch " << pp.name() << " has the skeleton "
+                << "velocity condition " << Vs_.boundaryField()[patchi].type()
+                << ", not slip. The wall face stress (a push and nothing "
+                << "else) is the contact law of a slip wall."
+                << exit(FatalError);
+        }
+    }
+
     Info<< "PHASE_CLOT_S10_CONFIG"
         << " thetaNetRefSource="
         << (
@@ -2485,10 +2510,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         }
         thetaTaut_.oldTime();
     }
-    s17bSlackEvents_ = 0;
-    s17bSlackContent_ = 0;
     s17bSlackDdMax_ = 0;
-    s17bSlackAtRest_ = 0;
     s17bSlackPreTMax_ = 0;
     s17bSlackPreTRatioMax_ = 0;
     s17bSlackPreQpMax_ = 0;
@@ -2498,11 +2520,6 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     s17bMaxLfTransport_ = 0;
     s17bMaxLfRotation_ = 0;
     s17bMaxLfLaw_ = 0;
-    s17bProjRaisedPresent_ = 0;
-    s17bProjRaisedAbsent_ = 0;
-    s17bSumLnMu_.setSize(mesh.nCells(), 0.0);
-    s17bSumMinLnMu_.setSize(mesh.nCells(), 0.0);
-    s17bLastSlackTime_.setSize(mesh.nCells(), -1.0);
 
     // ---- S18, THE SOFT STAGE: NO FROZEN PRESSURE, THE WALL-PATCH SPLIT,
     //      THE CONTENT-WEIGHTED INTACT PRESSURE, ONE C+ ORDER ------------
@@ -2539,6 +2556,12 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     s26ElasticR_ = 0;
     s26ElasticA_ = 0;
     s26ElasticMu_ = 0;
+    // S32 2.4: no wall-switch record after a start or a restart (the
+    // contact state is recomputed every step; design 2.4, 5).
+    s32WallClosed_.clear();
+    s32WallClosedPrev_.clear();
+    s32WallIndex_ = -1;
+    s32WallPrevIndex_ = -1;
     s26DtElastic_ = great;
     s26BeRateMax_ = 0;
     s26BeRateCell_ = -1;
@@ -2593,10 +2616,6 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     }
     for (label k = 0; k < 2; ++k)
     {
-        s18pCount_[k] = 0;
-        s18pRaised_[k] = 0;
-        s18pRaisedPresent_[k] = 0;
-        s18pRaisedAbsent_[k] = 0;
         s18pExcessMax_[k] = 0;
         s18pWindow_[k] = -1;
         s18pWindowDumped_[k] = 0;
@@ -2912,27 +2931,12 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         syncPendingFibres("initial condition");
     }
     s17TransferB1Max_ = 0;
-    s17Transfers_ = 0;
-    s17RotRatioMedian_ = 1;
-    s17RotCells_ = 0;
-    s17RotLdtMedian_ = 0;
-    s17RotCandidates_ = 0;
     s17EigRelMax_ = 0;
-    s17UniUp_ = 0;
-    s17ProjCount_ = 0;
-    s17ProjRaised_ = 0;
     s17ProjExcessMax_ = 0;
-    s17ProjTies_ = 0;
     s17SplitDevMax_[0] = 0;
     s17SplitDevMax_[1] = 0;
     s17SplitDevMax_[2] = 0;
     s17SplitSites_ = 0;
-    s17P2Max_ = 0;
-    s17W2Max_ = 0;
-    s17W1MaxDeg_ = 0;
-    s17W1Over5_ = 0;
-    s17W1Over10_ = 0;
-    s17ResetCells_ = 0;
     s17PendingPressureMax_ = 0;
     s17SecondDiffSteps_ = 0;
 
@@ -2943,15 +2947,11 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         << endl;
 
     s16LawReleaseMax_ = 0;
-    s16LawRate_ = 0;
-    s16PendingMax_ = 0;
     s16DeltaDMax_ = 0;
-    s16DampedStiffMax_ = 0;
     s16WeightAbsDevMax_ = 0;
     s16WeightSites_ = 0;
     s16FoutMax_ = 0;
     s16MuMin_ = 1;
-    s16MuMean_ = 1;
     s16MirrorDevMax_ = 0;
 
     // ONE LINE, compared with child.json by assess_case.py (the config gate).
@@ -3970,8 +3970,9 @@ Foam::solvers::phaseClotAxisymmetricFluid::intrinsicDragRate() const
     // Eq. 2.27 multiply every bulk term by the indicator; multiphaseEuler's
     // dispersedDragModel::K is alpha_d*Ki with Ki per unit dispersed volume.
     // The SOLID VOLUME FRACTION enters only through the intrinsic law, at a,
-    // which is where a packed-bed law belongs (a ~ 0.43-0.49 in em53/em54;
-    // Wufsus et al. 2013 use Kozeny-Carman above 0.2). The legacy basis
+    // which is where a packed-bed law belongs (a ~ 0.43-0.49 in em53/em54).
+    // The law is Kozeny-Carman; Wufsus et al. 2013 (source 52) fit fibrin
+    // with Davies' law, not Kozeny-Carman (OI-66). The legacy basis
     // evaluated it at chi*phi0 -> 0 in the fringe, two decades outside that,
     // and a calibrated floor k1*chi then set the fringe's drag in 100% of
     // its cells, 10x (shell) to 1000x (core) below the network's own.
@@ -4200,8 +4201,10 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
     label nNew = 0, nNewBulk = 0;
     scalar b1IntactMax = 1;
     // The largest b1 among cells rupturing NOW: how far past lambda_c the
-    // stretch got before the criterion acted. maxIntactStretch is below
-    // lambda_c by construction and cannot fail; this can. One step at the
+    // stretch got before the criterion acted. maxIntactStretch is NOT
+    // bounded by lambda_c (MCU_S29, run 20261113-120145: up to 1.669 at
+    // criticalStretch 1.55); this reports the overshoot of the cells that
+    // did rupture. One step at the
     // wall shear (~1e4 1/s) adds 0.5-1.5% of stretch, so a value well past
     // lambda_c is a stretch rate the step did not resolve -- em58's tail went
     // 2.6 -> 5 -> 164 in consecutive steps.
@@ -4758,8 +4761,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
             syncPendingFibres("rupture law");
             reduce(nRaisedPresentL, sumOp<label>());
             reduce(nRaisedAbsentL, sumOp<label>());
-            s17bProjRaisedPresent_ += nRaisedPresentL;
-            s17bProjRaisedAbsent_ += nRaisedAbsentL;
             {
                 const scalarField& carL = fibreCarrier().primitiveField();
                 scalar lfMax = 0;
@@ -4781,18 +4782,9 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
             reduce(nTie, sumOp<label>());
             reduce(projExcess, maxOp<scalar>());
             s17TransferB1Max_ = max(s17TransferB1Max_, transferB1);
-            s17Transfers_ += nTransfer;
-            s17ResetCells_ += nReset;
-            s17ProjCount_ += nProj;
-            s17ProjRaised_ += nRaised;
-            s17ProjTies_ += nTie;
             s17ProjExcessMax_ = max(s17ProjExcessMax_, projExcess);
             if (projSiteLog_)
             {
-                s18pCount_[0] += nProj;
-                s18pRaised_[0] += nRaised;
-                s18pRaisedPresent_[0] += nRaisedPresentL;
-                s18pRaisedAbsent_[0] += nRaisedAbsentL;
                 s18pExcessMax_[0] = max(s18pExcessMax_[0], projExcess);
             }
         }
@@ -4800,10 +4792,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
         reduce(lawRelease, maxOp<scalar>());
         reduce(deltaD, maxOp<scalar>());
         reduce(pendingAfter, maxOp<scalar>());
-        s16PendingMax_ = pendingAfter;
         damageStepMax = lawRelease;
         s16LawReleaseMax_ = max(s16LawReleaseMax_, lawRelease);
-        s16LawRate_ = r;
         s16DeltaDMax_ = max(s16DeltaDMax_, deltaD);
     }
     ruptured_.correctBoundaryConditions();
@@ -5331,134 +5321,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::scaleToFieldUnits
 }
 
 
-void Foam::solvers::phaseClotAxisymmetricFluid::s17bForceParts
-(
-    const surfaceScalarField& iAD11f,
-    const label w,
-    const vector& dir,
-    scalar parts[4]
-) const
-{
-    // The force paths of skeletonElasticForceFlux()/skeletonFaceStress(),
-    // one part at a time (the force is linear in them): the deviatoric
-    // split M = M_I + M_P, and p_used = [max(p,0) + aI min(p,0)] + q_P/S.
-    // S18 F (H11; docket 03 D3): each part carries the APPLIED force's wall
-    // patches -- p_used's patches follow the cell (zeroGradient partition,
-    // theta and thetaNetRef), and splitDev's wall patch is dev(be)
-    // (wallPatchSplit shipped) or the cell's split (split) -- where the
-    // S17b diagnostic kept the undamaged pressure and a zero frozen part.
-    // The frozen part is fibreReleaseKernel::frozenPressureShare, the
-    // applied expression (0 under frozenPendingPressure none).
-    for (int k = 0; k < 4; ++k) { parts[k] = 0; }
-    if (w < 0)
-    {
-        return;
-    }
-    const scalarField& pI = thetaIntact_.primitiveField();
-    const scalarField& pP = thetaPending_.primitiveField();
-    const scalarField& pB = thetaBroken_.primitiveField();
-    const scalarField& pC = fibreCarrier().primitiveField();
-    const scalarField& qP = thetaPendingP_.primitiveField();
-    const vectorField& nI = pendingAxis_.primitiveField();
-    const scalarField& lI = pendingStretch_.primitiveField();
-    volSymmTensorField MI("MI", dev(be_));
-    volSymmTensorField MP("MP", 0.0*dev(be_));
-    volScalarField pInt("pIntactPart", networkPartialPressureUndamaged());
-    volScalarField pFro("pFrozenPart", 0.0*pInt);
-    if (skeletonLawLT_)
-    {
-        // S25 A: the intact part's deviator is LT's (as splitDeviatoricStress).
-        MI = skeletonLawDeviatorField();
-    }
-    {
-        symmTensorField& mi = MI.primitiveFieldRef();
-        symmTensorField& mp = MP.primitiveFieldRef();
-        scalarField& pi = pInt.primitiveFieldRef();
-        scalarField& pf = pFro.primitiveFieldRef();
-        forAll(mi, celli)
-        {
-            scalar aI, aP, omd;
-            fibreReleaseKernel::sharesCarrier
-            (
-                pI[celli], pP[celli], pB[celli], pC[celli], aI, aP, omd
-            );
-            const symmTensor d(mi[celli]);
-            const double devBe[6] = {d.xx(), d.xy(), d.xz(), d.yy(), d.yz(), d.zz()};
-            const double n[3] = {nI[celli].x(), nI[celli].y(), nI[celli].z()};
-            double m1[6], m2[6];
-            fibreReleaseKernel::splitDev(aI, devBe, 0.0, lI[celli], n, omd, m1);
-            fibreReleaseKernel::splitDev(0.0, devBe, aP, lI[celli], n, omd, m2);
-            mi[celli] = symmTensor(m1[0], m1[1], m1[2], m1[3], m1[4], m1[5]);
-            mp[celli] = symmTensor(m2[0], m2[1], m2[2], m2[3], m2[4], m2[5]);
-            const scalar pn = pi[celli];
-            const scalar S = pI[celli] + (pP[celli] + pB[celli]);
-            pi[celli] = max(pn, scalar(0)) + aI*min(pn, scalar(0));
-            pf[celli] = fibreReleaseKernel::frozenPressureShare
-            (
-                qP[celli], S, false
-            );
-        }
-        MI.correctBoundaryConditions();
-        MP.correctBoundaryConditions();
-        pInt.correctBoundaryConditions();
-        pFro.correctBoundaryConditions();
-        // the applied force's wall patches (S18 F, H11)
-        forAll(mesh.boundary(), patchi)
-        {
-            if (!isA<wallFvPatch>(mesh.boundary()[patchi]))
-            {
-                continue;
-            }
-            pInt.boundaryFieldRef()[patchi] =
-                pInt.boundaryField()[patchi].patchInternalField();
-            pFro.boundaryFieldRef()[patchi] =
-                pFro.boundaryField()[patchi].patchInternalField();
-            {
-                MI.boundaryFieldRef()[patchi] =
-                    MI.boundaryField()[patchi].patchInternalField();
-                MP.boundaryFieldRef()[patchi] =
-                    MP.boundaryField()[patchi].patchInternalField();
-            }
-        }
-    }
-    const volScalarField wS(skeletonStressWeight());
-    const volScalarField gD(sqr(1.0 - Dg_) + etaRes_);
-    auto devFlux = [&](const volSymmTensorField& M)
-    {
-        const volSymmTensorField Sd("Sd", gD*GField_*M);
-        const surfaceSymmTensorField sf
-        (
-          surfaceSymmTensorField::New
-            (
-                "sfPart", seriesFaceWeights(wS)*fvc::interpolate(Sd)
-            )
-        );
-        return surfaceScalarField::New
-        (
-            "fPart",
-            fvc::interpolate
-            (
-                fvc::surfaceIntegrateExtrapolate(mesh.Sf() & sf)/rho_
-            ) & mesh.Sf()
-        );
-    };
-    auto presFlux = [&](const volScalarField& pp)
-    {
-        {
-            return surfaceScalarField::New
-            (
-                "fPart", -fvc::snGrad(pp)*mesh.magSf()/rho_
-            );
-        }
-    };
-    const vector dHat(dir/max(mag(dir), vSmall));
-    parts[0] = fvc::reconstruct(iAD11f*devFlux(MI)())()[w] & dHat;
-    parts[1] = fvc::reconstruct(iAD11f*devFlux(MP)())()[w] & dHat;
-    parts[2] = fvc::reconstruct(iAD11f*presFlux(pInt)())()[w] & dHat;
-    parts[3] = fvc::reconstruct(iAD11f*presFlux(pFro)())()[w] & dHat;
-}
-
-
 Foam::tmp<Foam::volScalarField>
 Foam::solvers::phaseClotAxisymmetricFluid::intactShare() const
 {
@@ -5718,18 +5580,9 @@ void Foam::solvers::phaseClotAxisymmetricFluid::projectPendingFibres
     reduce(excess, maxOp<scalar>());
     reduce(nRaisedPresent, sumOp<label>());
     reduce(nRaisedAbsent, sumOp<label>());
-    s17ProjCount_ += nProj;
-    s17ProjRaised_ += nRaised;
-    s17ProjTies_ += nTie;
     s17ProjExcessMax_ = max(s17ProjExcessMax_, excess);
-    s17bProjRaisedPresent_ += nRaisedPresent;
-    s17bProjRaisedAbsent_ += nRaisedAbsent;
     if (projSiteLog_)
     {
-        s18pCount_[1] += nProj;
-        s18pRaised_[1] += nRaised;
-        s18pRaisedPresent_[1] += nRaisedPresent;
-        s18pRaisedAbsent_[1] += nRaisedAbsent;
         s18pExcessMax_[1] = max(s18pExcessMax_[1], excess);
     }
     thetaPendingB_.correctBoundaryConditions();
@@ -5786,9 +5639,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::rotatePendingFibres
         const scalar th = pP[celli];
         if (!(th > 0))
         {
-            // no taut population: H-PA2's accumulators restart with the next
-            s17bSumLnMu_[celli] = 0;
-            s17bSumMinLnMu_[celli] = 0;
             continue;
         }
         const tensor& g = gI[celli];
@@ -5828,8 +5678,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::rotatePendingFibres
             }
         }
         nI[celli] = vector(n[0], n[1], n[2]);
-        s17bSumLnMu_[celli] += std::log(r.mu);
-        s17bSumMinLnMu_[celli] += min(scalar(0), std::log(r.mu));
         {
             // S17b A1, V1 (07 section 2): the slack rule and the q_P clause,
             // fibreReleaseKernel::slackStep. lfOut equals the kernel's UNI
@@ -5897,9 +5745,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::rotatePendingFibres
                         }
                     }
                 }
-                s17bLastSlackTime_[celli] = runTime.value();
-                s17bSumLnMu_[celli] = 0;
-                s17bSumMinLnMu_[celli] = 0;
                 continue;
             }
             // taut: the kernel's UNI value, and q_P unloads with T
@@ -5921,9 +5766,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::rotatePendingFibres
     reduce(slackPreTRatio, maxOp<scalar>());
     reduce(slackPreQp, maxOp<scalar>());
     reduce(slackPreQpRatio, maxOp<scalar>());
-    s17bSlackEvents_ += nSlack;
-    s17bSlackAtRest_ += nAtRest;
-    s17bSlackContent_ += slackContent;
     s17bSlackDdMax_ = max(s17bSlackDdMax_, slackDd);
     s17bSlackMuMax_ = max(s17bSlackMuMax_, slackMu);
     s17bSlackQpMax_ = max(s17bSlackQpMax_, slackQp);
@@ -5963,15 +5805,10 @@ void Foam::solvers::phaseClotAxisymmetricFluid::rotatePendingFibres
         ldtMedian = q[q.size()/2];
     }
     reduce(nCand, sumOp<label>());
-    s17RotLdtMedian_ = ldtMedian;
-    s17RotCandidates_ = nCand;
     reduce(nUp, sumOp<label>());
     reduce(eigMax, maxOp<scalar>());
     reduce(nRot, sumOp<label>());
-    s17RotRatioMedian_ = median;
-    s17RotCells_ = nRot;
     s17EigRelMax_ = max(s17EigRelMax_, eigMax);
-    s17UniUp_ += nUp;
     thetaPendingB_.correctBoundaryConditions();
     pendingAxis_.correctBoundaryConditions();
     pendingStretch_.correctBoundaryConditions();
@@ -6307,48 +6144,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::recordStressSplit(
 }
 
 
-void Foam::solvers::phaseClotAxisymmetricFluid::recordStiffnessSplit(
-    const scalarField& kUsed
-) const
-{
-    // S17split, site 2 (the tangent bound): the stiffness per unit weight,
-    // rebuilt HERE with the kernel's mixedStiffness.
-    const scalarField& pI = thetaIntact_.primitiveField();
-    const scalarField& pP = thetaPending_.primitiveField();
-    // S17b A1: the fibre's carrier (theta_T under V1, P2 otherwise)
-    const scalarField& pC = fibreCarrier().primitiveField();
-    const scalarField& pB = thetaBroken_.primitiveField();
-    const scalarField& lI = pendingStretch_.primitiveField();
-    const symmTensorField& beI = be_.primitiveField();
-    scalar devMax = 0;
-    forAll(kUsed, celli)
-    {
-        scalar stiff = 1.0;
-        {
-            const vector ev(eigenValues(beI[celli]));
-            const scalar b1 = cmptMax(ev);
-            stiff = fibreReleaseKernel::stiffIntact
-            (
-                b1, ev.x() + ev.y() + ev.z() - b1
-            );
-        }
-        if (skeletonLawLT_)
-        {
-            // S25 A: LT's tangent (design section 3A).
-            stiff = intactTangentStiffness(beI[celli]);
-        }
-        scalar aI, aP, omd;
-        fibreReleaseKernel::sharesCarrier(pI[celli], pP[celli], pB[celli], pC[celli], aI, aP, omd);
-        const scalar ref =
-            fibreReleaseKernel::mixedStiffness(aI, stiff, aP, lI[celli], omd);
-        devMax = max(devMax, mag(kUsed[celli] - ref));
-    }
-    reduce(devMax, maxOp<scalar>());
-    s17SplitDevMax_[2] = max(s17SplitDevMax_[2], devMax);
-    s17SplitSites_ |= (1 << 2);
-}
-
-
 Foam::tmp<Foam::volScalarField>
 Foam::solvers::phaseClotAxisymmetricFluid::skeletonResidualDrag() const
 {
@@ -6384,128 +6179,6 @@ Foam::solvers::phaseClotAxisymmetricFluid::skeletonResidualDrag() const
             )/runTime.deltaT()
         )()
     );
-}
-
-
-void Foam::solvers::phaseClotAxisymmetricFluid::writeS17SecondDifferences()
-{
-    // S17 (design section 6, change 5; docket 10): THE DISCRIMINATORS READ
-    // FACE BY FACE -- the net outlet flux is blind to the 70-row mode, which
-    // carries no net flux. Per step, A_n = ||phi_n - 2 phi_{n-1} +
-    // phi_{n-2}||_2 over the outlet faces (the mixture flux), and the same on
-    // the skeleton flux over the clot-surface faces (0.05 < ind_f < 0.95,
-    // the CB pair's instrument). The two-step ratio A_n/A_{n-2} is formed by
-    // the assessor, read only while A_n/||phi_n|| > 1e-10.
-    const label outletPatch = mesh.boundaryMesh().findIndex("outlet");
-    scalarField phiOut;
-    if (outletPatch >= 0)
-    {
-        phiOut = phi_.boundaryField()[outletPatch];
-    }
-    const scalarField& phiS = phiSkelOwn_.primitiveField();
-    const surfaceScalarField indF(fvc::interpolate(phaseIndicator()));
-    const scalarField& indFI = indF.primitiveField();
-
-    const bool valid = s17SecondDiffSteps_ >= 2;
-    scalar aOut = 0, nOut = 0, aSurf = 0, nSurf = 0, sumOut = 0;
-    // the net outlet flux, the start-up's face-flux reading (section 6)
-    forAll(phiOut, facei)
-    {
-        sumOut += phiOut[facei];
-    }
-    label surfFaces = 0;
-    if (valid)
-    {
-        forAll(phiOut, facei)
-        {
-            aOut += sqr
-            (
-                phiOut[facei] - 2.0*s17OutletPhi1_[facei]
-              + s17OutletPhi2_[facei]
-            );
-            nOut += sqr(phiOut[facei]);
-        }
-        forAll(phiS, facei)
-        {
-            if (indFI[facei] > 0.05 && indFI[facei] < 0.95)
-            {
-                aSurf += sqr
-                (
-                    phiS[facei] - 2.0*s17SurfPhi1_[facei] + s17SurfPhi2_[facei]
-                );
-                nSurf += sqr(phiS[facei]);
-                ++surfFaces;
-            }
-        }
-    }
-    // S17b (12 change 2): THE MODE'S SIGNATURE IS SIGN ALTERNATION, which the
-    // norm cannot see. c_n = <a_n, a_{n-1}>/(|a_n| |a_{n-1}|), a_n the
-    // face-wise second difference, over the outlet faces and over this
-    // step's clot-surface faces; valid from the fourth step.
-    const bool validC = s17SecondDiffSteps_ >= 3;
-    scalar cOutDot = 0, cOutA = 0, cOutB = 0;
-    scalar cSurfDot = 0, cSurfA = 0, cSurfB = 0;
-    if (validC)
-    {
-        forAll(phiOut, facei)
-        {
-            const scalar an =
-                phiOut[facei] - 2.0*s17OutletPhi1_[facei] + s17OutletPhi2_[facei];
-            const scalar am =
-                s17OutletPhi1_[facei] - 2.0*s17OutletPhi2_[facei]
-              + s17OutletPhi3_[facei];
-            cOutDot += an*am; cOutA += an*an; cOutB += am*am;
-        }
-        forAll(phiS, facei)
-        {
-            if (indFI[facei] > 0.05 && indFI[facei] < 0.95)
-            {
-                const scalar an =
-                    phiS[facei] - 2.0*s17SurfPhi1_[facei] + s17SurfPhi2_[facei];
-                const scalar am =
-                    s17SurfPhi1_[facei] - 2.0*s17SurfPhi2_[facei]
-                  + s17SurfPhi3_[facei];
-                cSurfDot += an*am; cSurfA += an*an; cSurfB += am*am;
-            }
-        }
-    }
-    reduce(cOutDot, sumOp<scalar>());
-    reduce(cOutA, sumOp<scalar>());
-    reduce(cOutB, sumOp<scalar>());
-    reduce(cSurfDot, sumOp<scalar>());
-    reduce(cSurfA, sumOp<scalar>());
-    reduce(cSurfB, sumOp<scalar>());
-    const scalar cOut =
-        cOutA > 0 && cOutB > 0 ? cOutDot/(sqrt(cOutA)*sqrt(cOutB)) : 0.0;
-    const scalar cSurf =
-        cSurfA > 0 && cSurfB > 0 ? cSurfDot/(sqrt(cSurfA)*sqrt(cSurfB)) : 0.0;
-    reduce(aOut, sumOp<scalar>());
-    reduce(nOut, sumOp<scalar>());
-    reduce(sumOut, sumOp<scalar>());
-    reduce(aSurf, sumOp<scalar>());
-    reduce(nSurf, sumOp<scalar>());
-    reduce(surfFaces, sumOp<label>());
-    Info<< "PHASE_CLOT_S17_SECONDDIFF time=" << runTime.userTimeValue()
-        << " step=" << runTime.timeIndex()
-        << " valid=" << (valid ? 1 : 0)
-        << " outletSecondDiff=" << sqrt(aOut)
-        << " outletPhiNorm=" << sqrt(nOut)
-        << " outletPhiSum=" << sumOut
-        << " surfaceSecondDiff=" << sqrt(aSurf)
-        << " surfacePhiNorm=" << sqrt(nSurf)
-        << " surfaceFaces=" << surfFaces
-        << " validCorr=" << (validC ? 1 : 0)
-        << " outletSecondDiffCorr=" << cOut
-        << " surfaceSecondDiffCorr=" << cSurf
-        << endl;
-
-    s17OutletPhi3_ = s17OutletPhi2_;
-    s17SurfPhi3_ = s17SurfPhi2_;
-    s17OutletPhi2_ = s17OutletPhi1_;
-    s17OutletPhi1_ = phiOut;
-    s17SurfPhi2_ = s17SurfPhi1_;
-    s17SurfPhi1_ = phiS;
-    ++s17SecondDiffSteps_;
 }
 
 
@@ -6555,7 +6228,10 @@ Foam::solvers::phaseClotAxisymmetricFluid::seriesFaceWeights
 
 
 Foam::tmp<Foam::surfaceSymmTensorField>
-Foam::solvers::phaseClotAxisymmetricFluid::skeletonFaceStress() const
+Foam::solvers::phaseClotAxisymmetricFluid::skeletonFaceStress(
+    surfaceScalarField* wallGap,
+    tmp<surfaceScalarField>* Pf
+) const
 {
     // The deviatoric weight exactly as elasticStress() builds it: the phase
     // indicator, floored at skeletonSolidFloor under the diffuse domain.
@@ -6591,7 +6267,161 @@ Foam::solvers::phaseClotAxisymmetricFluid::skeletonFaceStress() const
         )
     );
 
+    // S31 2.0-2.2: the patch values by class (networkPressureKernel::
+    // skeletonPatchClass; the constructor refused every other patch). A
+    // wall carries a push and nothing else (F1); an open patch carries no
+    // deviatoric traction (F2); a constraint patch keeps the value above.
+    // S32 2.1 C: the wall rule takes THIS face's P_b, the wall value of the
+    // one pressure face value built from the weight w consumed above.
+    tmp<surfaceScalarField> tPfS32;
+    {
+        const volScalarField Pi(networkPartialPressure());
+        tPfS32 = skeletonFacePressure(w, Pi);
+        const surfaceScalarField& PfS32 = tPfS32();
+        surfaceSymmTensorField::Boundary& sigb = tSigf.ref().boundaryFieldRef();
+        forAll(sigb, patchi)
+        {
+            const fvPatch& pp = mesh.boundary()[patchi];
+            const networkPressureKernel::PatchClass pc =
+                networkPressureKernel::skeletonPatchClass
+                (
+                    isA<wallFvPatch>(pp), pp.patch().type().c_str()
+                );
+            if (pc == networkPressureKernel::wallPatch)
+            {
+                const vectorField nf(pp.nf());
+                const scalarField& Pbw = PfS32.boundaryField()[patchi];
+                fvsPatchSymmTensorField& sp = sigb[patchi];
+                forAll(sp, facei)
+                {
+                    const symmTensor& t = sp[facei];
+                    const double sig[6] =
+                        {t.xx(), t.xy(), t.xz(), t.yy(), t.yz(), t.zz()};
+                    const double n[3] =
+                        {nf[facei].x(), nf[facei].y(), nf[facei].z()};
+                    double out[6];
+                    const double sW =
+                        networkPressureKernel::wallContactStress
+                        (
+                            sig, n, Pbw[facei], out
+                        );
+                    sp[facei] =
+                        symmTensor(out[0], out[1], out[2], out[3], out[4], out[5]);
+                    if (wallGap)
+                    {
+                        wallGap->boundaryFieldRef()[patchi][facei] =
+                            sW - Pbw[facei];
+                    }
+                }
+            }
+            else if (pc == networkPressureKernel::openPatch)
+            {
+                sigb[patchi] = symmTensor::zero;
+            }
+        }
+    }
+    if (Pf)
+    {
+        *Pf = tPfS32;
+    }
+
     return tSigf;
+}
+
+
+Foam::tmp<Foam::surfaceScalarField>
+Foam::solvers::phaseClotAxisymmetricFluid::skeletonFacePressure
+(
+    const volScalarField& w,
+    const volScalarField& Pi
+) const
+{
+    // S32 2.1 (design 2026-11-16-S32 rev. 2): ONE face value of the network
+    // pressure per face, taken with +S by the owner and -S by the neighbour,
+    // so that its Gauss sum over any set of cells is the pressure on that
+    // set's boundary. w is the deviatoric face stress's own weight (the
+    // caller's, after T's weight), so the pressure crosses a face with the
+    // same series weight as the deviatoric part (row A). The kernel guards
+    // each division on its own denominator (Pi/w under w > 0; C(a, b) under
+    // a + b > 0).
+    tmp<surfaceScalarField> tPf
+    (
+        surfaceScalarField::New
+        (
+            "networkPressureFace",
+            mesh,
+            dimensionedScalar(Pi.dimensions(), 0)
+        )
+    );
+    surfaceScalarField& Pf = tPf.ref();
+
+    boolList tornP;
+    scalarField sTornP;
+    tornNetworkCells(tornP, sTornP);
+    const surfaceScalarField Wf(seriesFaceWeights(w));
+    const scalarField& WfI = Wf.primitiveField();
+    const scalarField& lambda = mesh.weights().primitiveField();
+    const scalarField& wI = w.primitiveField();
+    const scalarField& PiI = Pi.primitiveField();
+    const labelUList& own = mesh.owner();
+    const labelUList& nei = mesh.neighbour();
+    scalarField& PfI = Pf.primitiveFieldRef();
+    forAll(own, facei)
+    {
+        const label o = own[facei];
+        const label n = nei[facei];
+        if (tornP[o] || tornP[n])
+        {
+            // row B: a torn side
+            PfI[facei] =
+                networkPressureKernel::contactFacePressure(PiI[o], PiI[n]);
+        }
+        else
+        {
+            // row A: no torn side (faces to cells outside B included)
+            PfI[facei] = networkPressureKernel::intactFacePressure
+            (
+                WfI[facei], lambda[facei],
+                networkPressureKernel::pressurePerWeight(PiI[o], wI[o]),
+                networkPressureKernel::pressurePerWeight(PiI[n], wI[n])
+            );
+        }
+    }
+
+    // rows C-E by S31's patch class (the constructor refused every other)
+    surfaceScalarField::Boundary& Pfb = Pf.boundaryFieldRef();
+    forAll(Pfb, patchi)
+    {
+        const fvPatch& pp = mesh.boundary()[patchi];
+        const networkPressureKernel::PatchClass pc =
+            networkPressureKernel::skeletonPatchClass
+            (
+                isA<wallFvPatch>(pp), pp.patch().type().c_str()
+            );
+        const scalarField& Pib = Pi.boundaryField()[patchi];
+        fvsPatchScalarField& pb = Pfb[patchi];
+        if (pc == networkPressureKernel::wallPatch)
+        {
+            const labelUList& fc = pp.faceCells();
+            forAll(pb, facei)
+            {
+                pb[facei] = networkPressureKernel::wallFacePressure
+                (
+                    Pib[facei], tornP[fc[facei]]
+                );
+            }
+        }
+        else if (pc == networkPressureKernel::openPatch)
+        {
+            pb = 0;
+        }
+        else
+        {
+            pb = Pib;
+        }
+    }
+
+    return tPf;
 }
 
 
@@ -6623,14 +6453,18 @@ Foam::solvers::phaseClotAxisymmetricFluid::skeletonElasticForceFlux() const
     // pPrimef*snGrad(alpha)*magSf). The interpolated cell divergence it
     // replaces is exactly blind to a 2-cell mode and 4x weak at 3 cells;
     // run 20260923-031942's compaction stripes sat at 2.2-3.9 cells.
+    // S32 2.3 (S31 2.3): S23's torn-face correction (rules 2 and 3) is
+    // applied to this compact pressure flux ALONE; the deviatoric part
+    // interp(D).S above crosses torn faces too (S23 rule 1 is gone). While
+    // T is empty no face is visited.
     {
-        tf.ref() -= fvc::snGrad(networkPartialPressure())*mesh.magSf()/rho_;
+        surfaceScalarField fPiS32
+        (
+            "fPi", -fvc::snGrad(networkPartialPressure())*mesh.magSf()/rho_
+        );
+        correctTornFaces(fPiS32);
+        tf.ref() += fPiS32;
     }
-
-    // S23 section 2.2: S22's fSigE above is computed first and left as it
-    // is; then ONLY the faces with a torn side (c_f = 0) are overwritten.
-    // While T is empty no face is visited: bitwise S22.
-    correctTornFaces(tf.ref(), nullptr);
 
     return tf;
 }
@@ -6639,72 +6473,26 @@ Foam::solvers::phaseClotAxisymmetricFluid::skeletonElasticForceFlux() const
 Foam::tmp<Foam::volVectorField>
 Foam::solvers::phaseClotAxisymmetricFluid::skeletonElasticForceCell() const
 {
-    tmp<volVectorField> tc
+    // S32 2.2 (design 2026-11-16-S32 rev. 2; S31 2.3 F3-A): the cell force
+    // is the Gauss sum of the ONE face traction S.(sigma_f - P_f I) per unit
+    // mass, sigma_f the deviatoric face stress and P_f the network
+    // pressure's face value of the same call, each shared by both cells of
+    // a face. It is the force at every site (the block step's FelB, the Vs
+    // predictor, the balance diagnostic's aElas, the written field), and it
+    // sums over any set of cells to the traction on that set's boundary.
+    tmp<surfaceScalarField> tPfCell;
+    const surfaceSymmTensorField sigFaceCell
     (
-        volVectorField::New
-        (
-            "skeletonElasticForce",
-            fvc::surfaceIntegrateExtrapolate
-                (
-                    mesh.Sf() & skeletonFaceStress()
-                )/rho_
-        )
+        skeletonFaceStress(nullptr, &tPfCell)
     );
-
-    // The compact face force's cell counterpart, reconstructed from the SAME
-    // face values, as Vs_ is reconstructed from its face fluxes.
-    {
-        tc.ref() -=
-            fvc::reconstruct
-            (
-                fvc::snGrad(networkPartialPressure())*mesh.magSf()
-            )/rho_;
-    }
-
-    // S23 section 2.2, PARITY: the same torn-face correction, added as
-    // reconstruct(delta f), delta f = (overwritten - S22) on the torn faces
-    // and exactly 0 on every other face. Guarded by "any torn face", so
-    // that with T empty nothing is added (no -0 + 0 can flip a bit). The
-    // S22 face values are rebuilt from this function's own divergence (the
-    // field skeletonElasticForceFlux() interpolates), before the pressure
-    // term above was subtracted from tc.
-    {
-        boolList tornC;
-        scalarField sTornC;
-        if (tornNetworkCells(tornC, sTornC) > 0)
-        {
-            const volVectorField divSigmaE
-            (
-                "divSigmaE",
-                fvc::surfaceIntegrateExtrapolate
-                (
-                    mesh.Sf() & skeletonFaceStress()
-                )/rho_
-            );
-            surfaceScalarField fS22
-            (
-                "fSigmaES22",
-                fvc::interpolate(divSigmaE) & mesh.Sf()
-            );
-            fS22 -= fvc::snGrad(networkPartialPressure())*mesh.magSf()/rho_;
-            surfaceScalarField dF
-            (
-                IOobject
-                (
-                    "tornFaceDelta", mesh.time().name(), mesh,
-                    IOobject::NO_READ, IOobject::NO_WRITE, false
-                ),
-                mesh,
-                dimensionedScalar(fS22.dimensions(), 0)
-            );
-            if (correctTornFaces(fS22, &dF) > 0)
-            {
-                tc.ref() += fvc::reconstruct(dF);
-            }
-        }
-    }
-
-    return tc;
+    return volVectorField::New
+    (
+        "skeletonElasticForce",
+        fvc::surfaceIntegrateExtrapolate
+        (
+            (mesh.Sf() & sigFaceCell) - mesh.Sf()*tPfCell()
+        )/rho_
+    );
 }
 
 
@@ -6821,8 +6609,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::applyTornStressWeight
 
 Foam::label Foam::solvers::phaseClotAxisymmetricFluid::correctTornFaces
 (
-    surfaceScalarField& fSigE,
-    surfaceScalarField* delta
+    surfaceScalarField& fSigE
 ) const
 {
     // S23 section 2.2 (report 09 section 1; re-check 11 change 6). On every
@@ -6880,10 +6667,6 @@ Foam::label Foam::solvers::phaseClotAxisymmetricFluid::correctTornFaces
         const scalar sf = min(sX[o], sX[n]);
         const scalar fNew =
            -sf*(gPn[facei] - dc[facei]*(PtI[n] - PtI[o]))*magS[facei]/rho;
-        if (delta)
-        {
-            delta->primitiveFieldRef()[facei] = fNew - f[facei];
-        }
         f[facei] = fNew;
         ++nF;
     }
@@ -6913,10 +6696,6 @@ Foam::label Foam::solvers::phaseClotAxisymmetricFluid::correctTornFaces
             const scalar fNew =
                -sX[o]*(gp[facei] - dcp[facei]*(Ptp[facei] - PtI[o]))
                *msp[facei]/rho;
-            if (delta)
-            {
-                delta->boundaryFieldRef()[patchi][facei] = fNew - fp[facei];
-            }
             fp[facei] = fNew;
             ++nF;
         }
@@ -10407,7 +10186,13 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solvePhaseField()
             (
                 new surfaceScalarField("phaseCarrier", phiAttached)
             );
-            phaseWeights_ = phaseFieldFaceWeights(phiAttached);
+            // Read only by phaseSharedConvection (the shell label) and the
+            // PLATELET_WGT print: captured only when advectMaterialLabel()
+            // transports the label (its early return, negated).
+            if (coreShell_ && materialLabelBasis_ != "contentComposition")
+            {
+                phaseWeights_ = phaseFieldFaceWeights(phiAttached);
+            }
 
             advectMaterialLabel(phiAttached);
             // Same carrier as the label and the phase field, so the
@@ -11283,7 +11068,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveContentComponents
         }
         s16FoutMax_ = max(s16FoutMax_, returnReduce(stC.FoutMax, maxOp<scalar>()));
         s16MuMin_ = min(s16MuMin_, returnReduce(stE.muMin, minOp<scalar>()));
-        s16MuMean_ = stE.muMean;
     }
     // S20 (rev. 4 sections 2.1-2.2): THE FCT LINE, once the partition has
     // taken theta's limited flux. Read by assess_case.py (s10 block: G3',
@@ -11383,7 +11167,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveContentComponents
         << " contentChange=" << (contentAfter - contentBefore)
         << " operator=content"
         << " contentSourceDt=" << contentSourceDt
-        << " kinetics=off"
         << endl;
 }
 
@@ -12373,14 +12156,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solvePlatelets()
     // mag(q_): see wGrowth in updateDerivedFields() for the measurement.
     // Bit-identical wherever q >= 0.
     const volScalarField qEff(max(mag(q_), qFloor_));
-    // Give the flux the stable field name used by system/fvSchemes. Without
-    // this, OpenFOAM derives an expression name from qEff and cannot select
-    // the declared div(qPhi,w) discretisation.
-    const surfaceScalarField qPhi
-    (
-        "qPhi",
-        fvc::interpolate(q_)*phi_
-    );
 
     {
         // THE CONSERVED FORM. Section 3.4 of
@@ -13845,38 +13620,21 @@ void Foam::solvers::phaseClotAxisymmetricFluid::prePredictor()
 
         // S16: the per-step maxima start again at every step.
         s16LawReleaseMax_ = 0;
-        s16LawRate_ = 0;
-        s16PendingMax_ = 0;
         s16DeltaDMax_ = 0;
-        s16DampedStiffMax_ = 0;
         s16WeightAbsDevMax_ = 0;
         s16WeightSites_ = 0;
         s16FoutMax_ = 0;
         s16MuMin_ = 1;
-        s16MuMean_ = 1;
         s16MirrorDevMax_ = 0;
         s17TransferB1Max_ = 0;
-        s17Transfers_ = 0;
-        s17RotRatioMedian_ = 1;
-        s17RotCells_ = 0;
-        s17RotLdtMedian_ = 0;
-        s17RotCandidates_ = 0;
         s17EigRelMax_ = 0;
-        s17UniUp_ = 0;
-        s17ProjCount_ = 0;
-        s17ProjRaised_ = 0;
         s17ProjExcessMax_ = 0;
-        s17ProjTies_ = 0;
         s17SplitDevMax_[0] = 0;
         s17SplitDevMax_[1] = 0;
         s17SplitDevMax_[2] = 0;
         s17SplitSites_ = 0;
-        s17ResetCells_ = 0;
         s17PendingPressureMax_ = 0;
-        s17bSlackEvents_ = 0;
-        s17bSlackContent_ = 0;
         s17bSlackDdMax_ = 0;
-        s17bSlackAtRest_ = 0;
         s17bSlackPreTMax_ = 0;
         s17bSlackPreTRatioMax_ = 0;
         s17bSlackPreQpMax_ = 0;
@@ -13886,17 +13644,11 @@ void Foam::solvers::phaseClotAxisymmetricFluid::prePredictor()
         s17bMaxLfTransport_ = 0;
         s17bMaxLfRotation_ = 0;
         s17bMaxLfLaw_ = 0;
-        s17bProjRaisedPresent_ = 0;
-        s17bProjRaisedAbsent_ = 0;
         s18WallSplitDevMax_ = 0;
         if (projSiteLog_)
         {
             for (label k = 0; k < 2; ++k)
             {
-                s18pCount_[k] = 0;
-                s18pRaised_[k] = 0;
-                s18pRaisedPresent_[k] = 0;
-                s18pRaisedAbsent_[k] = 0;
                 s18pExcessMax_[k] = 0;
             }
             s18pKernelDbg_.nCells = 0;
@@ -13912,6 +13664,11 @@ void Foam::solvers::phaseClotAxisymmetricFluid::prePredictor()
         tPermeability_ = 0.0;
         tDerived_ = 0.0;
         tRelease_ = 0.0;
+        // S30 section 2.7: block=, blockAssemble=, predictor= (outside
+        // `other`'s parts, which keep their definition).
+        tBlock_ = 0.0;
+        tBlockAssemble_ = 0.0;
+        tPredictor_ = 0.0;
         tStepStart_ = phaseClotWallNow();
 
         updateDerivedFields();
@@ -14070,1708 +13827,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::pressureCorrector()
 {
     // S19: one block solve replaces the PIMPLE correctors (nCorrectors is
     // logged and unused under blockCoupled).
-    if (s19BlockCoupled())
-    {
-        solveBlockCoupledStep();
-        tUEqn.clear();
-        return;
-    }
-    incompressibleFluid::pressureCorrector();
-}
-
-
-void Foam::solvers::phaseClotAxisymmetricFluid::correctPressureTwoVelocity()
-{
-    // ================================================================
-    //  THE COUPLED TWO-VELOCITY POROELASTIC PRESSURE CORRECTOR
-    // ================================================================
-    //
-    // This is the whole point of the two-velocity path, and it is what the
-    // algebraic closure it replaces did not have. Two properties, both
-    // required, neither optional:
-    //
-    //  1. THE DRAG IS INVERTED, NOT EVALUATED. A per-cell 2x2 block couples
-    //     U and Vs, so both momentum equations are satisfied SIMULTANEOUSLY
-    //     by the inversion. There is no residual left over to dump into Vs.
-    //
-    //  2. THE PRESSURE ENFORCES MIXTURE CONTINUITY, div(phi_f*U + phi_s*Vs),
-    //     and its equation is assembled from BOTH momentum equations. This
-    //     is the defect that produced 88.3% of clot cells with |Vs| > |U| in
-    //     run 20260904-214345: p was solved from the FLUID continuity alone,
-    //     so nothing could force grad(p) consistent with div(sigma_e), and
-    //     the mixture balance had no mechanism by which to hold.
-    //
-    // Du & Fogelson (source 47) Eq. 2.9, on exactly this point: "Anywhere
-    // that theta_f and theta_b are both nonzero, neither individual velocity
-    // field u_f and u_b need be incompressible, but this average velocity
-    // field must be." Their p is "a Lagrange multiplier ... whose role is to
-    // enforce the co-incompressibility condition". Cogan & Guy (48) and
-    // Cogan & Keener (49) state the same independently, and OpenFOAM-13's
-    // multiphaseEuler implements it by summing the pressure equation over
-    // all phases (cellPressureCorrector.C:284,308).
-    //
-    // WHY NOT REUSE OpenFOAM'S momentumTransferSystem: it holds a
-    // const phaseSystem& and is built on phaseInterfaceKey, blendedDragModel
-    // and phaseModel. Adopting it means rewriting this solver as a
-    // multiphaseEuler derivative. The ALGORITHM is ported here; the class is
-    // not. For n = 2 the LU decomposition OpenFOAM needs for general n is
-    // unnecessary -- the 2x2 inverse is closed form and exact.
-
-    volScalarField& p(p_);
-    volVectorField& U(U_);
-    surfaceScalarField& phi(phi_);
-
-    fvVectorMatrix& UEqn = tUEqn.ref();
-    fvVectorMatrix& VsEqn = tVsEqn.ref();
-
-    // SIMPLEC is refused rather than approximated, for the same reason the
-    // single-velocity face-consistent path refuses it: pimple.consistent()
-    // rebuilds rAtU from UEqn.H1() and adjusts both the flux and the cell
-    // update, and carrying that through a 2x2 block correctly is separate
-    // work. Guessing at it is the failure mode this project keeps paying for.
-    if (pimple.consistent())
-    {
-        FatalErrorInFunction
-            << "twoVelocitySkeleton is not implemented for pimple consistent "
-            << "(SIMPLEC). Set consistent no, or extend this function "
-            << "deliberately."
-            << exit(FatalError);
-    }
-
-    // The SAME registered fields momentumPredictor() assembled the matrices
-    // with. Recomputing them here would let the pressure equation and the
-    // momentum equations disagree about the phase split by a step of q, and
-    // the mixture balance would then hold for neither.
-    const volScalarField& phiS = phiSkel_;
-    const volScalarField& phiF = phiFluid_;
-    const surfaceScalarField phiSf(fvc::interpolate(phiS));
-    const surfaceScalarField phiFf(fvc::interpolate(phiF));
-
-    // ---- THE 2x2 BLOCK ----
-    //
-    //   [ A_f + K        -K          ] [U ]   [ H_f - phi_f*grad(p)          ]
-    //   [ -(K + Kres)   A_s + K+Kres ] [Vs] = [ H_s - phi_s*grad(p) + F_s    ]
-    //
-    // A_f and A_s carry NO drag -- momentumPredictor() deliberately leaves it
-    // out of both matrices so it can be added here once.
-    //
-    // Kres is the vanishing-phase regularisation, on the SKELETON ROW ONLY so
-    // the fluid is not perturbed. Where phi_s falls below residualPhiS the
-    // skeleton momentum equation degenerates (there is no skeleton in the
-    // lumen), and Kres drives Vs -> U smoothly instead. This is OpenFOAM's
-    // residualAlpha (momentumTransferSystem.C:611) and Du & Fogelson's
-    // "temporarily increasing theta_b by a small positive constant" -- two
-    // independent codebases arriving at the same fix. Inside the clot it is
-    // ~100 1/s against a drag of 3.3e+05 minimum, i.e. negligible.
-    const volScalarField Kd("Kdrag", clotDrag_);
-
-    // THE SUPPORT OF Kres IS ANCHOR-DEPENDENT UNLESS residualChi IS SET.
-    //
-    // The absolute form is a triangular ramp in phi_s: residualPhiS/deltaT at
-    // phi_s = 0, falling linearly to ZERO at phi_s = residualPhiS, and zero
-    // above. Because phi_s = chi*skeletonVolumeFraction, raising the anchor
-    // slides the whole diffuse tail of c across that fixed threshold and
-    // switches the regularisation OFF in the lumen. Run 20260906-101812:
-    // every one of the top 100 cells by |Vs| had c > 0.99 and Kres = 0.
-    //
-    // With residualChi > 0 the ramp is measured on chi, which does not move
-    // with the anchor, and is RESCALED so its peak is still
-    // residualPhiS/deltaT. The region changes; the strength does not. That
-    // keeps this a one-variable change against runs 20260906-052320 and
-    // -101812.
-    // The expression lives in skeletonResidualDrag() (S17 C: the Vs
-    // predictor puts the same Kres on its diagonal), unchanged.
-    const volScalarField Kres("Kres", skeletonResidualDrag());
-
-    const volScalarField Ablk("Ablk", UEqn.A() + Kd);
-    const volScalarField Bblk("Bblk", -Kd);
-    const volScalarField Cblk("Cblk", -(Kd + Kres));
-    const volScalarField Dblk("Dblk", VsEqn.A() + Kd + Kres);
-
-    // det = A_f*A_s + A_f*(K+Kres) + K*A_s + K*Kres, a sum of positive terms.
-    // It cannot vanish while A_f > 0, which fvm::ddt guarantees on a transient
-    // run. The floor is a tripwire, not an expected path -- if it ever binds,
-    // the momentum matrix has a non-positive diagonal and that is the bug.
-    const volScalarField det("detBlk", Ablk*Dblk - Bblk*Cblk);
-    const scalar detMin = gMin(det.primitiveField());
-    if (detMin <= 0)
-    {
-        FatalErrorInFunction
-            << "the 2x2 momentum block is singular or sign-indefinite: "
-            << "min(det) = " << detMin << ". A_f and A_s must both be "
-            << "positive. This is a defect in the assembled matrices, not "
-            << "something to floor away."
-            << exit(FatalError);
-    }
-
-    // Closed-form inverse of [[a,b],[c,d]] = (1/det)[[d,-b],[-c,a]].
-    const volScalarField iAD00("iAD00", Dblk/det);
-    const volScalarField iAD01("iAD01", -Bblk/det);
-    const volScalarField iAD10("iAD10", -Cblk/det);
-    const volScalarField iAD11("iAD11", Ablk/det);
-
-    // Face counterparts. The block is applied at faces for the flux and at
-    // cells for the cell velocity, and interpolate(iAD*H) != interpolate(iAD)*
-    // flux(H). That asymmetry IS the Rhie-Chow construction and suppresses
-    // checker-boarding; OpenFOAM keeps the same pair, invADVs alongside
-    // invADVfs.
-    surfaceScalarField iAD00f(fvc::interpolate(iAD00));
-    surfaceScalarField iAD01f(fvc::interpolate(iAD01));
-    surfaceScalarField iAD10f(fvc::interpolate(iAD10));
-    surfaceScalarField iAD11f(fvc::interpolate(iAD11));
-
-    // S11 FIX 2: ASSEMBLE THE BLOCK ON THE FACE, THEN INVERT IT THERE.
-    //
-    // The face control volume holds half of each cell's inertia and drag, so
-    // its diagonal is the interpolated DIAGONAL, not the interpolated
-    // inverse. multiphaseEuler's facePressureCorrector does exactly this
-    // (Afs = fvc::interpolate(A), then invADVfs on faces). The difference is
-    // negligible where both cells are clot and decisive at the clot surface:
-    // a lumen cell's skeleton diagonal is only Kres ~ residualPhiS/dt, so the
-    // interpolated INVERSE hands a clot-surface face ~half the lumen's
-    // mobility, ~1e4x the clot's. The face inverse keeps the Rhie-Chow pair:
-    // the cell velocity still uses the cell inverse against H, the face flux
-    // the face inverse against flux(H).
-    {
-        const surfaceScalarField Af(fvc::interpolate(Ablk));
-        const surfaceScalarField Bf(fvc::interpolate(Bblk));
-        const surfaceScalarField Cf(fvc::interpolate(Cblk));
-        const surfaceScalarField Df(fvc::interpolate(Dblk));
-        const surfaceScalarField detf("detBlkf", Af*Df - Bf*Cf);
-
-        // Positive by the same argument as the cell det, face by face:
-        // interpolation with weights in [0, 1] keeps A_f, D_f > 0 and
-        // |B_f| = K_f <= both. A non-positive value is a defect in the
-        // assembled matrices, reported, not floored.
-        const scalar detfMin = gMin(detf.primitiveField());
-        if (detfMin <= 0)
-        {
-            FatalErrorInFunction
-                << "the face-assembled 2x2 block is singular or "
-                << "sign-indefinite: min(det_f) = " << detfMin
-                << exit(FatalError);
-        }
-
-        iAD00f = Df/detf;
-        iAD01f = -Bf/detf;
-        iAD10f = -Cf/detf;
-        iAD11f = Af/detf;
-    }
-
-    // ---- PREDICTED VELOCITIES AND PRESSURE COEFFICIENTS ----
-    // H() is expensive and is needed four times; taken once so the cell and
-    // face forms cannot be built from different evaluations.
-    const volVectorField Hf("Hf", UEqn.H());
-    const volVectorField Hs("Hs", VsEqn.H());
-
-    volVectorField HbyADf(constrainHbyA(iAD00*Hf + iAD01*Hs, U, p));
-    volVectorField HbyADs("HbyADs", iAD10*Hf + iAD11*Hs);
-
-    // alphaByAD_i = sum_j invAD_ij * phi_j : the coefficient multiplying
-    // -grad(p) in each phase velocity. Both rows mix both fractions, which is
-    // how the skeleton's share of the pressure reaches the fluid and back.
-    const volScalarField aByADf("aByADf", iAD00*phiF + iAD01*phiS);
-    const volScalarField aByADs("aByADs", iAD10*phiF + iAD11*phiS);
-    surfaceScalarField aByADff(fvc::interpolate(aByADf));
-    surfaceScalarField aByADsf(fvc::interpolate(aByADs));
-
-    // Under faceAssembled the pressure coefficients come from the SAME face
-    // inverse as the fluxes. rAf below is built from them and the flux
-    // correction subtracts aByAD*f*snGp: one inverse on both sides, or the
-    // mixture flux would not be the one the pressure equation made
-    // divergence-free.
-    {
-        aByADff = iAD00f*phiFf + iAD01f*phiSf;
-        aByADsf = iAD10f*phiFf + iAD11f*phiSf;
-    }
-
-    // ---- THE ELASTIC FORCE, IN FACE FORM, THROUGH THE BLOCK ----
-    //
-    // Face form for the same reason the single-velocity path uses it: so the
-    // pressure Laplacian can cancel it face by face the way it cancels its own
-    // snGrad. It is also the Rhie-Chow-like cure Ghione (source 51) records
-    // for forces proportional to a phase-fraction gradient, which left
-    // explicit in the momentum equation cause momentum/continuity decoupling
-    // and checker-boarding.
-    //
-    // THE CROSS TERM iAD01 IS THE PHYSICS THE OLD CLOSURE OMITTED. The
-    // skeleton's elastic force pushes the FLUID too, through the drag that
-    // couples them. That channel exists in the block and existed nowhere in
-    // the algebraic version.
-    //
-    // S11: built by skeletonElasticForceFlux(), which returns exactly the
-    // expression that stood here when stressFaceTransmission is linear and
-    // networkPressureForce is stressDivergence, and otherwise the series face
-    // stress plus the compact phase-pressure force. One construction, shared
-    // with every diagnostic through skeletonElasticForceCell().
-    const surfaceScalarField fSigmaE(skeletonElasticForceFlux());
-    const surfaceScalarField FByADf("FByADf", iAD01f*fSigmaE);
-    const surfaceScalarField FByADs("FByADs", iAD11f*fSigmaE);
-
-    // WHERE THE ELASTIC FORCE ACTUALLY LANDS, AND AGAINST WHAT DIAGONAL.
-    //
-    // Run 20260906-052320 killed both children with maxVsInClot = 0 on EVERY
-    // sample: the skeleton velocity ran away OUTSIDE the clot while every
-    // clot-cell metric stayed ordinary. A mechanism was inferred for that and
-    // never measured, so this block measures it rather than assuming it.
-    //
-    // In the lumen phiSkel_ = 0, so VsEqn.A() = 0 and Kd = 0, and the skeleton
-    // row of the 2x2 block reduces to Kres*(Vs - U) = Hs + F_s with
-    // Kres = residualPhiS/deltaT = 68 1/s -- against 3.3e+05 of drag inside
-    // the clot. Any force that survives out there is divided by a diagonal
-    // some 5000x too small.
-    //
-    // elasticStress() carries TWO DIFFERENT WEIGHTS and only one of them
-    // vanishes in the lumen: the DEVIATORIC part is weighted by
-    // max(chi, skeletonSolidFloor), which FLOORS AT 1e-4, while the isotropic
-    // network-pressure part is weighted by solidFraction(), which is exactly
-    // zero there. So the lumen still carries 1e-4*gD*G*dev(be).
-    //
-    // vsElas* is the quantity that settles it: the elastic force's OWN
-    // contribution to Vs, in m/s, reconstructed exactly the way Vs_ is built
-    // below. If vsElasBlood dominates vsElasBulk the inferred loop is real. If
-    // it does not, the inference is WRONG and the cause is elsewhere -- which
-    // is the point of measuring instead of patching.
-    //
-    // Bins are c < -0.9 clot bulk, c < 0.5 interface, else blood: THE SAME
-    // three PHASE_CLOT_BE_PHASE uses, so stretchBlood and vsElasBlood can be
-    // read on one line. NOTE det is shadowed by the local detBlk field above,
-    // so nothing here may call Foam::det.
-    {
-        const volVectorField vsElas("vsElas", fvc::reconstruct(FByADs));
-
-        // As is recovered from Dblk rather than re-evaluating VsEqn.A(), so
-        // the reported split cannot disagree with the matrix actually solved.
-        const volScalarField As("As", Dblk - Kd - Kres);
-
-        // S6c-2: THE PHASE INDICATOR, NOT c. c = 1 - 2*ind exactly,
-        // so every threshold below is the same threshold restated:
-        // c < L becomes ind > (1 - L)/2, and the inequality turns
-        // over with it. Same cells, named in the surviving field.
-        const volScalarField indHold(phaseIndicator());
-        const scalarField& indIn = indHold.primitiveField();
-        const scalarField magVsElas(mag(vsElas.primitiveField()));
-        const scalarField& DblkIn = Dblk.primitiveField();
-        const scalarField& AsIn = As.primitiveField();
-        const scalarField& KdIn = Kd.primitiveField();
-        const scalarField& KresIn = Kres.primitiveField();
-        const scalarField& phiSIn = phiS.primitiveField();
-        const symmTensorField& beIn = be_.primitiveField();
-
-        scalar vBulk = 0, vInt = 0, vBlood = 0;
-        scalar dBulk = great, dInt = great, dBlood = great;
-        scalar devBulk = 0, devBlood = 0;
-        scalar AsBlood = 0, KdBlood = 0, KresBlood = 0;
-        scalar phiSBlood = 0, wElasBlood = 0;
-
-        forAll(indIn, celli)
-        {
-            const scalar v = magVsElas[celli];
-            const scalar D = DblkIn[celli];
-            const scalar magDevBe = mag(dev(beIn[celli]));
-
-            if (indIn[celli] > 0.95)
-            {
-                vBulk = max(vBulk, v);
-                dBulk = min(dBulk, D);
-                devBulk = max(devBulk, magDevBe);
-            }
-            else if (indIn[celli] > 0.25)
-            {
-                vInt = max(vInt, v);
-                dInt = min(dInt, D);
-            }
-            else
-            {
-                vBlood = max(vBlood, v);
-                dBlood = min(dBlood, D);
-                devBlood = max(devBlood, magDevBe);
-                AsBlood = max(AsBlood, AsIn[celli]);
-                KdBlood = max(KdBlood, KdIn[celli]);
-                KresBlood = max(KresBlood, KresIn[celli]);
-                phiSBlood = max(phiSBlood, phiSIn[celli]);
-
-                // The elastic weight as elasticStress() applies it:
-                // max(chi, skeletonSolidFloor) with chi = max(0.5*(1-c), 0).
-                wElasBlood = max
-                (
-                    wElasBlood,
-                    max(max(0.5*(1.0 - indIn[celli]), 0.0), skeletonSolidFloor_)
-                );
-            }
-        }
-
-        reduce(vBulk, maxOp<scalar>());
-        reduce(vInt, maxOp<scalar>());
-        reduce(vBlood, maxOp<scalar>());
-        reduce(dBulk, minOp<scalar>());
-        reduce(dInt, minOp<scalar>());
-        reduce(dBlood, minOp<scalar>());
-        reduce(devBulk, maxOp<scalar>());
-        reduce(devBlood, maxOp<scalar>());
-        reduce(AsBlood, maxOp<scalar>());
-        reduce(KdBlood, maxOp<scalar>());
-        reduce(KresBlood, maxOp<scalar>());
-        reduce(phiSBlood, maxOp<scalar>());
-        reduce(wElasBlood, maxOp<scalar>());
-
-        // THE ARGMAX CELL, WITH ALL OF ITS PROPERTIES ON ONE LINE.
-        //
-        // The per-bin numbers above reduce Dblk with min and vsElas with max,
-        // so THEY LAND IN DIFFERENT CELLS and cannot be read as a description
-        // of one place. Run 20260906-101812 was misread exactly that way:
-        // DblkBlood = 68 was reported as the diagonal of the runaway cell,
-        // when the runaway cells in fact had Kres = 0 and a diagonal of order
-        // 0.01-0.1 1/s. Recovering that took a hand parse of the written
-        // fields. This line is that parse, done in the solver.
-        //
-        // SERIAL-CORRECT ONLY: the argmax is rank-local, so on more than one
-        // process this reports the worst cell of rank 0's subdomain, not the
-        // domain. Every run of this case is CONCURRENCY=1; if that changes,
-        // this needs a gathered argmax before it can be trusted.
-        {
-            label wi = -1;
-            scalar wv = -1;
-            forAll(indIn, celli)
-            {
-                if (magVsElas[celli] > wv)
-                {
-                    wv = magVsElas[celli];
-                    wi = celli;
-                }
-            }
-
-            if (wi >= 0)
-            {
-                const scalar chiW = max(0.5*(1.0 - indIn[wi]), 0.0);
-
-                Info<< "PHASE_CLOT_LUMEN_WORST"
-                    << " time=" << runTime.name()
-                    << " vsElas=" << wv
-                    // ind, not c -- see the note on indWorst above.
-                    << " ind=" << indIn[wi]
-                    << " chi=" << chiW
-                    << " phiS=" << phiSIn[wi]
-                    << " Dblk=" << DblkIn[wi]
-                    << " As=" << AsIn[wi]
-                    << " Kd=" << KdIn[wi]
-                    << " Kres=" << KresIn[wi]
-                    << " devBe=" << mag(dev(beIn[wi]))
-                    << " residualChi=" << residualChi_
-                    << " residualPhiS=" << residualPhiS_
-                    << nl;
-            }
-        }
-
-        Info<< "PHASE_CLOT_LUMEN_FORCE"
-            << " time=" << runTime.name()
-            << " vsElasBulk=" << vBulk
-            << " vsElasInterface=" << vInt
-            << " vsElasBlood=" << vBlood
-            << " DblkBulk=" << dBulk
-            << " DblkInterface=" << dInt
-            << " DblkBlood=" << dBlood
-            << " AsBlood=" << AsBlood
-            << " KdBlood=" << KdBlood
-            << " KresBlood=" << KresBlood
-            << " phiSBlood=" << phiSBlood
-            << " wElasBlood=" << wElasBlood
-            << " devBeBulk=" << devBulk
-            << " devBeBlood=" << devBlood
-            << " solidFloor=" << skeletonSolidFloor_
-            << nl;
-    }
-
-    // ---- THE MIXTURE FLUX AND THE SHARED PRESSURE ----
-    //
-    // ddtCorr enters HERE, inside the block, on the fluid row only -- it is
-    // the fluid's transient flux correction and the skeleton has no Uf. This
-    // is where multiphaseEuler puts its own ddtCorrs too: added into phiHs
-    // BEFORE the invADVfs multiply, not bolted on after it.
-    // ddtCorr takes the FLUID'S OWN flux, not phi. phi_ is the mixture flux
-    // now, and ddtCorr(U, phi, Uf) is a correction built from the mismatch
-    // between the cell velocity and its own face flux -- handing it a flux
-    // that is part skeleton would make it correct for a velocity that does
-    // not exist.
-    const surfaceScalarField phiHf
-    (
-        "phiHf", fvc::flux(Hf) + fvc::ddtCorr(U, phiFluidOwn_, Uf)
-    );
-    const surfaceScalarField phiHs
-    (
-        "phiHs", fvc::flux(Hs) + fSigmaE
-    );
-
-    // Both sums run over BOTH phases. These two lines are what make the
-    // pressure equation contain the solid momentum equation.
-    surfaceScalarField phiHbyA
-    (
-        "phiHbyA",
-        phiFf*(iAD00f*phiHf + iAD01f*phiHs)
-      + phiSf*(iAD10f*phiHf + iAD11f*phiHs)
-    );
-
-    // S10 FIX 4: THE TWO-PHASE constrainHbyA. On every patch where U is
-    // prescribed, the predicted mixture flux is the wall's own flux.
-    //
-    // phiHf and phiHs above are fvc::flux of the RAW H fields, whose wall
-    // values are extrapolated from the wall cells. Single-phase OpenFOAM never
-    // sees this, because it fluxes a HbyA that constrainHbyA has already
-    // overwritten with U_b wherever U is not assignable. Here constrainHbyA
-    // reached HbyADf (the cell field U is rebuilt from) and never the flux.
-    // With zeroGradient p on the walls the pressure equation adds nothing at a
-    // wall face, so whatever the prediction carried through the wall stayed in
-    // phi.
-    //
-    // MEASURED on run 20260922-104613 (em49): after release the no-slip
-    // bottom wall carried -1.42e-14 m^3/s, 3.4% of the throughput. It was
-    // identical to PHASE_CLOT_DIAGNOSTIC outerFlux, and face by face it
-    // tracked the wall cells' own normal velocities (r = 0.98 against
-    // theta*Vs_y*|Sf|). The p maximum, 868 Pa against a 351 Pa inlet, sat on
-    // the leaking cell. em48, never released, held it at ~1e-16 because its
-    // wall cells had no normal velocity to leak.
-    //
-    // BOTH PHASES TAKE THE WALL'S NORMAL VELOCITY. A no-slip fluid and a
-    // skeleton that cannot penetrate the wall share U_b.n, and phiFf + phiSf
-    // is 1, so the mixture flux is exactly U_b & Sf -- zero on these static
-    // walls. The same criterion as constrainHbyA (assignable()), so an
-    // outlet or a pressure-driven inlet is left to the pressure equation.
-    {
-        surfaceScalarField::Boundary& phiHbyAbf = phiHbyA.boundaryFieldRef();
-        forAll(U.boundaryField(), patchi)
-        {
-            if (!U.boundaryField()[patchi].assignable())
-            {
-                phiHbyAbf[patchi] =
-                    U.boundaryField()[patchi]
-                  & mesh.Sf().boundaryField()[patchi];
-            }
-        }
-    }
-
-    MRF.makeRelative(phiHbyA);
-
-    if (p.needReference())
-    {
-        fvc::makeRelative(phiHbyA, U);
-        adjustPhi(phiHbyA, U, p);
-        fvc::makeAbsolute(phiHbyA, U);
-    }
-
-    // Pressure "diffusivity": sum_i phi_i * alphaByAD_i, again over BOTH.
-    const surfaceScalarField rAf("rAf", phiFf*aByADff + phiSf*aByADsf);
-
-    // The cell-form counterpart of rAf: fixedFluxPressure turns a flux
-    // mismatch into a pressure gradient, and the coefficient it must use is
-    // the MIXTURE one, not the fluid's share of it.
-    const volScalarField rAmix("rAmix", phiF*aByADf + phiS*aByADs);
-    constrainPressure(p, U, phiHbyA, rAmix, MRF);
-
-    fvScalarMatrix pEqnSource(fvModels().sourceProxy(p));
-
-    tmp<surfaceScalarField> tpEqnFlux;
-
-    while (pimple.correctNonOrthogonal())
-    {
-        fvScalarMatrix pEqn
-        (
-            fvm::laplacian(rAf, p)
-         ==
-            fvc::div(phiHbyA)
-          - pEqnSource
-        );
-
-        pEqn.setReference
-        (
-            pressureReference.refCell(),
-            pressureReference.refValue()
-        );
-
-        pEqn.solve();
-
-        if (pimple.finalNonOrthogonalIter())
-        {
-            tpEqnFlux = pEqn.flux();
-
-            // THE MIXTURE FLUX. phi_ carries phi_f*U + phi_s*Vs from here on,
-            // and it is this quantity -- not the fluid flux -- that is
-            // divergence-free. Everything downstream that advects with phi_ is
-            // advecting with the mixture, which is correct: the phase field
-            // rides the material, and the material is the mixture.
-            phi = phiHbyA - tpEqnFlux();
-
-            // EACH PHASE'S OWN FLUX, from the same block and the same pressure
-            // gradient. These are what the next momentum assembly convects
-            // with. Their phi-weighted sum reproduces phi above identically,
-            // because rAf is by construction phiFf*aByADff + phiSf*aByADsf --
-            // so the two cannot drift apart, which is the property that makes
-            // storing them safe rather than a second source of truth.
-            // THE PRESSURE FACE TERM COMES FROM THE MATRIX FLUX, NOT FROM
-            // snGrad(p).
-            //
-            // We need X such that phiFf*phiFluidOwn + phiSf*phiSkelOwn
-            // reproduces phi EXACTLY. Working it through:
-            //
-            //   phiFf*phiFluidOwn + phiSf*phiSkelOwn
-            //     = phiHbyA - (phiFf*aByADff + phiSf*aByADsf)*X
-            //     = phiHbyA - rAf*X
-            //
-            // and phi = phiHbyA - pEqnFlux, so X must be pEqnFlux/rAf.
-            //
-            // fvc::snGrad(p)*magSf is NOT that. pEqn.flux() carries the
-            // non-orthogonal correction and a bare snGrad does not, so on a
-            // skewed mesh the two differ and the phase fluxes would no longer
-            // sum to the flux the pressure equation actually imposed.
-            //
-            // This is not hypothetical here. em_2vel is a THROAT child, and
-            // apply_throat bends the mesh to 33.9 degrees of cell skew at the
-            // taper midpoint -- which is why that geometry ships
-            // nNonOrthogonalCorrectors 2 rather than 0. The error would have
-            // sat exactly where the clot lodges.
-            //
-            // rAf is strictly positive: phiFf > 0 and aByADff > 0, both by
-            // construction from a positive-definite block.
-            const surfaceScalarField snGp("snGp", tpEqnFlux()/rAf);
-            phiFluidOwn_ =
-                iAD00f*phiHf + iAD01f*phiHs - aByADff*snGp;
-            phiSkelOwn_ =
-                iAD10f*phiHf + iAD11f*phiHs - aByADsf*snGp;
-
-            // S10 FIX 4, CONTINUED: each phase's own flux takes the wall flux
-            // on the same patches as phiHbyA above. Without it phi would be
-            // U_b & Sf there while the phase fluxes still carried the
-            // extrapolated prediction, and the decomposition identity checked
-            // just below would break on every wall face. With it the identity
-            // holds on walls as well: (phiFf + phiSf)*(U_b & Sf) = phi_b.
-            forAll(U.boundaryField(), patchi)
-            {
-                if (!U.boundaryField()[patchi].assignable())
-                {
-                    const scalarField wallFlux
-                    (
-                        U.boundaryField()[patchi]
-                      & mesh.Sf().boundaryField()[patchi]
-                    );
-                    phiFluidOwn_.boundaryFieldRef()[patchi] = wallFlux;
-                    phiSkelOwn_.boundaryFieldRef()[patchi] = wallFlux;
-                }
-            }
-
-            // ---- G4: THE DECOMPOSITION IDENTITY, MEASURED NOT ASSUMED ----
-            //
-            // phi == phiFf*phiFluidOwn_ + phiSf*phiSkelOwn_ is exact by the
-            // construction of rAf above, for the reason the comment there
-            // works through. But "exact by construction" is a property of the
-            // code as written, not a measurement, and it is the FIRST thing a
-            // change to the phase weights breaks -- silently, because every
-            // consumer downstream reads the phase fluxes individually and
-            // nothing ever adds them back up.
-            //
-            // MEASURED HERE rather than archived for an offline check. The
-            // weights are rebuilt in momentumPredictor() on every outer
-            // iteration, so a later reader cannot know it holds the same
-            // phiFf/phiSf these fluxes were built from -- that is the stale-q_
-            // class of defect this project has paid for twice. At this point
-            // all four arrays are in scope at one unambiguous time level.
-            //
-            // BEFORE the wall zeroing below, which deliberately breaks the
-            // identity on wall faces. The boundary figure is therefore
-            // reported SEPARATELY, so that intended break stays visible
-            // instead of being averaged into the internal number.
-            {
-                const surfaceScalarField decomposed
-                (
-                    phiFf*phiFluidOwn_ + phiSf*phiSkelOwn_
-                );
-                const surfaceScalarField residual(mag(phi - decomposed));
-
-                const scalar scale =
-                    max(gMax(mag(phi.primitiveField())), vSmall);
-                const scalar rInternal = gMax(residual.primitiveField());
-
-                scalar rBoundary = 0;
-                forAll(residual.boundaryField(), patchi)
-                {
-                    const fvsPatchScalarField& rP =
-                        residual.boundaryField()[patchi];
-
-                    // Coupled patches are interior to the decomposed domain,
-                    // not boundary of the physical one; counting them would
-                    // make this number depend on the decomposition.
-                    if (rP.coupled() || !rP.size())
-                    {
-                        continue;
-                    }
-
-                    rBoundary = max(rBoundary, Foam::max(rP));
-                }
-                reduce(rBoundary, maxOp<scalar>());
-
-                // S10 FIX 4 GATE: the largest flux left on a face whose U is
-                // prescribed, and the net volume through those patches. Both
-                // are exactly 0 on static walls once the constraint holds.
-                // Run 20260922-104613 would have printed ~1.4e-14 for the
-                // net; the absolute flux on one face there reached 2.3e-15.
-                scalar prescribedFluxMax = 0;
-                scalar prescribedFluxNet = 0;
-                forAll(phi.boundaryField(), patchi)
-                {
-                    if
-                    (
-                        U.boundaryField()[patchi].assignable()
-                     || !phi.boundaryField()[patchi].size()
-                    )
-                    {
-                        continue;
-                    }
-                    const scalarField dev
-                    (
-                        phi.boundaryField()[patchi]
-                      - (
-                            U.boundaryField()[patchi]
-                          & mesh.Sf().boundaryField()[patchi]
-                        )
-                    );
-                    prescribedFluxMax =
-                        max(prescribedFluxMax, Foam::max(mag(dev)));
-                    prescribedFluxNet += sum(phi.boundaryField()[patchi]);
-                }
-                reduce(prescribedFluxMax, maxOp<scalar>());
-                reduce(prescribedFluxNet, sumOp<scalar>());
-
-                Info<< "PHASE_CLOT_FLUX_DECOMPOSITION"
-                    << " time=" << runTime.name()
-                    << " maxInternal=" << rInternal
-                    << " maxBoundary=" << rBoundary
-                    << " scale=" << scale
-                    << " relInternal=" << rInternal/scale
-                    << " relBoundary=" << rBoundary/scale
-                    << " prescribedFluxMax=" << prescribedFluxMax
-                    << " prescribedFluxNet=" << prescribedFluxNet
-                    << endl;
-            }
-
-            // NO SKELETON FLUX THROUGH A WALL. Same reason skeletonFlux()
-            // zeroes it: the throat's top wall slopes by up to 25.2 degrees,
-            // and a skeleton flux with a normal component there would push
-            // material into a boundary it cannot enter.
-            forAll(phiSkelOwn_.boundaryFieldRef(), patchi)
-            {
-                if (isA<wallFvPatch>(mesh.boundary()[patchi]))
-                {
-                    phiSkelOwn_.boundaryFieldRef()[patchi] = 0.0;
-                }
-            }
-        }
-    }
-
-    if (!tpEqnFlux.valid())
-    {
-        FatalErrorInFunction
-            << "the non-orthogonal corrector loop produced no final flux"
-            << exit(FatalError);
-    }
-
-    continuityErrors();
-
-    p.relax();
-
-    // ---- BOTH VELOCITIES, FROM THE SAME FACE FIELDS AS THE FLUX ----
-    //
-    // reconstruct() of the identical face fields that produced phi above, so
-    // the cell velocities and the flux cannot disagree. The base's
-    // U = HbyA - rAtU*grad(p) uses a CELL gradient against a face snGrad,
-    // which for pressure alone is the Rhie-Chow damping and is wanted -- but
-    // the elastic force here is many times the applied load, and the same
-    // discrepancy on it is a real unbalanced force.
-    // THE SAME X the phase fluxes used, for the same reason: the cell
-    // velocities and the flux must be reconstructed from identical face
-    // fields or they describe different flows. This mirrors what the
-    // single-velocity path already does with tpEqnFlux()/rAUf.
-    //
-    // Formed BEFORE p.relax() above? No -- tpEqnFlux was, and that is the
-    // point: the cell update follows the flux rather than the relaxed field,
-    // which is the same precedence interFoam uses and the same one the
-    // single-velocity branch documents.
-    const surfaceScalarField snGradpSf("snGradpSf", tpEqnFlux()/rAf);
-
-    // S17b A3 (design 2A3; H-NA14; 12 change 1): the WALL-PATCH face term of
-    // both reconstructs, kept separately. Its difference (Vs's minus U's) is
-    // the slip the wall face adds; logged at the G8 cell as a projection on
-    // the slip (em74's sign rule), whether or not A3 removes it.
-    surfaceScalarField reconU("reconU", FByADf - aByADff*snGradpSf);
-    surfaceScalarField reconS("reconS", FByADs - aByADsf*snGradpSf);
-    tmp<volVectorField> tWallSlipTerm;
-    {
-        surfaceScalarField wallU("wallU", 0.0*reconU);
-        surfaceScalarField wallS("wallS", 0.0*reconS);
-        forAll(wallU.boundaryField(), patchi)
-        {
-            if (isA<wallFvPatch>(mesh.boundary()[patchi]))
-            {
-                wallU.boundaryFieldRef()[patchi] = reconU.boundaryField()[patchi];
-                wallS.boundaryFieldRef()[patchi] = reconS.boundaryField()[patchi];
-            }
-        }
-        tWallSlipTerm = fvc::reconstruct(wallS) - fvc::reconstruct(wallU);
-    }
-    {
-        // THE SAME LOOP AND VALUE as phiSkelOwn_'s wall zeroing above: the
-        // reconstructs then read the face fields the fluxes took, on both
-        // phases, so the cell velocities and the fluxes agree on walls too.
-        forAll(reconU.boundaryField(), patchi)
-        {
-            if (isA<wallFvPatch>(mesh.boundary()[patchi]))
-            {
-                reconU.boundaryFieldRef()[patchi] = 0.0;
-                reconS.boundaryFieldRef()[patchi] = 0.0;
-            }
-        }
-        U = HbyADf + fvc::reconstruct(reconU);
-    }
-    U.correctBoundaryConditions();
-    fvConstraints().constrain(U);
-
-    {
-        Vs_ = HbyADs + fvc::reconstruct(reconS);
-    }
-    Vs_.correctBoundaryConditions();
-    fvConstraints().constrain(Vs_);
-
-    // WHERE THERE IS NO SKELETON THERE IS NO SKELETON VELOCITY. Kres already
-    // drives Vs -> U in the lumen through the block, so this is belt and
-    // braces against a cell where phi_s underflowed before Kres could act. It
-    // is a clamp on a diagnostic-visible field, not a physics term: inside the
-    // clot isSkel is 1 and this line is the identity.
-    // ON THE SAME BASIS AS Kres, or the two safety nets miss the same cells.
-    // Run 20260906-101812's runaway cells sat at phi_s = 1.7e-04, above BOTH
-    // the Kres threshold (1e-4) and this clamp's 0.5e-4, so neither fired.
-    const volScalarField isSkel
-    (
-        residualChi_ > 0
-      ? pos0
-        (
-            phaseIndicator()
-          - dimensionedScalar("halfChi", dimless, 0.5*residualChi_)
-        )()
-      : pos0
-        (
-            phiS - dimensionedScalar("half", dimless, 0.5*residualPhiS_)
-        )()
-    );
-    Vs_ = isSkel*Vs_ + (1.0 - isSkel)*U;
-
-    // ONE LINE PER STEP, NOT ONE PER PISO CORRECTOR. correctPressure() is
-    // called nCorrectors times (2 on this case), and the old algebraic
-    // closure printed this once per step from prePredictor(). Doubling the
-    // line would double the log for no information: the assess script reads
-    // the LAST record of a step, which is this one. pimpleNoLoopControl
-    // inherits pisoControl, so finalPisoIter() is available here.
-    if (pimple.finalPisoIter())
-    {
-        reportSkeletonVelocity();
-        reportFringe();
-
-        // ---- S11 DIAGNOSTICS: THE MEASUREMENTS RUN 20260923-031942 LACKED --
-        //
-        // Every number here was either reconstructed offline from fields
-        // written 53 steps apart or could not be reconstructed at all. None
-        // feeds back.
-        const volScalarField indS(phaseIndicator());
-        const scalarField& indI = indS.primitiveField();
-        const scalar residualContent =
-            residualChi_*skeletonVolumeFraction_;
-        const scalarField& refI = thetaNetRef_.primitiveField();
-
-        // (1) THE WORST DILUTE CELL'S VELOCITY, SPLIT BY TERM. Among cells
-        // holding network but less than half of it (voids, fringe), the one
-        // whose skeleton outruns its fluid the most, and what put it there:
-        // the momentum/drag part HbyADs, the elastic face force, the
-        // pressure face force -- against the diagonal each is divided by.
-        {
-            const volVectorField vsF("vsF", fvc::reconstruct(FByADs));
-            const volVectorField vsP
-            (
-                "vsP", fvc::reconstruct(-aByADsf*snGradpSf)
-            );
-            const volScalarField ddtPhiS("ddtPhiS", fvc::ddt(phiSkel_));
-            const vectorField& vsI = Vs_.primitiveField();
-            const vectorField& uI = U.primitiveField();
-            label w = -1;
-            scalar worstSlip = -1;
-            forAll(indI, celli)
-            {
-                const bool network =
-                  refI[celli] > residualContent;
-                if (network && indI[celli] < 0.5)
-                {
-                    const scalar s = mag(vsI[celli] - uI[celli]);
-                    if (s > worstSlip) { worstSlip = s; w = celli; }
-                }
-            }
-            if (w >= 0)
-            {
-                Info<< "PHASE_CLOT_VS_SPLIT time=" << runTime.userTimeValue()
-                    << " x=" << mesh.C()[w].x() << " y=" << mesh.C()[w].y()
-                    << " ind=" << indI[w]
-                    << " thetaNetRef=" << refI[w]
-                    << " slip=" << worstSlip
-                    << " Vs=" << mag(vsI[w]) << " U=" << mag(uI[w])
-                    << " HbyADs=" << mag(HbyADs[w])
-                    << " elasticFace=" << mag(vsF[w])
-                    << " pressureFace=" << mag(vsP[w])
-                    << " Dblk=" << Dblk[w]
-                    << " As=" << Dblk[w] - Kd[w] - Kres[w]
-                    << " Kd=" << Kd[w] << " Kres=" << Kres[w]
-                    << " ddtPhiS=" << ddtPhiS[w]
-                    << " momentumForm=" << "phaseContinuity"
-                    << endl;
-
-                // S16 (red-team Change 3): the state of THIS cell -- G8's
-                // slip argmax -- so an exceedance can be classified: d* = 1
-                // is A1's release; d* < 1 with lambda1 < lc is the inherited
-                // intact tail; a large transport |dd| (PHASE_CLOT_S16) is a
-                // transported step. w is the deviatoric weight as the stress
-                // uses it under skeletonFloorBasis.
-                {
-                    const scalar dW = ruptured_[w];
-                    scalar dStarW = dW;
-                    {
-                        const scalar sW =
-                            thetaIntact_[w]
-                          + (thetaPending_[w] + thetaBroken_[w]);
-                        dStarW =
-                            sW > 0
-                          ? (thetaPending_[w] + thetaBroken_[w])/sW
-                          : 0.0;
-                    }
-                    const scalar l1W =
-                        sqrt(cmptMax(eigenValues(be_[w])));
-                    const scalar indW = indI[w];
-                    const scalar wUsed =
-                      max(indW, skeletonSolidFloor_)*(1.0 - dW);
-                    const bool floorBinds =
-                          indW < skeletonSolidFloor_;
-                    Info<< "PHASE_CLOT_S16_G8CELL time="
-                        << runTime.userTimeValue()
-                        << " x=" << mesh.C()[w].x()
-                        << " y=" << mesh.C()[w].y()
-                        << " slip=" << worstSlip
-                        << " d=" << dW
-                        << " dStar=" << dStarW
-                        << " lambda1=" << l1W
-                        << " ind=" << indW
-                        << " w=" << wUsed
-                        << " floorBinds=" << (floorBinds ? 1 : 0)
-                        << endl;
-                }
-                // S17b (06; 12 changes 5 and 7): the G8 cell's content,
-                // its four force parts along the slip, the wall-face term's
-                // projection on the slip (positive: the wall face AIDED the
-                // slip, so A3 lowers it), the age of its last slack event,
-                // and the slack CONTENT-SHARE PROXY (theta_P - theta_T)/
-                // (theta_I + theta_P): the slack fraction of the load-path
-                // content, a proxy for V1's tau lag, not the imported face
-                // traction (design section 8 g).
-                {
-                    const vector slipDir(vsI[w] - uI[w]);
-                    scalar parts[4];
-                    s17bForceParts(iAD11f, w, slipDir, parts);
-                    const scalar refW = refI[w];
-                    const scalar thW = thetaC_[w] + thetaH_[w];
-                    const scalar wallProj =
-                        tWallSlipTerm.valid()
-                      ? (tWallSlipTerm()[w] & (slipDir/max(mag(slipDir), vSmall)))
-                      : 0.0;
-                    const scalar p12 = thetaIntact_[w] + thetaPending_[w];
-                    const scalar slackShare =
-                        p12 > 0
-                      ? (thetaPending_[w] - thetaTaut_[w])/p12
-                      : 0.0;
-                    const scalar tSlack = s17bLastSlackTime_[w];
-                    const bool wallRow = [&]()
-                    {
-                        const labelUList& fc = mesh.cells()[w];
-                        forAll(fc, i)
-                        {
-                            const label f = fc[i];
-                            if (!mesh.isInternalFace(f))
-                            {
-                                const label pi = mesh.boundaryMesh().whichPatch(f);
-                                if (isA<wallFvPatch>(mesh.boundary()[pi]))
-                                {
-                                    return true;
-                                }
-                            }
-                        }
-                        return false;
-                    }();
-                    Info<< "PHASE_CLOT_S17B_G8CELL time="
-                        << runTime.userTimeValue()
-                        << " x=" << mesh.C()[w].x()
-                        << " y=" << mesh.C()[w].y()
-                        << " slip=" << worstSlip
-                        << " thetaByRef=" << (refW > 0 ? thW/refW : -1.0)
-                        // S18 G: the deposited occupancy thetaNetRef/phi0
-                        // (amendment c's theta/ref test is replaced by it)
-                        << " occupancy=" << refW/skeletonVolumeFraction_
-                        << " VsInd=" << mag(vsI[w])*indI[w]
-                        << " devIntact=" << parts[0]
-                        << " devPending=" << parts[1]
-                        << " pressIntact=" << parts[2]
-                        << " pressFrozen=" << parts[3]
-                        << " wallRow=" << (wallRow ? 1 : 0)
-                        << " wallFaceProj=" << wallProj
-                        << " slackAge=" << (tSlack >= 0 ? runTime.value() - tSlack : -1.0)
-                        << " slackContentShare=" << slackShare
-                        << endl;
-                }
-            }
-            else
-            {
-                Info<< "PHASE_CLOT_VS_SPLIT time=" << runTime.userTimeValue()
-                    << " noDiluteNetworkCell" << endl;
-                {
-                    Info<< "PHASE_CLOT_S16_G8CELL time="
-                        << runTime.userTimeValue()
-                        << " noDiluteNetworkCell" << endl;
-                }
-            }
-        }
-
-        // (2) THE FASTEST SKELETON FACE. The clot-surface failure of the
-        // cell-interpolated inverse is a FACE speed, invisible in any cell
-        // field; this is where it would show.
-        {
-            const scalarField& fS = phiSkelOwn_.primitiveField();
-            const scalarField& mSf = mesh.magSf().primitiveField();
-            label fw = -1;
-            scalar fMax = 0;
-            forAll(fS, facei)
-            {
-                const scalar v = mag(fS[facei])/mSf[facei];
-                if (v > fMax) { fMax = v; fw = facei; }
-            }
-            Info<< "PHASE_CLOT_FACE_SKELETON time="
-                << runTime.userTimeValue()
-                << " maxFaceVs=" << fMax
-                << " x=" << (fw >= 0 ? mesh.Cf()[fw].x() : 0)
-                << " y=" << (fw >= 0 ? mesh.Cf()[fw].y() : 0)
-                << " maxU=" << gMax(mag(U.primitiveField()))
-                << " blockFaceInverse=" << "faceAssembled" << endl;
-        }
-
-        // (3) COMPACTION STRIPES, VOIDS, THE FRINGE, AND THE NETWORK
-        // PRESSURE'S OWN STABILITY NUMBER. Only where the deposited reference
-        // defines them.
-        {
-            const volScalarField argF(networkPressureArgument());
-            const volScalarField hp
-            (
-                "argHighPass", argF - fvc::average(fvc::interpolate(argF))
-            );
-            const scalarField& aI = argF.primitiveField();
-            const scalarField& hI = hp.primitiveField();
-            const vectorField& vsI = Vs_.primitiveField();
-            const scalar phi0 = skeletonVolumeFraction_;
-
-            // The fringe: does the clot's diffuse edge keep elastic memory
-            // (be max eigenvalue above 1), and does it stay smooth (the
-            // content's own high-pass)? em52's fringe had be = I to 1.001
-            // and broke into grid-scale rows.
-            const volScalarField thetaAll("thetaAll", thetaC_ + thetaH_);
-            const volScalarField thp
-            (
-                "thetaHighPass",
-                thetaAll - fvc::average(fvc::interpolate(thetaAll))
-            );
-            const scalarField& tI = thp.primitiveField();
-            const symmTensorField& bI = be_.primitiveField();
-            scalar fLam = 0, fT2 = 0;
-
-            scalar s2 = 0, hMax = 0, fSum = 0, bSum = 0;
-            label nIn = 0, nVoid = 0, nF = 0, nB = 0;
-            forAll(aI, celli)
-            {
-                if (refI[celli] > 0.9*phi0)
-                {
-                    s2 += sqr(hI[celli]);
-                    hMax = max(hMax, mag(hI[celli]));
-                    ++nIn;
-                }
-                if (refI[celli] > 0.4*phi0 && aI[celli] < 0.1) { ++nVoid; }
-                if (indI[celli] > 0.02 && indI[celli] < 0.3
-                 && refI[celli] > residualContent)
-                {
-                    fSum += mag(vsI[celli]); ++nF;
-                    fLam += cmptMax(eigenValues(bI[celli]));
-                    fT2 += sqr(tI[celli]);
-                }
-                if (indI[celli] > 0.9) { bSum += mag(vsI[celli]); ++nB; }
-            }
-            reduce(s2, sumOp<scalar>()); reduce(hMax, maxOp<scalar>());
-            reduce(nIn, sumOp<label>()); reduce(nVoid, sumOp<label>());
-            reduce(fSum, sumOp<scalar>()); reduce(nF, sumOp<label>());
-            reduce(bSum, sumOp<scalar>()); reduce(nB, sumOp<label>());
-            reduce(fLam, sumOp<scalar>()); reduce(fT2, sumOp<scalar>());
-            const scalar fMean = nF ? fSum/nF : 0;
-            const scalar bMean = nB ? bSum/nB : 0;
-
-            // THE EXPLICIT STABILITY NUMBERS, D*dt/h^2, of the two elastic
-            // terms that act explicitly on the skeleton, each against the
-            // diagonal the block actually inverted (iAD11: inertia, drag and
-            // the BSD stabiliser), h from the cell's closest neighbour.
-            //   network: D = phi_s*iAD11*dPi/da/rho, the compact phase
-            //     pressure (convexExcess, where dPi/da has a closed form);
-            //   elastic: D = w*gD*G*iAD11/rho, the deviatoric partial
-            //     stiffness -- measured only where network was deposited,
-            //     because elsewhere be relaxes to I in ~1 us and there is no
-            //     explicit elastic mode to bound. Under beRelaxBasis
-            //     networkAbsent the clot's diffuse edge keeps its strain for
-            //     the first time, and this is the number that says whether
-            //     that edge is explicitly stable at this dt.
-            // The larger of the two, per unit dt, is what maxDeltaT() bounds.
-            scalar nuMax = 0, nuElMax = 0;
-            {
-                scalarField maxDC(mesh.nCells(), 0.0);
-                const scalarField& dc = mesh.deltaCoeffs().primitiveField();
-                const labelUList& own = mesh.owner();
-                const labelUList& nei = mesh.neighbour();
-                forAll(dc, facei)
-                {
-                    maxDC[own[facei]] = max(maxDC[own[facei]], dc[facei]);
-                    maxDC[nei[facei]] = max(maxDC[nei[facei]], dc[facei]);
-                }
-                const scalarField& GI = GField_.primitiveField();
-                const scalarField& DgI = Dg_.primitiveField();
-                const scalarField& phiSI = phiSkel_.primitiveField();
-                const scalarField& iA = iAD11.primitiveField();
-                const scalar pm = networkPole();
-                const scalar dt = runTime.deltaTValue();
-                const scalar rhoV = rho_.value();
-                const volScalarField intactF(intactFraction());
-                const scalarField& intactI = intactF.primitiveField();
-                const symmTensorField& beI = be_.primitiveField();
-                // S16w: the weight THIS site used, per cell; recorded after
-                // the loop. Cells outside the deposited network do not enter
-                // the bound, and they carry the same formula, so they are
-                // filled with it and cannot hide a defect in the ones that do.
-                scalarField wSite(aI.size(), 0.0);
-                scalar dampedStiffMax = 0;
-                // S17 A (design 2A, docket 10): the stiffness per unit weight
-                // is [(thI/S) stiff + (thP/S)(lf^2 - 1/lf)]/(1 - d), so the
-                // number is max(ind, floor)[(thI/S) stiff + (thP/S)(lf^2 -
-                // 1/lf)]. kSite is what THIS site used (S17split, site 2);
-                // cells outside the bound carry the same formula.
-                tmp<volScalarField> tKeff;
-                scalarField kSite;
-                {
-                    tKeff = mixedTangentStiffness();
-                    kSite = tKeff().primitiveField();
-                }
-                forAll(aI, celli)
-                {
-                    const scalar gDc = sqr(1.0 - DgI[celli]) + etaRes_;
-                    const scalar h2 = sqr(maxDC[celli]);
-                    {
-                        wSite[celli] =
-                          max(indI[celli], skeletonSolidFloor_)
-                           *intactI[celli];
-                    }
-                    if (refI[celli] > residualContent)
-                    {
-                        // S14: the INTACT network's occupancy, as the stress
-                        // uses it; and under elasticStabilityStiffness
-                        // tangent, the incremental stiffness of G*dev(be)
-                        // along its principal stretch rather than G. At
-                        // be = I that is 4/3 G; stretched it grows ~b1. em58
-                        // (run 20260923-204553) blew up with this number at
-                        // 0.087 in the G form and 1.25 in the tangent form.
-                        // S16 B: the weight is wSite, built above per
-                        // skeletonFloorBasis (intactWeight: the shipped
-                        // max(ind*(1 - d), floor), unchanged).
-                        const scalar w = wSite[celli];
-                        scalar stiff = 1.0;
-                        {
-                            const vector ev(eigenValues(beI[celli]));
-                            const scalar b1 = cmptMax(ev);
-                            const scalar bRest = ev.x() + ev.y() + ev.z() - b1;
-                            stiff = (8.0/9.0)*b1 + (2.0/9.0)*bRest;
-                        }
-                        // H-A1n's falsifier (design section 6): the damaged
-                        // tangent (1 - d)*stiff, whatever the weight.
-                        dampedStiffMax =
-                            max(dampedStiffMax, intactI[celli]*stiff);
-                        // S17 A: the stiffness per unit weight this site
-                        // uses, recorded (after H-A1n above read the raw
-                        // intact tangent).
-                        {
-                            stiff = tKeff()[celli];
-                            kSite[celli] = stiff;
-                        }
-                        const scalar Del =
-                            w*gDc*stiff*GI[celli]*iA[celli]/rhoV;
-                        nuElMax = max(nuElMax, Del*dt*h2);
-                    }
-                    {
-                        const scalar a = aI[celli];
-                        const scalar Kn = networkPressureCoeff_*gDc*GI[celli];
-                        const scalar dpda =
-                            Kn*(pm - phi0)*(sqr(a - phi0) + phi0*(pm - phi0))
-                           /sqr(a*(pm - a));
-                        // The SAME weight networkPartialPressure() applies,
-                        // or the bound would read the force it no longer is.
-                        const scalar wPi =
-                            networkPressureWeight_ == "depositedOccupancy"
-                          ? refI[celli]/phi0
-                          : min(1.0, refI[celli]/residualContent);
-                        // S18 C (R2b): d(w p)/da with w = presence
-                        // theta/ref and da = dtheta: presence [(theta/ref)
-                        // dp/da + p/ref] (numerics 10's slope w dp + p dw).
-                        // Fix 25d: this loop runs over EVERY cell; in the
-                        // lumen thetaNetRef = 0 and the unguarded form
-                        // divided by it (batch 60, SIGFPE on step 1).
-                        // networkPressureKernel::contentRatioSlope is 0
-                        // where ref = 0 BY CONSTRUCTION: no network was
-                        // deposited, presence w p is identically 0, so its
-                        // slope is exactly 0 -- not a clamp.
-                        scalar slopeA = wPi*dpda;
-                        if (networkPressureWeight_ == "contentRatio")
-                        {
-                            const scalar thc = thetaC_[celli] + thetaH_[celli];
-                            const scalar pa =
-                                networkPressureKernel::convexExcessPressure
-                                (
-                                    Kn, pm, phi0, a
-                                );
-                            slopeA =
-                                wPi
-                               *networkPressureKernel::contentRatioSlope
-                                (
-                                    thc, refI[celli], dpda, pa
-                                );
-                        }
-                        const scalar D =
-                            phiSI[celli]*iA[celli]*slopeA/rhoV;
-                        nuMax = max(nuMax, D*dt*h2);
-                    }
-                }
-                reduce(nuMax, maxOp<scalar>());
-                reduce(nuElMax, maxOp<scalar>());
-
-                // For maxDeltaT(): the binding number per unit dt. S17 C
-                // (design 2C): under implicitTangent the elastic number
-                // leaves the rate -- the pair carries the tangent implicitly
-                // -- and nuNet <= 0.2 and the wave CFL stay. The elastic
-                // number is still measured and printed.
-                explicitDiffusionRate_ = max(nuMax, nuElMax)/max(dt, vSmall);
-                {
-                    explicitDiffusionRate_ = nuMax/max(dt, vSmall);
-                }
-
-                // S16: the third weight site, and H-A1n's number.
-                recordStressWeight(wSite, 2);
-                {
-                    recordStiffnessSplit(kSite);
-                }
-                reduce(dampedStiffMax, maxOp<scalar>());
-                s16DampedStiffMax_ = max(s16DampedStiffMax_, dampedStiffMax);
-            }
-
-            Info<< "PHASE_CLOT_STRIPES time=" << runTime.userTimeValue()
-                << " argHighPassRms=" << (nIn ? sqrt(s2/nIn) : 0)
-                << " argHighPassMax=" << hMax
-                << " interiorCells=" << nIn
-                << " voidCells=" << nVoid
-                << " fringeCells=" << nF
-                << " fringeOverBodySpeed=" << (bMean > 0 ? fMean/bMean : 0)
-                << " fringeBeLambdaMaxMean=" << (nF ? fLam/nF : 0)
-                << " fringeThetaHighPassRms=" << (nF ? sqrt(fT2/nF) : 0)
-                << " networkDiffusionNumberMax=" << nuMax
-                << " elasticDiffusionNumberMax=" << nuElMax
-                << endl;
-
-            // S16 (design section 6), once all three weight sites and the
-            // rupture law have run this step. Read by assess_case.py:
-            // G12r (lawReleaseMax <= 1.001 r/(1 + r), r on this line), S16w
-            // (weightAbsDevMax = 0 with weightSites = 7, two-sided), S16m
-            // (mirrorDevMax <= 1e-12), W-dd (deltaDMax), H-A1n
-            // (dampedStiffMax), and the R4 partition diagnostics: its
-            // minimum component, the cells holding a subnormal component,
-            // C+'s mu (min, mean) and donor fraction, and max|sum P - theta|
-            // (absolute; partitionSumDevMax is the same relative to max
-            // theta, the WATCH).
-            {
-                scalar sumDev = -1, sumDevAbs = -1, pMin = -1;
-                label nSub = -1;
-                {
-                    const scalarField& pI = thetaIntact_.primitiveField();
-                    const scalarField& pP = thetaPending_.primitiveField();
-                    const scalarField& pB = thetaBroken_.primitiveField();
-                    const scalarField& tC = thetaC_.primitiveField();
-                    const scalarField& tH = thetaH_.primitiveField();
-                    const scalar tinyP = std::numeric_limits<scalar>::min();
-                    scalar dev = 0, thMax = 0;
-                    pMin = great;
-                    nSub = 0;
-                    forAll(pI, celli)
-                    {
-                        const scalar th = tC[celli] + tH[celli];
-                        thMax = max(thMax, th);
-                        dev = max
-                        (
-                            dev,
-                            mag(pI[celli] + (pP[celli] + pB[celli]) - th)
-                        );
-                        pMin = min(pMin, min(pI[celli], min(pP[celli], pB[celli])));
-                        const scalar m3[3] = {pI[celli], pP[celli], pB[celli]};
-                        bool sub = false;
-                        for (label k = 0; k < 3; ++k)
-                        {
-                            sub = sub || (m3[k] != 0 && mag(m3[k]) < tinyP);
-                        }
-                        if (sub) { ++nSub; }
-                    }
-                    reduce(dev, maxOp<scalar>());
-                    reduce(thMax, maxOp<scalar>());
-                    reduce(pMin, minOp<scalar>());
-                    reduce(nSub, sumOp<label>());
-                    sumDevAbs = dev;
-                    sumDev = thMax > 0 ? dev/thMax : 0;
-                }
-                Info<< "PHASE_CLOT_S16 time=" << runTime.userTimeValue()
-                    << " r=" << s16LawRate_
-                    << " lawReleaseMax=" << s16LawReleaseMax_
-                    << " lawReleaseBound="
-                    << s16LawRate_/(1.0 + s16LawRate_)
-                    << " pendingMax=" << s16PendingMax_
-                    << " deltaDMax=" << s16DeltaDMax_
-                    << " dampedStiffMax=" << s16DampedStiffMax_
-                    << " weightAbsDevMax=" << s16WeightAbsDevMax_
-                    << " weightSites=" << s16WeightSites_
-                    << " mirrorDevMax=" << s16MirrorDevMax_
-                    << " partitionMin=" << pMin
-                    << " partitionSubnormalCells=" << nSub
-                    << " muMin=" << s16MuMin_
-                    << " muMean=" << s16MuMean_
-                    << " foutMax=" << s16FoutMax_
-                    << " partitionSumDevAbs=" << sumDevAbs
-                    << " partitionSumDevMax=" << sumDev
-                    << endl;
-            }
-
-            // S17 (design section 6), once per step, after the law, the
-            // rotation, P-LS and all three stress sites have run. Read by
-            // assess_case.py: G-tr (transferB1Max <= 1.05), G-rot
-            // (rotRatioMedian 1 +- 0.001 over cells with |L|dt <= 1e-3,
-            // rotCells of them; NOT-EVALUABLE where rotCells = 0; the
-            // median |L|dt of all candidates in rotLdtMedian), G-eig
-            // (eigRelMax <= 1e-12), G-uni (uniUp = 0), G-proj (projRaised
-            // = 0), S17split (splitDevMax0/1/2 = 0 with splitSites = 7), P2
-            // (p2Max <= 1.05), W2 (w2Max), W1 (w1MaxDeg, w1Over5, w1Over10).
-            {
-                scalar p2Max = 0, w2Max = 0, w1Max = 0;
-                label w1Over5 = 0, w1Over10 = 0, nPend = 0, nMixed = 0;
-                {
-                    const scalar lc = networkCriticalStretch_;
-                    const scalar sc = sqr(lc) - 1.0/sqr(lc);
-                    const scalarField& pI = thetaIntact_.primitiveField();
-                    const scalarField& pP = thetaPending_.primitiveField();
-                    const scalarField& pB = thetaBroken_.primitiveField();
-                    const scalarField& lI = pendingStretch_.primitiveField();
-                    const vectorField& nI = pendingAxis_.primitiveField();
-                    const symmTensorField& beI = be_.primitiveField();
-                    const volScalarField indS(phaseIndicator());
-                    const scalarField& indSI = indS.primitiveField();
-                    // S17b: the fibre's carrier (theta_T under V1), W2 read
-                    // only where it is >= fibreReadMin() (A2).
-                    const scalarField& pCS = fibreCarrier().primitiveField();
-                    const scalar readMinS = fibreReadMin();
-                    forAll(pP, celli)
-                    {
-                        if (!(pCS[celli] > 0))
-                        {
-                            continue;
-                        }
-                        scalar aI, aP, omd;
-                        fibreReleaseKernel::sharesCarrier
-                        (
-                            pI[celli], pP[celli], pB[celli], pCS[celli],
-                            aI, aP, omd
-                        );
-                        const symmTensor& b = beI[celli];
-                        double Bb[3][3] =
-                        {
-                            {b.xx(), b.xy(), b.xz()},
-                            {b.xy(), b.yy(), b.yz()},
-                            {b.xz(), b.yz(), b.zz()}
-                        };
-                        double ev[3], V[3][3];
-                        fibreReleaseKernel::eigSym(Bb, ev, V);
-                        const scalar T =
-                            fibreReleaseKernel::fibreTension(lI[celli]);
-                        if (pCS[celli] >= readMinS)
-                        {
-                            w2Max = max(w2Max, T/sc);
-                        }
-                        if (indSI[celli] >= 1e-4)
-                        {
-                            ++nPend;
-                            // 03's measure, split: the intact share at
-                            // its own stretch, the pending share its fibre.
-                            const scalar sCell =
-                                aI*(ev[0] - 1.0/ev[0]) + aP*T;
-                            p2Max = max(p2Max, sCell/sc);
-                        }
-                        if (aP >= 0.5 && ev[0] > 1.1*ev[1])
-                        {
-                            ++nMixed;
-                            // the axis angle in [0, 90] deg, as atan2 of
-                            // |n x v| and |n . v| (no acos domain issue)
-                            const vector v(V[0][0], V[1][0], V[2][0]);
-                            const scalar ang = radToDeg
-                            (
-                                atan2
-                                (
-                                    mag(nI[celli] ^ v),
-                                    mag(nI[celli] & v)
-                                )
-                            );
-                            w1Max = max(w1Max, ang);
-                            if (ang > 5) { ++w1Over5; }
-                            if (ang > 10) { ++w1Over10; }
-                        }
-                    }
-                    reduce(p2Max, maxOp<scalar>());
-                    reduce(w2Max, maxOp<scalar>());
-                    reduce(w1Max, maxOp<scalar>());
-                    reduce(w1Over5, sumOp<label>());
-                    reduce(w1Over10, sumOp<label>());
-                    reduce(nPend, sumOp<label>());
-                    reduce(nMixed, sumOp<label>());
-                }
-                Info<< "PHASE_CLOT_S17 time=" << runTime.userTimeValue()
-                    << " step=" << runTime.timeIndex()
-                    << " deltaT=" << runTime.deltaTValue()
-                    << " transferB1Max=" << s17TransferB1Max_
-                    << " transfers=" << s17Transfers_
-                    << " resetCells=" << s17ResetCells_
-                    << " rotRatioMedian=" << s17RotRatioMedian_
-                    << " rotCells=" << s17RotCells_
-                    << " rotLdtMedian=" << s17RotLdtMedian_
-                    << " rotCandidates=" << s17RotCandidates_
-                    << " eigRelMax=" << s17EigRelMax_
-                    << " uniUp=" << s17UniUp_
-                    << " projCount=" << s17ProjCount_
-                    << " projRaised=" << s17ProjRaised_
-                    << " projExcessMax=" << s17ProjExcessMax_
-                    << " projTies=" << s17ProjTies_
-                    << " splitDevMax0=" << s17SplitDevMax_[0]
-                    << " splitDevMax1=" << s17SplitDevMax_[1]
-                    << " splitDevMax2=" << s17SplitDevMax_[2]
-                    << " splitSites=" << s17SplitSites_
-                    << " pendingCells=" << nPend
-                    << " p2Max=" << p2Max
-                    << " w2Max=" << w2Max
-                    << " mixedCells=" << nMixed
-                    << " w1MaxDeg=" << w1Max
-                    << " w1Over5=" << w1Over5
-                    << " w1Over10=" << w1Over10
-                    << " pendingPressureMax=" << s17PendingPressureMax_
-                    << " elasticCoupling=implicitTangent"
-                    << " nuElMax=" << nuElMax
-                    << " nuNetMax=" << nuMax
-                    << endl;
-
-                // S17b (design section 2 "New logs"; 02, 05, 06, 08, 12).
-                {
-                    const scalarField& pIb = thetaIntact_.primitiveField();
-                    const scalarField& pPb = thetaPending_.primitiveField();
-                    const scalarField& pBb = thetaBroken_.primitiveField();
-                    const scalarField& pCb = fibreCarrier().primitiveField();
-                    const scalarField& tTb = thetaTaut_.primitiveField();
-                    const scalarField& lIb = pendingStretch_.primitiveField();
-                    const scalarField& qPb = thetaPendingP_.primitiveField();
-                    const vectorField& ccb = mesh.C().primitiveField();
-                    const scalarField& volb = mesh.V();
-                    // theta_T <= theta_P, exactly (V1)
-                    label tautAbove = 0;
-                    scalar tautAboveMax = 0;
-                    // min lf over the carrier, with its content, presence,
-                    // position and H-PA2's accumulators
-                    scalar minLf = great, minLfTh = 0, minLfPres = 0;
-                    vector minLfX(Zero);
-                    scalar minLfSum = 0, minLfSumMin = 0;
-                    // the slack content-share proxy of V1's tau lag
-                    // (section 8 g: a content share, not a face traction)
-                    scalar slackShareMax = 0;
-                    // |p_P|/|min(p_n,U, 0)| and the frozen tension's power
-                    const volScalarField pnU(networkPartialPressureUndamaged());
-                    const scalarField& pnUI = pnU.primitiveField();
-                    // div(Vs) of the skeleton's own flux: surfaceIntegrate,
-                    // which is what fvc::div of a surface field returns, with
-                    // no scheme lookup (default none)
-                    const tmp<volScalarField::Internal> tDivVs
-                    (
-                        fvc::surfaceIntegrate(phiSkelOwn_)
-                    );
-                    const scalarField& divVsI = tDivVs();
-                    scalar pPRatioMax = 0, frozenPower = 0;
-                    forAll(pPb, celli)
-                    {
-                        if (tTb[celli] > pPb[celli])
-                        {
-                            ++tautAbove;
-                            tautAboveMax =
-                                max(tautAboveMax, tTb[celli] - pPb[celli]);
-                        }
-                        const scalar S =
-                            pIb[celli] + (pPb[celli] + pBb[celli]);
-                        // S18 A: the power of the APPLIED frozen force --
-                        // the same frozenPressureShare the force takes, so
-                        // it is identically 0 under frozenPendingPressure
-                        // none (the conformance clause, design section 5).
-                        frozenPower -=
-                            fibreReleaseKernel::frozenPressureShare
-                            (
-                                qPb[celli], S, false
-                            )*divVsI[celli]*volb[celli];
-                        if (pIb[celli] + pPb[celli] > 0)
-                        {
-                            slackShareMax = max
-                            (
-                                slackShareMax,
-                                (pPb[celli] - tTb[celli])
-                               /(pIb[celli] + pPb[celli])
-                            );
-                        }
-                        if (!(pCb[celli] > 0))
-                        {
-                            continue;
-                        }
-                        if (lIb[celli] < minLf)
-                        {
-                            minLf = lIb[celli];
-                            minLfTh = pCb[celli];
-                            minLfPres =
-                                thetaNetRef_[celli]
-                               /(residualChi_*skeletonVolumeFraction_);
-                            minLfX = ccb[celli];
-                            minLfSum = s17bSumLnMu_[celli];
-                            minLfSumMin = s17bSumMinLnMu_[celli];
-                        }
-                        if
-                        (
-                            pCb[celli] >= std::numeric_limits<scalar>::min()
-                         && pnUI[celli] < 0
-                        )
-                        {
-                            pPRatioMax = max
-                            (
-                                pPRatioMax,
-                                mag(qPb[celli]/pCb[celli])/mag(pnUI[celli])
-                            );
-                        }
-                    }
-                    reduce(tautAbove, sumOp<label>());
-                    reduce(tautAboveMax, maxOp<scalar>());
-                    reduce(slackShareMax, maxOp<scalar>());
-                    reduce(pPRatioMax, maxOp<scalar>());
-                    reduce(frozenPower, sumOp<scalar>());
-                    // 08's counts: network cells below theta/ref 1/2, and
-                    // with an anti-restoring partial pressure, S = dPi/dtheta
-                    // < 0 at fixed shares (the shipped, presence-weighted
-                    // form: W p'(a) (1 on packing, aI on tension)).
-                    label halfCells = 0, sNeg = 0, netCells = 0;
-                    {
-                        const scalar phi0 = skeletonVolumeFraction_;
-                        const scalar pm = networkPole();
-                        const scalar resid = residualChi_*phi0;
-                        const scalarField& refb = thetaNetRef_.primitiveField();
-                        const scalarField& GIb = GField_.primitiveField();
-                        const scalarField& DgIb = Dg_.primitiveField();
-                        forAll(refb, celli)
-                        {
-                            if (!(refb[celli] > resid))
-                            {
-                                continue;
-                            }
-                            const scalar th = thetaC_[celli] + thetaH_[celli];
-                            if (th < 0.5*refb[celli]) { ++halfCells; }
-                            const scalar a = phi0 + th - refb[celli];
-                            const scalar gDc = sqr(1.0 - DgIb[celli]) + etaRes_;
-                            const scalar Kn = networkPressureCoeff_*gDc*GIb[celli];
-                            const scalar dpda =
-                                Kn*(pm - phi0)*(sqr(a - phi0) + phi0*(pm - phi0))
-                               /sqr(a*(pm - a));
-                            const scalar Wp =
-                                networkPressureWeight_ == "depositedOccupancy"
-                              ? refb[celli]/phi0
-                              : min(1.0, refb[celli]/resid);
-                            scalar aI = 1, aP = 0, omd = 1;
-                            fibreReleaseKernel::shares
-                            (
-                                pIb[celli], pPb[celli], pBb[celli], aI, aP, omd
-                            );
-                            // S18 C (R2b): the content weight's own slope
-                            // p/ref joins dp/da (08's S < 0, R2b's anti-
-                            // restoring share, section 5's watch)
-                            scalar dwp = dpda;
-                            if (networkPressureWeight_ == "contentRatio")
-                            {
-                                // the kernel the dt bound takes (fix 25d);
-                                // here refb > resid > 0 already
-                                const scalar pa =
-                                    networkPressureKernel::convexExcessPressure
-                                    (
-                                        Kn, pm, phi0, a
-                                    );
-                                dwp = networkPressureKernel::contentRatioSlope
-                                (
-                                    th, refb[celli], dpda, pa
-                                );
-                            }
-                            ++netCells;
-                            const scalar slope =
-                                Wp*dwp*(pnUI[celli] >= 0 ? 1.0 : aI);
-                            if (slope < 0) { ++sNeg; }
-                        }
-                    }
-                    reduce(halfCells, sumOp<label>());
-                    reduce(sNeg, sumOp<label>());
-                    reduce(netCells, sumOp<label>());
-                    Info<< "PHASE_CLOT_S17B time=" << runTime.userTimeValue()
-                        << " step=" << runTime.timeIndex()
-                        << " slackEvents=" << s17bSlackEvents_
-                        << " slackContent=" << s17bSlackContent_
-                        << " slackDdMax=" << s17bSlackDdMax_
-                        << " slackMuMax=" << s17bSlackMuMax_
-                        << " slackAtRest=" << s17bSlackAtRest_
-                        << " slackQpMax=" << s17bSlackQpMax_
-                        << " slackPreTMax=" << s17bSlackPreTMax_
-                        << " slackPreTRatioMax=" << s17bSlackPreTRatioMax_
-                        << " slackPreQpMax=" << s17bSlackPreQpMax_
-                        << " slackPreQpRatioMax=" << s17bSlackPreQpRatioMax_
-                        << " tautAboveCells=" << tautAbove
-                        << " tautAboveMax=" << tautAboveMax
-                        << " minLf=" << (minLf < great ? minLf : -1.0)
-                        << " minLfTheta=" << minLfTh
-                        << " minLfPresence=" << minLfPres
-                        << " minLfX=" << minLfX.x()
-                        << " minLfY=" << minLfX.y()
-                        << " minLfSumLnMu=" << minLfSum
-                        << " minLfSumMinLnMu=" << minLfSumMin
-                        << " maxLfTransport=" << s17bMaxLfTransport_
-                        << " maxLfRotation=" << s17bMaxLfRotation_
-                        << " maxLfLaw=" << s17bMaxLfLaw_
-                        << " projRaisedPresent=" << s17bProjRaisedPresent_
-                        << " projRaisedAbsent=" << s17bProjRaisedAbsent_
-                        << " thetaRefHalfCells=" << halfCells
-                        << " sNegCells=" << sNeg
-                        << " pPRatioMax=" << pPRatioMax
-                        << " frozenPower=" << frozenPower
-                        << " slackContentShareMax=" << slackShareMax
-                        << " fibreSlack=v1"
-                        << endl;
-
-                    // S18 F (design section 2 F; docket 03 D6): the
-                    // skeleton-carrier Courant number of this step, dt 0.5
-                    // max(sum|phi_s|/V), with its cell, beside the limit
-                    // maxDeltaT() computed (0.5/coRate; the step is carrier-
-                    // bound when deltaT reaches it); B's wall-patch split
-                    // departure (0 under split); the network-cell count
-                    // behind S17B's sNegCells (R2b's anti-restoring share).
-                    const scalarField sumPhiS
-                    (
-                        fvc::surfaceSum(mag(phiSkelOwn_))().primitiveField()
-                    );
-                    scalar coMax = -1;
-                    label coCell = -1;
-                    forAll(sumPhiS, celli)
-                    {
-                        const scalar co =
-                            0.5*runTime.deltaTValue()*sumPhiS[celli]
-                           /mesh.V()[celli];
-                        if (co > coMax)
-                        {
-                            coMax = co;
-                            coCell = celli;
-                        }
-                    }
-                    const vector coX
-                    (
-                        coCell >= 0 ? mesh.C()[coCell] : vector::zero
-                    );
-                    Info<< "PHASE_CLOT_S18 time=" << runTime.userTimeValue()
-                        << " step=" << runTime.timeIndex()
-                        << " deltaT=" << runTime.deltaTValue()
-                        << " carrierDtLimit=" << s18CarrierDtLimit_
-                        << " coSkel=" << coMax
-                        << " coSkelCell=" << coCell
-                        << " coSkelX=" << coX.x()
-                        << " coSkelY=" << coX.y()
-                        << " wallSplitDevMax=" << s18WallSplitDevMax_
-                        << " netCells=" << netCells
-                        << " sNegCells=" << sNeg
-                        << " frozenPower=" << frozenPower
-                        << " frozenPendingPressure=none"
-                        << " wallPatchSplit=" << "split"
-                        << " networkPressureWeight=" << networkPressureWeight_
-                        << " cplusOrder=shared"
-                        << endl;
-
-                    // S18p (design section 2): once per step, beside S18's
-                    // line; the network cells (thetaNetRef > 1e-4) and the
-                    // drained ones (theta/ref < 0.1, theta = thetaC +
-                    // thetaH) as probes/ce-drained-em76-vs-em72.py counts
-                    // them. ref > 1e-4 guards the quotient.
-                    if (projSiteLog_)
-                    {
-                        const scalarField& refN = thetaNetRef_.primitiveField();
-                        const scalarField& thCN = thetaC_.primitiveField();
-                        const scalarField& thHN = thetaH_.primitiveField();
-                        label s18pNet = 0, s18pDrained = 0;
-                        forAll(refN, celli)
-                        {
-                            if (refN[celli] > 1e-4)
-                            {
-                                ++s18pNet;
-                                if ((thCN[celli] + thHN[celli])/refN[celli] < 0.1)
-                                {
-                                    ++s18pDrained;
-                                }
-                            }
-                        }
-                        reduce(s18pNet, sumOp<label>());
-                        reduce(s18pDrained, sumOp<label>());
-                        const char* tag[2] = {"T", "P"};
-                        Info<< "PHASE_CLOT_S18P time=" << runTime.userTimeValue()
-                            << " step=" << runTime.timeIndex();
-                        for (label k = 0; k < 2; ++k)
-                        {
-                            Info<< " projCount" << tag[k] << "=" << s18pCount_[k]
-                                << " projRaised" << tag[k] << "=" << s18pRaised_[k]
-                                << " projRaisedPresent" << tag[k] << "="
-                                << s18pRaisedPresent_[k]
-                                << " projRaisedAbsent" << tag[k] << "="
-                                << s18pRaisedAbsent_[k]
-                                << " projExcessMax" << tag[k] << "="
-                                << s18pExcessMax_[k];
-                        }
-                        Info<< " networkCells=" << s18pNet
-                            << " drainedCells=" << s18pDrained
-                            << endl;
-                    }
-                }
-            }
-            {
-                writeS17SecondDifferences();
-            }
-        }
-    }
-
-    fvc::correctUf(Uf, U, phi, MRF);
-    fvc::makeRelative(phi, U);
+    solveBlockCoupledStep();
+    tUEqn.clear();
 }
 
 
@@ -15797,6 +13854,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
     // reads the solver's EXISTING matrices and fields into it and writes the
     // solution back. Nothing here is computed twice: K and Kres are the drag
     // fields themselves (section 5 (a); G7 kMatch = 0).
+    // S30 section 2.7: block= is all of this function.
+    const phaseClotScopeTimer blockTimer(tBlock_);
     volScalarField& p(p_);
     volVectorField& U(U_);
     surfaceScalarField& phi(phi_);
@@ -15882,9 +13941,24 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
     const volScalarField KresB("Kres", skeletonResidualDrag());
 
     // The explicit elastic force at time level n: face form, and its cell
-    // form as the Vs predictor reconstructs it.
+    // form, S32 2.2: the Gauss sum of the one face traction, the cell force
+    // of every site (skeletonElasticForceCell()).
     const surfaceScalarField fSigmaEB(skeletonElasticForceFlux());
-    const volVectorField FelB("FelB", fvc::reconstruct(fSigmaEB));
+    const volVectorField FelB("FelB", skeletonElasticForceCell());
+    // S32 2.6: the face values FelB is the Gauss sum of, at the same level,
+    // for PHASE_CLOT_S31 (the patch tractions, the wall's s_b - P_b).
+    surfaceScalarField gapS31
+    (
+        IOobject
+        (
+            "wallGapS31", mesh.time().name(), mesh,
+            IOobject::NO_READ, IOobject::NO_WRITE, false
+        ),
+        mesh,
+        dimensionedScalar(dimPressure, 0)
+    );
+    tmp<surfaceScalarField> tPfS31;
+    const surfaceSymmTensorField sigS31(skeletonFaceStress(&gapS31, &tPfS31));
 
     // THE SHIPPED isSkel (correctPressureTwoVelocity, residualChi > 0:
     // ind >= residualChi/2, else phi_s >= residualPhiS/2).
@@ -16020,8 +14094,9 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
     );
     if (coef.r3)
     {
-        std::vector<blockCoupled::LsqRow> lsqA;
-        if (!blockCoupled::lsqRows(bm, lsqA))
+        // S30 section 2.8: the stencil depends on the mesh only; computed at
+        // the first block step and kept (blockLsq_), passed to solveStep.
+        if (blockLsq_.empty() && !blockCoupled::lsqRows(bm, blockLsq_))
         {
             FatalErrorInFunction
                 << "networkViscosity kelvinVoigt: a cell lacks two independent "
@@ -16029,7 +14104,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
                 << "12)." << exit(FatalError);
         }
         std::vector<double> dAs;
-        blockCoupled::r3AsDiagonal(bm, coef, lsqA, dAs);
+        blockCoupled::r3AsDiagonal(bm, coef, blockLsq_, dAs);
         forAll(r3AsB, i)
         {
             r3AsB[i] = dAs[i];
@@ -16569,7 +14644,11 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
     blockCoupled::Step st;
     if (pardisoB)
     {
-        blockCoupled::solveStep(bm, coef, nNonOrth, x0, blockPardiso_(), st);
+        blockCoupled::solveStep
+        (
+            bm, coef, nNonOrth, x0, blockPardiso_(), st, blockLsq_,
+            blockPattern_
+        );
     }
     else
     {
@@ -16577,8 +14656,12 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
         {
             blockLU_.reset(new blockCoupled::UmfpackLU());
         }
-        blockCoupled::solveStep(bm, coef, nNonOrth, x0, blockLU_(), st);
+        blockCoupled::solveStep
+        (
+            bm, coef, nNonOrth, x0, blockLU_(), st, blockLsq_, blockPattern_
+        );
     }
+    tBlockAssemble_ += st.tAssemble;
     // S22 sections 2.8 and 4: any PARDISO error, and any perturbed pivot,
     // is refused; iparm 15-17 and the matrix in place of UMFPACK's
     // estimates.
@@ -16606,8 +14689,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
             << "back-substitution, -1 release; oneMKL's pardiso errors are "
             << "-1 to -15; the matrix checker, iparm 27, runs on the first "
             << "analysis and reports an unsorted or invalid CSR there. Stage "
-            << "4 is the setup: -1000 a cell without two independent "
-            << "neighbours for R3, -1001 a non-zero R3 boundary weight). "
+            << "4 is the setup: -1000 an R3 stencil not given for every "
+            << "cell, -1001 a non-zero R3 boundary weight). "
             << "Any error other than 0 is refused (S22 sections 2.8, 4)."
             << " The matrix: n=" << st.n << " nnz=" << st.nnz
             << " rowSumMin=" << st.rowSumMin << " rowSumMax=" << st.rowSumMax
@@ -16621,8 +14704,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
         FatalErrorInFunction
             << "momentumPressureCoupling blockCoupled: UMFPACK status "
             << st.status << " at stage " << st.stage << " (1 symbolic, 2 "
-            << "numeric, 3 solve, 4 setup: -1000 a cell without two "
-            << "independent neighbours for R3, -1001 a non-zero R3 boundary "
+            << "numeric, 3 solve, 4 setup: -1000 an R3 stencil not given "
+            << "for every cell, -1001 a non-zero R3 boundary "
             << "weight). Any status other than UMFPACK_OK, the singular-"
             << "matrix warning included, is refused (S19 section 2)."
             << " The matrix (S19a section 2.4): n=" << st.n
@@ -16833,15 +14916,13 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
             << maxesB.str().c_str();
         if (coef.r3)
         {
-            std::vector<blockCoupled::LsqRow> lsq;
-            blockCoupled::lsqRows(bm, lsq);
             std::vector<double> vx(nC), vy(nC), fx, fy;
             for (label i = 0; i < nC; ++i)
             {
                 vx[i] = Vs_[i].x();
                 vy[i] = Vs_[i].y();
             }
-            blockCoupled::r3Force(bm, coef, lsq, vx, vy, fx, fy);
+            blockCoupled::r3Force(bm, coef, blockLsq_, vx, vy, fx, fy);
             scalar r3Power = 0, r3ForceMax = 0, dragMax = 0;
             for (label i = 0; i < nC; ++i)
             {
@@ -16862,6 +14943,28 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
                 << gMax(GField_.primitiveField())*networkViscosityTau_
                   /skeletonVolumeFraction_;
         }
+        // S30 section 2.9: the pattern set, the kept analysis and its redo,
+        // the two back-substitutions' refinement, dt over the dt of the last
+        // analysis.
+        if (st.analysed)
+        {
+            blockDtAnalysis_ = runTime.deltaTValue();
+        }
+        const scalar dtSinceAnalysis =
+            blockDtAnalysis_ > 0
+          ? runTime.deltaTValue()/blockDtAnalysis_
+          : runTime.deltaTValue();
+        Info<< " patternCells=" << st.patternCells
+            << " patternBand=" << st.patternBand
+            << " patternEliminated=" << st.patternEliminated
+            << " patternRebuilds=" << label(blockPattern_.rebuilds)
+            << " staleRedo=" << label(blockPattern_.staleRedos)
+            << " staleRedoCause=" << st.staleRedoCause
+            << " keptPerturbed=" << st.keptPerturbed
+            << " bandUnitRows=" << st.bandUnitRows
+            << " irFirst=" << st.irFirst
+            << " irFinal=" << st.irFinal
+            << " dtSinceAnalysis=" << dtSinceAnalysis;
         Info<< endl;
     }
 
@@ -17156,15 +15259,13 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
             wKres = KresS[wS]*slipW;
             if (coef.r3)
             {
-                std::vector<blockCoupled::LsqRow> lsqS;
-                blockCoupled::lsqRows(bm, lsqS);
                 std::vector<double> vxS(nC), vyS(nC), fxS, fyS;
                 for (label i = 0; i < nC; ++i)
                 {
                     vxS[i] = Vs_[i].x();
                     vyS[i] = Vs_[i].y();
                 }
-                blockCoupled::r3Force(bm, coef, lsqS, vxS, vyS, fxS, fyS);
+                blockCoupled::r3Force(bm, coef, blockLsq_, vxS, vyS, fxS, fyS);
                 wR3 = sqrt(sqr(fxS[wS]) + sqr(fyS[wS]))/mesh.V()[wS];
             }
             forAll(mesh.boundary(), patchi)
@@ -17284,38 +15385,330 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
         s23F1WCells_[1] = -1;
         s23F1WZeroOcc_ = 0;
     }
-}
 
-
-void Foam::solvers::phaseClotAxisymmetricFluid::correctPressure()
-{
-    // THE CONTROL ARM IS THE BASE CODE ITSELF, NOT A COPY OF IT.
-    //
-    // elasticForce_ is only valid when faceConsistentElasticForce_ is on AND
-    // the Eulerian branch of momentumPredictor() ran, so every other child --
-    // and the rigid v2 path, and the partitioned path -- reaches exactly the
-    // implementation it reached before this function existed. Re-typing the
-    // base as the control is how an A/B silently acquires a second variable.
-    // THE COUPLED TWO-VELOCITY SOLVE TAKES PRECEDENCE, and it is selected by
-    // the validity of tVsEqn -- set on exactly one branch of
-    // momentumPredictor(), cleared everywhere else -- for the same reason
-    // elasticForce_ selects the face-consistent path below: a switch read from
-    // the dictionary would not know whether the matrix was actually built.
-    if (tVsEqn.valid())
+    // ---- S32 2.6 (design 2026-11-16-S32 rev. 2; S31 2.4): PHASE_CLOT_S31,
+    // ONE LINE PER STEP. The applied cell force is FelB; its deviatoric part
+    // is FelB - G_Pi and its pressure part FelB - D, with D and G_Pi the
+    // Gauss sums of the face values FelB was built from (sigS31, P_f), so
+    // every residual is formed from the array handed to the kernel. The
+    // residuals are over ALL cells against the patch faces' tractions (zero
+    // by telescoping: the wiring guard for one shared face value; the
+    // executable specification, docket probes/na03_series.py, sums them
+    // so); edgeLeak is the same over the solved body B against B's patch
+    // faces (logged, not gated). Every quotient goes through a kernel guard:
+    // a zero |FpBody| or max|U| prints "skip", an empty population "none",
+    // a cell with K + Kres not > 0 is counted (tornLeakZeroK).
     {
-        correctPressureTwoVelocity();
-        return;
-    }
+        const scalar rhoS31 = rho_.value();
+        // FpBody's population: theta/phi0 >= 0.5 and phi_s > 1e-3 (S31 2.4)
+        const scalar bodyThetaS31 = 0.5;
+        const scalar bodyPhiSS31 = 1e-3;
+        const scalar nearEmptyS31 = 0.02;
+        const surfaceScalarField& PfS31 = tPfS31();
+        const volVectorField GPiS31
+        (
+            "GPiS31",
+            -fvc::surfaceIntegrateExtrapolate(mesh.Sf()*PfS31)/rho_
+        );
+        const volVectorField DS31
+        (
+            "DS31",
+            fvc::surfaceIntegrateExtrapolate(mesh.Sf() & sigS31)/rho_
+        );
+        const volVectorField gradPS31(fvc::grad(p_));
+        const volScalarField PiS31(networkPartialPressure());
+        boolList tornS31;
+        scalarField sTornS31;
+        tornNetworkCells(tornS31, sTornS31);
+        const labelUList& ownS31 = mesh.owner();
+        const labelUList& neiS31 = mesh.neighbour();
+        // cells touching a torn face (T itself included)
+        boolList touchS31(tornS31);
+        forAll(ownS31, facei)
+        {
+            if (tornS31[ownS31[facei]] || tornS31[neiS31[facei]])
+            {
+                touchS31[ownS31[facei]] = true;
+                touchS31[neiS31[facei]] = true;
+            }
+        }
+        const scalarField& VS31 = mesh.V();
+        const scalarField& thCS31 = thetaC_.primitiveField();
+        const scalarField& thHS31 = thetaH_.primitiveField();
+        const scalarField& phiSS31 = phiSkel_.primitiveField();
+        const scalar phi0S31 = skeletonVolumeFraction_;
 
-    {
-        incompressibleFluid::correctPressure();
-        return;
+        vector FpS31(Zero), RdevS31(Zero), RpiS31(Zero), RallS31(Zero);
+        vector RedgeS31(Zero);
+        scalar maxUS31 = 0;
+        for (label i = 0; i < nC; ++i)
+        {
+            maxUS31 = max(maxUS31, mag(U[i]));
+            const vector dev = FelB[i] - GPiS31[i];
+            const vector pi = FelB[i] - DS31[i];
+            RdevS31 += VS31[i]*dev;
+            RpiS31 += VS31[i]*pi;
+            RallS31 += VS31[i]*FelB[i];
+            if (isSkelB[i] > 0.5)
+            {
+                RedgeS31 += VS31[i]*FelB[i];
+            }
+            if
+            (
+                (thCS31[i] + thHS31[i])/phi0S31 >= bodyThetaS31
+             && phiSS31[i] > bodyPhiSS31
+            )
+            {
+                FpS31 -= VS31[i]*gradPS31[i];
+            }
+        }
+        // the patch faces' tractions; the wall faces of B
+        label wallContactS31 = 0, wallOpenS31 = 0, wallTensileS31 = 0;
+        label wallSwitchedS31 = 0, wallBS31 = 0;
+        scalar wallTensionS31 = -great, wallJumpS31 = 0, wallPiS31 = 0;
+        const bool switchNow = s32WallIndex_ == runTime.timeIndex();
+        const bool switchPrev =
+            switchNow
+         && s32WallPrevIndex_ == runTime.timeIndex() - 1
+         && s32WallClosedPrev_.size() == s32WallClosed_.size();
+        label kS31 = 0;
+        forAll(mesh.boundary(), patchi)
+        {
+            const fvPatch& pp = mesh.boundary()[patchi];
+            const labelUList& fc = pp.faceCells();
+            const vectorField& SfP = mesh.Sf().boundaryField()[patchi];
+            const symmTensorField& sigP = sigS31.boundaryField()[patchi];
+            const scalarField& PfP = PfS31.boundaryField()[patchi];
+            forAll(SfP, facei)
+            {
+                const vector devT = (SfP[facei] & sigP[facei])/rhoS31;
+                const vector piT = SfP[facei]*PfP[facei]/rhoS31;
+                RdevS31 -= devT;
+                RpiS31 += piT;
+                RallS31 -= devT - piT;
+                if (isSkelB[fc[facei]] > 0.5)
+                {
+                    RedgeS31 -= devT - piT;
+                }
+            }
+            if (!isA<wallFvPatch>(pp))
+            {
+                continue;
+            }
+            const scalarField& gapP = gapS31.boundaryField()[patchi];
+            const scalarField& PiP = PiS31.boundaryField()[patchi];
+            const vectorField nfP(pp.nf());
+            const scalarField& dcP = pp.deltaCoeffs();
+            forAll(gapP, facei)
+            {
+                const label c = fc[facei];
+                const label k = kS31++;
+                if (!(isSkelB[c] > 0.5))
+                {
+                    continue;
+                }
+                ++wallBS31;
+                wallTensionS31 = max(wallTensionS31, gapP[facei]);
+                wallJumpS31 = max(wallJumpS31, mag(PiP[facei] - PiS31[c]));
+                wallPiS31 = max(wallPiS31, mag(PiP[facei]));
+                if (networkPressureKernel::wallFaceClosed(gapP[facei]))
+                {
+                    ++wallContactS31;
+                }
+                else
+                {
+                    ++wallOpenS31;
+                }
+                if (switchNow && k < s32WallClosed_.size())
+                {
+                    if
+                    (
+                        s32WallClosed_[k]
+                     && networkPressureKernel::wallReactionTensile
+                        (
+                            s32WallGap_[k], rhoS31, s32WallGamma_[k],
+                            dcP[facei], (Vs_[c] - s32WallVs0_[k]) & nfP[facei]
+                        )
+                    )
+                    {
+                        ++wallTensileS31;
+                    }
+                    if (switchPrev && s32WallClosed_[k] != s32WallClosedPrev_[k])
+                    {
+                        ++wallSwitchedS31;
+                    }
+                }
+            }
+        }
+        // the slip populations of B
+        label zeroKS31 = 0, tornNS31 = 0, nearNS31 = 0, haloNS31 = 0;
+        scalar tornLeakS31 = 0, nearDevS31 = 0, nearNetS31 = 0, haloS31 = 0;
+        std::vector<char> bodySelS31(nC, 0);
+        std::vector<double> devArrS31(3*nC), VArrS31(nC);
+        for (label i = 0; i < nC; ++i)
+        {
+            const vector dev = FelB[i] - GPiS31[i];
+            devArrS31[3*i] = dev.x();
+            devArrS31[3*i + 1] = dev.y();
+            devArrS31[3*i + 2] = dev.z();
+            VArrS31[i] = VS31[i];
+            if (!(isSkelB[i] > 0.5))
+            {
+                continue;
+            }
+            bodySelS31[i] =
+                (thCS31[i] + thHS31[i])/phi0S31 >= bodyThetaS31 && !touchS31[i];
+            const bool nearE = indBI[i] < nearEmptyS31;
+            if (!(tornS31[i] || nearE))
+            {
+                continue;
+            }
+            // the as-run halo: no drag in its quotient
+            if (nearE && !touchS31[i])
+            {
+                ++haloNS31;
+                haloS31 = max(haloS31, mag(Vs_[i] - U[i]));
+            }
+            const scalar K = KdB[i] + KresB[i];
+            scalar sDev = 0, sNet = 0;
+            const bool okD = networkPressureKernel::forceOverDrag(mag(dev), K, sDev);
+            networkPressureKernel::forceOverDrag(mag(FelB[i]), K, sNet);
+            if (!okD)
+            {
+                ++zeroKS31;
+                continue;
+            }
+            if (tornS31[i])
+            {
+                ++tornNS31;
+                tornLeakS31 = max(tornLeakS31, sDev);
+            }
+            if (nearE)
+            {
+                ++nearNS31;
+                nearDevS31 = max(nearDevS31, sDev);
+                nearNetS31 = max(nearNetS31, sNet);
+            }
+        }
+        // devZigzagBody: the zigzag score of the deviatoric part over the
+        // body cells of B away from the tear (S31 probe na_s31_price.py)
+        std::vector<int> ownZ(ownS31.size()), neiZ(ownS31.size());
+        std::vector<double> nhZ(3*ownS31.size());
+        const surfaceVectorField& SfZ = mesh.Sf();
+        const surfaceScalarField& magSfZ = mesh.magSf();
+        forAll(ownS31, facei)
+        {
+            ownZ[facei] = ownS31[facei];
+            neiZ[facei] = neiS31[facei];
+            const vector nh = SfZ[facei]/magSfZ[facei];
+            nhZ[3*facei] = nh.x();
+            nhZ[3*facei + 1] = nh.y();
+            nhZ[3*facei + 2] = nh.z();
+        }
+        std::vector<int> PCZ, PLZ, PRZ;
+        networkPressureKernel::zigzagTriples
+        (
+            nC, ownS31.size(), ownZ.data(), neiZ.data(), nhZ.data(),
+            PCZ, PLZ, PRZ
+        );
+        scalar zigS31 = 0;
+        const bool zigOk = networkPressureKernel::zigzagScore
+        (
+            PCZ, PLZ, PRZ, nC, devArrS31.data(), VArrS31.data(),
+            bodySelS31.data(), zigS31
+        );
+
+        // the ratios, through the kernel's guards
+        const double FpA[3] = {FpS31.x(), FpS31.y(), FpS31.z()};
+        auto ratio = [&](const vector& R, const char* key)
+        {
+            const double RA[3] = {R.x(), R.y(), R.z()};
+            double along = 0, magR = 0;
+            if (networkPressureKernel::residualOverLoad(RA, FpA, along, magR))
+            {
+                Info<< ' ' << key << '=' << along << ' ' << key << "Mag=" << magR;
+            }
+            else
+            {
+                Info<< ' ' << key << "=skip " << key << "Mag=skip";
+            }
+        };
+        auto slip = [&](const scalar s, const label n, const char* key)
+        {
+            Info<< ' ' << key << '=';
+            if (n == 0)
+            {
+                Info<< "none";
+            }
+            else if (maxUS31 > 0)
+            {
+                Info<< s/maxUS31;
+            }
+            else
+            {
+                Info<< "skip";
+            }
+        };
+        Info<< "PHASE_CLOT_S31 time=" << runTime.userTimeValue()
+            << " step=" << runTime.timeIndex()
+            << " FpBody=" << mag(FpS31);
+        ratio(RdevS31, "devResidual");
+        ratio(RpiS31, "piResidual");
+        ratio(RallS31, "forceResidual");
+        ratio(RedgeS31, "edgeLeak");
+        Info<< " wallFacesB=" << wallBS31;
+        if (wallBS31 > 0)
+        {
+            Info<< " wallTensionMax=" << wallTensionS31
+                << " wallPiJump=" << wallJumpS31
+                << " wallPiMax=" << wallPiS31;
+        }
+        else
+        {
+            Info<< " wallTensionMax=none wallPiJump=none wallPiMax=none";
+        }
+        Info<< " wallContactFaces=" << wallContactS31
+            << " wallOpenFaces=" << wallOpenS31;
+        if (switchPrev)
+        {
+            Info<< " wallSwitched=" << wallSwitchedS31;
+        }
+        else
+        {
+            Info<< " wallSwitched=none";
+        }
+        if (switchNow)
+        {
+            Info<< " wallTensileClosed=" << wallTensileS31;
+        }
+        else
+        {
+            Info<< " wallTensileClosed=none";
+        }
+        slip(tornLeakS31, tornNS31, "tornLeakMax");
+        Info<< " tornLeakZeroK=" << zeroKS31;
+        slip(nearDevS31, nearNS31, "nearEmptyDevSlipMax");
+        slip(nearNetS31, nearNS31, "nearEmptyNetSlipMax");
+        slip(haloS31, haloNS31, "haloAsRunSlipMax");
+        Info<< " devZigzagBody=";
+        if (zigOk)
+        {
+            Info<< zigS31;
+        }
+        else
+        {
+            Info<< "skip";
+        }
+        Info<< " maxU=" << maxUS31 << endl;
     }
 }
 
 
 void Foam::solvers::phaseClotAxisymmetricFluid::momentumPredictor()
 {
+    // S30 section 2.7: predictor= is all of this function.
+    const phaseClotScopeTimer predictorTimer(tPredictor_);
+
     // SAME CONTRACT AS elasticForce_. correctPressure() reads the validity of
     // tVsEqn as "this step built a skeleton momentum equation, use the coupled
     // solve". Only the two-velocity branch below sets it, so every other path
@@ -17360,15 +15753,9 @@ void Foam::solvers::phaseClotAxisymmetricFluid::momentumPredictor()
         );
         phiFluid_ = 1.0 - phiSkel_;
 
-        // WHAT THE CLAMP ACTUALLY DID, and how far the two bases differ.
-        // c1Max is the quantity the migration exists to remove: under
-        // "content" it must fall to the clamp slack, and it is reported
-        // rather than gated because it is a measurement, not a threshold.
+        // WHAT THE CLAMP ACTUALLY DID.
         const scalar thetaLo = gMin(theta.primitiveField());
         const scalar thetaHi = gMax(theta.primitiveField());
-        const volScalarField legacy(solidFraction());
-        const scalar c1Max =
-            gMax(mag(legacy.primitiveField() - phiSkel_.primitiveField()));
         label nLo = 0;
         label nHi = 0;
         forAll(theta, celli)
@@ -17392,7 +15779,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::momentumPredictor()
             << " thetaMax=" << thetaHi
             << " clampedLow=" << nLo
             << " clampedHigh=" << nHi
-            << " c1Max=" << c1Max
             << endl;
     }
 
@@ -17419,89 +15805,14 @@ void Foam::solvers::phaseClotAxisymmetricFluid::momentumPredictor()
         // currently checks. The rho/no-rho asymmetry between the two sides is
         // recorded in cases/AM2020_staggered_coupling_probe/README.md, which is
         // why density was rejected as a probe axis.
-        // Clamped, like its twin in solveSkeleton(): an unclamped chi went
-        // slightly negative wherever q overshot 1, which put a negative
-        // contribution on the momentum diagonal.
-        const volScalarField chi
-        (
-            max(1.0 - q_, dimensionedScalar("zero", dimless, 0))
-        );
-        // THE POROSITY FACTOR phi_f^2, AND WHY IT IS ONLY ON THE
-        // TWO-VELOCITY PATH.
-        //
-        // Darcy relates the SUPERFICIAL flux to the pressure gradient:
-        // q = -(k/nu)*grad(p). In a phase-weighted two-fluid system the fluid
-        // unknown U is the INTERSTITIAL velocity and the superficial flux is
-        // the phase flux phi_f*U. Quasi-static with the skeleton held gives
-        // U = -phi_f*grad(p)/K, so q = phi_f*U = -phi_f^2*grad(p)/K, and
-        // matching Darcy requires
-        //
-        //     K = nu * phi_f^2 / k
-        //
-        // At the default skeletonVolumeFraction = 0.01 this factor is 0.98 --
-        // 2%, inside the noise on k. IT IS NOT SMALL IF THE FRACTION IS SWEPT,
-        // which the plan explicitly asks for: at phi_s = 0.1 the uncorrected
-        // coefficient is 1.24x too large, and at Du & Fogelson's platelet
-        // maximum of 0.6 it is 6.25x too large. Without this factor, sweeping
-        // the one parameter the formulation is most sensitive to would
-        // silently break Darcy's law.
-        //
-        // The one-velocity paths keep the bare chi*nu/k they were verified
-        // with, so every existing child still reproduces bit-for-bit. There is
-        // no phi_f there to correct with -- a single-velocity Brinkman model
-        // has no phase split.
-        // NOT A ?: BETWEEN A tmp<> AND A FIELD. That construct has already
-        // failed to compile in this file twice; it is built, then overwritten.
-        volScalarField poroFactor
-        (
-            "poroFactor",
-            0.0*phiFluid_ + dimensionedScalar("one", dimless, 1)
-        );
-        {
-            poroFactor = sqr(phiFluid_);
-        }
-        // Floored to match the dynamic site above -- see the note there. The
-        // floor is NOT multiplied by poroFactor: poroFactor is 0.98 or more
-        // everywhere the floor binds (chi < 0.35), so weighting it would
-        // change nothing measurable while making the two sites textually
-        // different, which is how they drift.
-        volScalarField dragCoeff
-        (
-            skeletonDiluteDragRate_ > 0
-          ? max
-            (
-                chi*poroFactor*nu_
-               /max
-                (
-                    poroPerm_,
-                    dimensionedScalar("kf", dimArea, permeabilityFloor_)
-                ),
-                dimensionedScalar
-                (
-                    "k1", dimless/dimTime, skeletonDiluteDragRate_
-                )*chi
-            )()
-          : (
-                chi*poroFactor*nu_
-               /max
-                (
-                    poroPerm_,
-                    dimensionedScalar("kf", dimArea, permeabilityFloor_)
-                )
-            )()
-        );
-        // S12: THE NETWORK'S OWN DRAG, WEIGHTED BY ITS OCCUPANCY. Built, then
-        // overwritten -- the pattern this site already uses. The legacy
-        // expression above is Kozeny-Carman at the cell AVERAGE, so a fringe
-        // cell reads as uniformly dilute network and K collapses as ~chi^3
-        // under the k1 floor; the constructor has refused k1 > 0 here. See
+        // S12: THE NETWORK'S OWN DRAG, WEIGHTED BY ITS OCCUPANCY; see
         // intrinsicDragRate() for the weighting and its precedent. poroPerm_
         // is assigned from the same state so the written field is the
-        // permeability this drag was built from.
-        {
-            dragCoeff = intrinsicDragRate();
-            poroPerm_ = intrinsicPermeability();
-        }
+        // permeability this drag was built from. (The legacy chi*poroFactor
+        // Kozeny-Carman expression built before it and overwritten here was
+        // deleted 2026-11-16, T1-08.)
+        volScalarField dragCoeff("dragCoeff", intrinsicDragRate());
+        poroPerm_ = intrinsicPermeability();
         {
             // ONE VELOCITY. The elastic stress enters the momentum equation
             // directly, and THE DARCY DRAG IS GONE -- not omitted by oversight
@@ -17962,6 +16273,79 @@ void Foam::solvers::phaseClotAxisymmetricFluid::momentumPredictor()
                             Info<< endl;
                         }
                     }
+                    // S32 2.4 (design 2026-11-16-S32 rev. 2): A WALL THAT IS
+                    // FREE IS ALSO FREE INSIDE THE STEP. Each wall face has
+                    // one contact state per step, read from the face stress
+                    // and the pressure face value of S32 2.1 C at this
+                    // (old) level: closed if s_b - P_b < 0, open otherwise
+                    // (an exact tie reads open). On an open face the pair
+                    // loses its wall coefficient: GammaBSDf's wall value is
+                    // set to 0, so the implicit half, the explicit half,
+                    // S26's rate (s26PairDiag_ below) and the block's
+                    // boundary coefficients all read the switched value. A
+                    // closed face is as before. No iteration: one step lag.
+                    {
+                        surfaceScalarField gapS32
+                        (
+                            IOobject
+                            (
+                                "wallGapS32", mesh.time().name(), mesh,
+                                IOobject::NO_READ, IOobject::NO_WRITE, false
+                            ),
+                            mesh,
+                            dimensionedScalar(dimPressure, 0)
+                        );
+                        skeletonFaceStress(&gapS32);
+                        if (s32WallIndex_ != runTime.timeIndex())
+                        {
+                            s32WallClosedPrev_ = s32WallClosed_;
+                            s32WallPrevIndex_ = s32WallIndex_;
+                        }
+                        label nWallS32 = 0;
+                        forAll(mesh.boundary(), patchi)
+                        {
+                            if (isA<wallFvPatch>(mesh.boundary()[patchi]))
+                            {
+                                nWallS32 += mesh.boundary()[patchi].size();
+                            }
+                        }
+                        s32WallClosed_.setSize(nWallS32);
+                        s32WallGap_.setSize(nWallS32);
+                        s32WallGamma_.setSize(nWallS32);
+                        s32WallVs0_.setSize(nWallS32);
+                        label kS32 = 0;
+                        forAll(mesh.boundary(), patchi)
+                        {
+                            if (!isA<wallFvPatch>(mesh.boundary()[patchi]))
+                            {
+                                continue;
+                            }
+                            const scalarField& gapP =
+                                gapS32.boundaryField()[patchi];
+                            fvsPatchScalarField& gamP =
+                                GammaBSDf.boundaryFieldRef()[patchi];
+                            const labelUList& fcS32 =
+                                mesh.boundary()[patchi].faceCells();
+                            forAll(gapP, facei)
+                            {
+                                const bool closed =
+                                    networkPressureKernel::wallFaceClosed
+                                    (
+                                        gapP[facei]
+                                    );
+                                s32WallClosed_[kS32] = closed ? 1 : 0;
+                                s32WallGap_[kS32] = gapP[facei];
+                                s32WallGamma_[kS32] = gamP[facei];
+                                s32WallVs0_[kS32] = Vs_[fcS32[facei]];
+                                if (!closed)
+                                {
+                                    gamP[facei] = 0;
+                                }
+                                ++kS32;
+                            }
+                        }
+                        s32WallIndex_ = runTime.timeIndex();
+                    }
                     // S26: the pair's own diagonal per unit volume, the
                     // g of the elastic stability rate (numerics 02 row 20):
                     // minus A() of the pair's implicit half, boundary
@@ -18208,72 +16592,13 @@ void Foam::solvers::phaseClotAxisymmetricFluid::momentumPredictor()
 
     // S19: under blockCoupled the U and Vs predictors are part of the one
     // block solve in pressureCorrector() (design section 2).
-    if (s19BlockCoupled())
-    {
-        return;
-    }
-
-    if (pimple.momentumPredictor())
-    {
-        if (tVsEqn.valid())
-        {
-            // THE FLUID CARRIES ONLY ITS SHARE OF THE PRESSURE on the
-            // two-velocity path, because its momentum equation is weighted by
-            // phi_f. Predicting it against the full grad(p) would over-push
-            // the fluid by a factor 1/phi_f and hand correctPressure() a worse
-            // starting point than no prediction at all.
-            //
-            // The skeleton is deliberately NOT predicted here. Its velocity
-            // only becomes meaningful once the block couples it to U, and a
-            // standalone predict would be the evaluated-not-solved mistake all
-            // over again, one stage earlier.
-            solve(UEqn == -phiFluid_*fvc::grad(p_));
-
-            // S17 C (design 2C; docket 07 Q2, change 10): UNDER
-            // implicitTangent THE SKELETON IS PREDICTED, because the pair now
-            // carries the tangent and a pair that is only swept twice through
-            // H/A is a pseudo-inertia (07: x2-47 slower modes), not an
-            // implicit stiffness. The skeleton row of the block, solved with
-            // the predicted U: VsEqn (with Gamma_t) + (K + Kres) Vs ==
-            // (K + Kres) U + reconstruct(F_s) - phi_s reconstruct(snGrad(p)
-            // |Sf|) (07's form; p is kinematic here, as in UEqn), Kres ON
-            // THE DIAGONAL (red team 08: without it the lumen rows are a pure
-            // Laplacian). An M-matrix, asymmetric (bounded upwind
-            // convection): PBiCGStab or smoothSolver, refused PCG.
-            {
-                const volScalarField KdKres
-                (
-                    "KdKres", clotDrag_ + skeletonResidualDrag()
-                );
-                const surfaceScalarField fSigmaEVs
-                (
-                    skeletonElasticForceFlux()
-                );
-                // A named copy of the skeleton row: tVsEqn itself is
-                // untouched, so the block reads the same A_s and H_s it did.
-                fvVectorMatrix VsEqn(tVsEqn() + fvm::Sp(KdKres, Vs_));
-                solve
-                (
-                    VsEqn
-                 ==
-                    KdKres*U_
-                  + fvc::reconstruct(fSigmaEVs)
-                  - phiSkel_*fvc::reconstruct(fvc::snGrad(p_)*mesh.magSf())
-                );
-                fvConstraints().constrain(Vs_);
-            }
-        }
-        else
-        {
-            solve(UEqn == -fvc::grad(p_));
-        }
-        fvConstraints().constrain(U_);
-    }
 }
 
 
 void Foam::solvers::phaseClotAxisymmetricFluid::writeBalanceDiagnostic()
 {
+    // S30 section 2.7: diagnostic= is this function up to PHASE_CLOT_COST.
+    const scalar tDiagnosticStart = phaseClotWallNow();
     const scalar inventory = fvc::domainIntegrate(q_*w_).value();
     const scalar clotVolume =
         fvc::domainIntegrate(scalar(1) - q_).value();
@@ -18918,8 +17243,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::writeBalanceDiagnostic()
                 << phiSMaxSeen/max(skeletonVolumeFraction_, small)
                 << " phiSFracOfMax=" << phiSMaxSeen/max(networkPole(), small)
                 << " forceBasis=content"
-                << " phiSLegacyMax="
-                << gMax(volScalarField(solidFraction())().primitiveField())
                 << " pnMax=" << pnMax
                 << " pnMin=" << pnMin
                 << " pnTermMax=" << pnTermMax
@@ -20101,6 +18424,10 @@ void Foam::solvers::phaseClotAxisymmetricFluid::writeBalanceDiagnostic()
         << " release=" << tRelease_
         << " other=" << (tStep - tParts)
         << " skeletonFraction=" << (tStep > SMALL ? tSkeleton_/tStep : 0.0)
+        << " block=" << tBlock_
+        << " blockAssemble=" << tBlockAssemble_
+        << " predictor=" << tPredictor_
+        << " diagnostic=" << (phaseClotWallNow() - tDiagnosticStart)
         << nl;
 
     previousInventory_ = inventory;
@@ -20266,39 +18593,6 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseIndicator() const
             )
         );
     }
-}
-
-
-Foam::tmp<Foam::volScalarField>
-Foam::solvers::phaseClotAxisymmetricFluid::solidFraction() const
-{
-    // phi_s = chi * skeletonVolumeFraction_, and phi_f = 1 - phi_s.
-    //
-    // chi = max(1-q, 0) is an INDICATOR. It reaches 0.993 in the median clot
-    // cell, and 71.7% of clot cells have q < 0.05 (run 20260904-214345). Using
-    // it directly as the solid volume fraction would leave phi_f ~ 0.007 --
-    // blood essentially absent from the clot -- which contradicts both the
-    // permeability model that lets blood seep through and He, Kim & Ku's
-    // "water content more than 95% in the fibrin matrix".
-    //
-    // The factor is what turns an indicator into a fraction. Clamped to
-    // [0, 1) so phi_f stays strictly positive: phi_f is a momentum-equation
-    // weight and a zero there would make the FLUID phase degenerate, which is
-    // the failure this whole construction exists to avoid.
-    const volScalarField chi
-    (
-        max(1.0 - q_, dimensionedScalar("zero", dimless, 0))
-    );
-
-    return volScalarField::New
-    (
-        "phiSkel",
-        min
-        (
-            chi*skeletonVolumeFraction_,
-            dimensionedScalar("cap", dimless, 0.9)
-        )
-    );
 }
 
 
@@ -21076,6 +19370,10 @@ void Foam::solvers::phaseClotAxisymmetricFluid::postSolve()
     {
         reportContentMoments();
     }
+
+    // S30 section 2.4 rule 3: the next block step rebuilds S and analyses
+    // after a write time (restart parity for writeInterval writes).
+    blockPattern_.afterWrite = runTime.writeTime();
 
     // S25 C: LAST, after every writer of the persisted scalars this step.
     storeRestartState();

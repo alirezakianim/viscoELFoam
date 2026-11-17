@@ -54,8 +54,11 @@ def child_facts(d):
     cd = read(os.path.join(d, "system", "controlDict"), "") or ""
     m = re.search(r"type\s+stopAtClockTime;.*?stopTime\s+([0-9.eE+-]+);", cd, re.S)
     f["clock_budget_s"] = float(m.group(1)) if m else None
-    log = os.path.join(d, "log.phaseClotAxisymmetricFluid")
-    if not os.path.isfile(log):
+    # log order as assess_case.py assess_child: the clot log first; a stock-solver
+    # (steady, Y_MM) child writes log.foamRun instead
+    log = next((p for p in (os.path.join(d, n) for n in ("log.phaseClotAxisymmetricFluid", "log.foamRun"))
+                if os.path.isfile(p)), None)
+    if log is None:
         f["stop"] = "NOT STARTED (no solver log)"
         return f
     t = tail(log)
@@ -64,6 +67,10 @@ def child_facts(d):
     clk = re.findall(r"ClockTime = ([0-9.]+) s", t)
     f["clock_s"] = float(clk[-1]) if clk else None
     f["ended"] = bool(re.search(r"^End\s*$", t, re.M))
+    # a steady child (end_time_s None) is finished only by residualControl: End alone
+    # is also what its iteration cap prints
+    steady = spec.get("mm_role") == "steady"
+    f["converged"] = bool(re.search(r"^SIMPLE solution converged in \d+ iterations", t, re.M))
     stack = []
     if "sigHandler" in t:
         seg = t[t.index("sigHandler"):].splitlines()[1:12]
@@ -73,12 +80,21 @@ def child_facts(d):
     f["fatal"] = " ".join(fatal.group(0).split())[:300] if fatal else None
     end, fin, ex = f["end_time_s"], f["final_time_s"], f["exit"]
     reached = end is not None and fin is not None and fin >= end * (1 - 1e-6)
+    if steady:
+        reached = f["converged"] and f["ended"]
+    # OpenFOAM ends a run once the time is within half a step of endTime
+    # (Time::running). Run 20261113-033044's MCU_GATE ended 0.27 of a step
+    # short, with End and exit 0, and read as STOPPED EARLY.
+    dts = re.findall(r"^deltaT = ([0-9.eE+-]+)", t, re.M)
+    if not steady and not reached and f["ended"] and dts and end is not None and fin is not None:
+        reached = end - fin < 0.5 * float(dts[-1])
     # THE STEP-1 WATCHER (design 2026-10-02-case-free-shell-throat, rev. 3,
     # S7.3b/04 #2). watcher-stop.txt is written by clot_free_watcher.py, not
     # by Allrun, so it survives run-exit-code.txt and is checked BEFORE the
     # clock-budget/crash logic below: a watcher stop is never a clean
     # finish, whatever exit code and "End" line the solver itself left.
     watcher_stop = read(os.path.join(d, "watcher-stop.txt"), None)
+    step_stop = read(os.path.join(d, "step-stop.txt"), None)
     if watcher_stop is not None:
         f["watcher_stop"] = watcher_stop.strip()
         f["stop"] = f"WATCHER-STOPPED: {watcher_stop.strip().splitlines()[0]}"
@@ -86,8 +102,16 @@ def child_facts(d):
         f["stop"] = f"CRASHED {SIGNALS.get(ex - 128, 'signal %d' % (ex - 128))} (exit {ex})"
     elif ex not in (0, None):
         f["stop"] = f"FAILED exit {ex}" + (" (FOAM FatalError)" if fatal else "")
+    elif step_stop is not None and ex == 0 and not reached:
+        # step_stop_watcher.py touches stopAfterStep: an intended stop, exit 0 and
+        # no endTime; "[LATE ...]" in the watcher's line stays visible
+        f["step_stop"] = step_stop.strip()
+        f["stop"] = f"STEP-STOPPED by design: {(step_stop.strip().splitlines() or [''])[0]}"
     elif reached:
-        f["stop"] = "COMPLETED"
+        f["stop"] = "COMPLETED" + (" (SIMPLE converged)" if steady else "")
+    elif steady and f["ended"] and ex == 0:
+        cap = (spec.get("steady") or {}).get("iteration_cap")
+        f["stop"] = f"ITERATION CAP: End without 'SIMPLE solution converged' (iteration_cap {cap}, last iteration {f['final_time_s']})"
     elif (f["clock_budget_s"] and f["clock_s"] is not None
           and f["clock_s"] >= f["clock_budget_s"] - CLOCK_SLACK_S):
         f["stop"] = (f"CLOCK BUDGET: stopAtClockTime {f['clock_budget_s']:.0f} s reached "
@@ -161,26 +185,52 @@ def show(dg):
 def self_test():
     ok = []
     with tempfile.TemporaryDirectory() as t:
-        def child(name, exit_code, times, clock, budget, end=0.005, extra=""):
+        def child(name, exit_code, times, clock, budget, end=0.005, extra="", logname="log.phaseClotAxisymmetricFluid",
+                  spec=None, files=None):
             d = f"{t}/run/case-after-run-X/runs/{name}"
             os.makedirs(f"{d}/system")
-            json.dump({"child_id": name, "end_time_s": end}, open(f"{d}/child.json", "w"))
+            json.dump({"child_id": name, "end_time_s": end, **(spec or {})}, open(f"{d}/child.json", "w"))
             open(f"{d}/run-exit-code.txt", "w").write(f"{exit_code}\n")
             open(f"{d}/system/controlDict", "w").write(
                 "functions { wallBudget { type stopAtClockTime; stopTime %d; } }\n" % budget)
-            open(f"{d}/log.phaseClotAxisymmetricFluid", "w").write(
+            for fn, txt in (files or {}).items():
+                open(f"{d}/{fn}", "w").write(txt)
+            open(f"{d}/{logname}", "w").write(
                 "".join(f"Time = {x}\n\nExecutionTime = 1 s  ClockTime = {clock} s\n" for x in times) + extra)
         child("done", 0, [0.0025, 0.005], 100, 50400)
         child("clock", 0, [0.001, 0.00278], 50410, 50400)
         child("early", 0, [0.001, 0.00278], 3000, 50400)
         child("fpe", 136, [4.16e-06], 6, 50400, extra="#0  Foam::error::printStack(Foam::Ostream&)\n#1  Foam::sigFpe::sigHandler(int)\n#2  ? in libc\n#3  Foam::phaseClot::solve()\n")
+        # the solver's end rule: under half a step short of endTime, with End, is a finished run;
+        # a whole step short, or no End line, is not
+        child("halfstep", 0, [0.00498, 0.004996], 100, 50400, extra="deltaT = 1e-05\nEnd\n")
+        child("fullstep", 0, [0.00498, 0.00499], 100, 50400, extra="deltaT = 1e-05\nEnd\n")
+        child("noend", 0, [0.00498, 0.004996], 100, 50400, extra="deltaT = 1e-05\n")
+        # V-01 + T3-01: a stock-solver steady child is read from log.foamRun and is COMPLETED
+        # only on its converged line (End alone is also what the iteration cap prints)
+        st = dict(logname="log.foamRun", end=None, spec={"mm_role": "steady", "steady": {"iteration_cap": 20000}})
+        child("st_conv", 0, [1938, 1939], 100, 50400, extra="SIMPLE solution converged in 1939 iterations\n\nEnd\n", **st)
+        child("st_cap", 0, [19999, 20000], 100, 50400, extra="End\n", **st)
+        child("st_fpe", 136, [10], 6, 50400, **st)
+        child("st_noend", 0, [10], 100, 50400, extra="SIMPLE solution converged in 10 iterations\n", **st)
+        # T3-06 (c): step-stop.txt is a by-design stop at exit 0, and never hides a crash
+        ss = {"step-stop.txt": "STEP-STOP: touched stopAfterStep at PHASE_CLOT_DT step=19 [LATE 1 step]\n"}
+        child("stepstop", 0, [0.001, 0.00278], 3000, 50400, files=ss)
+        child("stepstop_crash", 136, [0.001], 3000, 50400, files=ss)
         dg = digest_run(f"{t}/run")
         got = {f["child"]: f["stop"].split()[0] for f in dg["cases"][0]["children"]}
-        want = {"done": "COMPLETED", "clock": "CLOCK", "early": "STOPPED", "fpe": "CRASHED"}
+        want = {"done": "COMPLETED", "clock": "CLOCK", "early": "STOPPED", "fpe": "CRASHED",
+                "halfstep": "COMPLETED", "fullstep": "STOPPED", "noend": "STOPPED",
+                "st_conv": "COMPLETED", "st_cap": "ITERATION", "st_fpe": "CRASHED", "st_noend": "STOPPED",
+                "stepstop": "STEP-STOPPED", "stepstop_crash": "CRASHED"}
         for k, v in want.items():
             good = got.get(k) == v
             ok.append(good)
             print(f"{'ok  ' if good else 'FAIL'} {k}: {got.get(k)} (want {v})")
+        ss_stop = [f for f in dg["cases"][0]["children"] if f["child"] == "stepstop"][0]["stop"]
+        good = "[LATE 1 step]" in ss_stop
+        ok.append(good)
+        print(f"{'ok  ' if good else 'FAIL'} step-stop keeps the watcher's LATE suffix")
         fpe = [f for f in dg["cases"][0]["children"] if f["child"] == "fpe"][0]
         good = "SIGFPE" in fpe["stop"] and fpe["stack"] and "phaseClot::solve" in fpe["stack"][-1]
         ok.append(bool(good))

@@ -88,14 +88,15 @@ def drag_is_occupancy_times_intrinsic(src: str) -> bool:
 
 
 def both_drag_sites_and_the_written_field_use_it(src: str) -> bool:
-    """S21: intrinsic is built in, so both overwrites are unconditional -- the
-    momentum drag straight after its legacy construction, and the written
+    """S21: intrinsic is built in, so both sites are unconditional -- the
+    momentum drag constructed from it (T1-08, 2026-11-16: the legacy expression
+    built and then overwritten here is deleted), and the written
     poroPerm in updatePermeability(). (The dynamic rho_* site went with
     solveSkeleton(), S21C1 hunk b23.)"""
     s = flat(src)
     perm = flat(body(src, "phaseClotAxisymmetricFluid::updatePermeability()"))
     return (
-        'permeabilityFloor_)))());{dragCoeff=intrinsicDragRate();poroPerm_=intrinsicPermeability();}' in s
+        'volScalarFielddragCoeff("dragCoeff",intrinsicDragRate());poroPerm_=intrinsicPermeability();' in s
         and '(tPermeability_);{poroPerm_=intrinsicPermeability();}poroPerm_.correctBoundaryConditions();' in perm
     )
 
@@ -135,7 +136,9 @@ def diagnostic_is_logged(src: str) -> bool:
             '"PHASE_CLOT_FRINGE time="', '" fringeOverBodySlipRms="',
             '" fringeDragOverIntrinsic="', '"PHASE_CLOT_S12_CONFIG"',
             '" fringeSlipMax="'))
-        and "reportSkeletonVelocity();reportFringe();" in s
+        # S-01 (deletion build 2026-11-17, docket 20261116-2040-rest-tooling 13): the corrector's own pair was in the deleted
+        # correctPressureTwoVelocity; the live pair is the block step's re-emission (this->reportFringe()).
+        and "reportSkeletonVelocity();this->reportFringe();" in s
     )
 
 
@@ -166,9 +169,10 @@ MUTATIONS = [
     ("poroFactor at the cell average", drag_is_occupancy_times_intrinsic,
      "phaseIndicator()*sqr(1.0 - a)*nu_/intrinsicPermeability()",
      "phaseIndicator()*sqr(phiFluid_)*nu_/intrinsicPermeability()"),
-    ("kinematic site not overwritten", both_drag_sites_and_the_written_field_use_it,
-     "            dragCoeff = intrinsicDragRate();\n            poroPerm_ = intrinsicPermeability();",
-     "            poroPerm_ = intrinsicPermeability();"),
+    ("kinematic site back on the legacy drag", both_drag_sites_and_the_written_field_use_it,
+     '        volScalarField dragCoeff("dragCoeff", intrinsicDragRate());\n        poroPerm_ = intrinsicPermeability();',
+     '        volScalarField dragCoeff("dragCoeff", chi*nu_/max(poroPerm_, dimensionedScalar("kf", dimArea, permeabilityFloor_)));\n'
+     '        poroPerm_ = intrinsicPermeability();'),
     ("written poroPerm left legacy", both_drag_sites_and_the_written_field_use_it,
      "    {\n        poroPerm_ = intrinsicPermeability();\n    }\n\n    poroPerm_.correctBoundaryConditions();",
      "    if (false)\n    {\n        poroPerm_ = intrinsicPermeability();\n    }\n\n    poroPerm_.correctBoundaryConditions();"),
@@ -188,8 +192,8 @@ MUTATIONS = [
      "        if (!(aIn[celli] > 0 && aIn[celli] < phiSMax))\n        {\n            worst = celli;",
      "        if (!(aIn[celli] > 0 && aIn[celli] < phiSMax_))\n        {\n            worst = celli;"),
     ("fringe line never printed", diagnostic_is_logged,
-     "        reportSkeletonVelocity();\n        reportFringe();",
-     "        reportSkeletonVelocity();"),
+     "    reportSkeletonVelocity();\n    this->reportFringe();",
+     "    reportSkeletonVelocity();"),
 ]
 
 

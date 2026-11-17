@@ -575,7 +575,7 @@
    "_the_request": "The stiffer clot and the realistic Y, 2026-11-12 (docket research/investigations/20261112-0025-case-y-mca-stiff/ CASE_SPEC.md and DECISIONS.md: 'Realistic Y only', '29.3 kPa', 'Off-centre tip').",
    "_design": "research/designs/2026-11-12-case-y-mca-stiff-clot.md rev. 3 (sections 2-5); everything it does not list is design 2026-11-09-case-y-mm-clot.md with its Amendments 2.1-3.3",
    "_docket": "research/investigations/20261112-0025-case-y-mca-stiff/ (case-engineer 05 = the mesh, the series and its children)",
-   "children": 3,
+   "children": 5,
    "core_shell": false,
    "growth": false,
    "adjust_time_step": true,
@@ -794,7 +794,7 @@
      "outlet_extra_D0": 2.0
     }
    },
-   "_why_children_3": "3 children: MM_STEADY (launch 1), MM_GATE (launch 1, after MM_STEADY in the same session), MM_LT (launch 2, only after /debug-run says READY on the gate; its start is the gate's tarball, --seed-from)."
+   "_why_children_5": "5 children: MCA_STEADY (launch 1), MCA_GATE (launch 1, after MCA_STEADY in the same session), MCA_S29 (launch 2, only after /debug-run says READY on the gate; its start is the gate's tarball, --seed-from) and the two S32 restart probes MCA_RS_A and MCA_RS_B (BATCH 90 launches 1 and 2, each its own Colab runtime, RESTART_FROM = MCA_S29 session 1's tarball; create_cases.py restart_probe_refusal: every key but the step stop and the wall budget is MCA_S29's; docket research/investigations/20261116-2150-case-s32-restart-probes/)."
   },
   "y_mcu": {
    "question": "THE 29.3 kPa CLOT AT THE MEASURED-ANGLE M1-M2 BIFURCATION WITH UNEQUAL DAUGHTERS (series Y_MCU; design research/designs/2026-11-12-case-y-mcu-unequal-daughters.md APPROVED rev. 2 + Amendment 1): does the MCA_S29 clot, on the Y whose larger daughter (0.8750 D0, +42.9 deg) and smaller daughter (0.5833 D0, -52.5 deg) are in the measured ratio 1.5, pass into the larger daughter in one piece (design section 4)?",
@@ -7358,6 +7358,182 @@
     "skeleton_law_coeffs": "E1_pa 49.91696322336399 / E2_pa 29.80673838452597 = 58.6 / 34.99 kPa x stress ratio 0.0008518253109789077; G = E1/2 = 24.9585 Pa = 29.3 kPa x stress ratio (design section 2 prints 24.96 / 49.92 / 29.80 Pa).",
     "write_schedule": "movie every 0.0011 s = 22 dtMax (44 frames on [0, 0.0484]; be as MM_LT): design 2026-11-12 Amendment 1.1 (DECISIONS 2026-11-12, build time: \"44 frames, cap 4.4 GB\"). The design's 5.5e-4 s (88 frames) is refused by create_cases.py's interval rule (11 dtMax < 20 dtMax = 1e-3 s, OI-90a); 0.0011 s is the finest grid >= 20 dtMax that keeps every MM_LT frame time 0.0022 k (k = 1..22) a frame time.",
     "child_cap_gib": "4.4 GiB: this child alone (design 2026-11-12 Amendment 1.1; DECISIONS 2026-11-12 build time, Q1). The generator's write plan prices it at 4.321 GiB at 140,250 cells with every full write at the 24 B per component bound (case-engineer 05 Q1); the series' 3.0 and the batch's 8.0 are unchanged (series total 0.583 + 0.629 + 4.321 = 5.53 GiB)."
+   }
+  },
+  {
+   "series": "y_mca",
+   "child_id": "MCA_RS_A",
+   "adhesive_strength_pa": 0.468,
+   "be_div_scheme": "Gauss upwind",
+   "bond_hold_dilation": 4,
+   "bond_hold_penalty": 10000000.0,
+   "clot_erosion_rate": 0.0,
+   "platelet_bind_rate": 5.04,
+   "platelet_diffusivity": 0.0,
+   "platelet_inlet_density_m3": 0.0,
+   "platelet_number_density_m3": 250000000000000.0,
+   "platelet_yield_m3": 4.6296e-17,
+   "release_support_limit": 0.5,
+   "residual_chi": 0.00022222,
+   "skeleton_dilute_drag_rate": 0.0,
+   "skeleton_volume_fraction": 0.45,
+   "platelet_adhesion_speed": 0.001209,
+   "network_pressure_weight": "networkPresence",
+   "network_damage_onset_stretch": 1.3,
+   "network_damage_stretch_scale": 1.0,
+   "network_critical_stretch": 1.55,
+   "network_release_time_s": 0.00033,
+   "final_relaxation_unity": true,
+   "n_correctors": 6,
+   "proj_site_log": "yes",
+   "platelet_transport_only": true,
+   "material_label_basis": "transportedLabel",
+   "k0p_m2": 1.3233024691358022e-17,
+   "momentum_pressure_coupling": "blockCoupled",
+   "network_viscosity": "kelvinVoigt",
+   "tau_v_s": 0.001474,
+   "time_scale": 0.6662239929172198,
+   "Gc_j_m2": 9.187645833333335e-05,
+   "v_p_m3": 4.6296e-17,
+   "clot_erosion_tau_pa": 0.12,
+   "skeleton_law": "valanisLandelTrilinear",
+   "skeleton_law_coeffs": {
+    "E1_pa": 49.91696322336399,
+    "E2_pa": 29.80673838452597,
+    "D1": 0.188,
+    "D2": 0.261,
+    "kappa": 0.98
+   },
+   "elastic_courant_modulus": "tangent",
+   "elastic_courant": 0.5,
+   "be_accuracy_epsilon": 0.01,
+   "delta_t_s": 5e-06,
+   "max_delta_t_s": 5e-05,
+   "end_time_s": 0.04845,
+   "write_interval_s": 0.0242,
+   "wall_budget_h": 1.0,
+   "mm_role": "lt",
+   "mm_seed_child": "MCA_GATE",
+   "write_schedule": {
+    "movie": [
+     [
+      0.0,
+      0.0484,
+      0.0011
+     ]
+    ],
+    "be": [
+     [
+      0.0,
+      0.0484,
+      0.0121
+     ]
+    ]
+   },
+   "child_cap_gib": 4.4,
+   "stop_after_step": 1455,
+   "restart_source_child": "MCA_S29",
+   "restart_source_index": 1380,
+   "restart_probe_steps": 75,
+   "role": "THE S32 RESTART PROBE A OF MCA_S29 (BATCH 90 launch 1; S32 design section 7.1): 75 steps of the S32 build from the old run's own full write at 0.0242 s (uniform/time index 1380, MCA_S29 session 1 = run 20261112-220330), stop_after_step 1455, then a writeNow; the control is the old run's own steps 1381-1455. It makes no physical claim: it tests the build on a state the old build wrote.",
+   "expectation": "PRE-REGISTRATION. COPIED VERBATIM from research/designs/2026-11-16-S32-conservative-network-force.md section 7.1 (S32, APPROVED by Alireza 2026-11-16 21:47, docket research/investigations/20261116-2030-S32-conservative-network-pressure/ DECISIONS D1; the probe docket's ruling 3, no fields every 5 steps, is already in that text). THIS CHILD: MCA_RS_A, the column 'after 0.0242 s (old steps 1381–1455, to 0.02575 s)'. The control's numbers are pinned in research/investigations/20261116-2030-S32-conservative-network-pressure/probes/ce_restart_control.txt.\n\n===== Section 7.1 (verbatim; the column of the other probe left out) =====\nThe old run left two full writes that can be restarted: 0.0242 s and 0.04196454448 s (it restarted from the second itself). **Two probe children restart the new build from them and run 75 steps each** (0.33 h and 0.49 h at the old build's rate; the new build's rate is not known). They write the full state at the stop and the frames of the source's own schedule; fields every 5 steps, which rev. 2 first asked for, are not written (probe docket DECISIONS, ruling 3: they need a new generator key and push the series over its output cap; the lines below are log quantities, and the S23 line names the worst cell at every step). The control is the old run's own next 75 steps from the same state, so the only difference is the build.\n|  | after 0.0242 s (old steps 1381–1455, to 0.02575 s) |\n|---|---|\n| Old run, `diluteMaxSlip` over the 75 steps: median, 90th percentile, max (mm/s) | 1.08, 4.18, 7.76 |\n| Old run, steps on which it reads a torn cell | 4 of 75 |\n| Old run, `dtCarrier` over the step: least, median | 2.27, 5.05 |\n| Frozen-field price of the near-empty net, S32 against today (§3) | ×0.73 |\n| **Predicted median on the new build (SUSPECTED: the frozen ratio carried to the as-run median)** | about 0.8 mm/s |\n| **FAIL: the median above 10 times the old run's** | above 10.8 mm/s |\n| **FAIL: `dtCarrier` binds (label `carrier`) on more than half the steps** | more than 37 of 75 |\n- Also read on both probes: G1 and G3 below (the wiring lines), `haloAsRunSlipMax`, `tornMaxSlip/maxU` (old run: at most 0.47 and 0.62 in these windows), the torn-cell count (old run: 2577 → 2659 and 3475 → 3545) and the body's speed. A clot that starts to move where the old run held it is a result, not a failure of this stage.\n- **What each outcome means.** Both medians at or below the prediction: the solve damps the frozen-field net, and the long run is launched. Above the prediction and below the FAIL line: the halo is louder than today and bounded; the long run is launched and its window medians are read against these two measured ratios. A FAIL: the long run is not launched; the worst-cell record and the state written at the stop say where the halo went (a second probe with fields can follow), and the fallback is the local tear form (F3-B) while OI-117 gets its own design.\n- Not done (red team 06, change 11): the same restarts on a build with S31 part 1 only, which would separate the walls from the force form. It needs a second release for one attribution run.",
+   "_what_a_failing_run_looks_like": "**A FAILING probe (the build is wrong), read on the S23 line PHASE_CLOT_S23 of the 1381..1455 steps:**\n- the median of `diluteMaxSlip` over the 75 steps above 10.8 mm/s (10 times the old run's 1.08 mm/s; predicted about 0.8 mm/s);\n- `dtCarrier` binds (binder label `carrier`) on more than 37 of the 75 steps (the old run: no step with dtCarrier/deltaT at or below 1.0001 in either window; its labels writeAlign and growth only);\n- a crash (NaN, a floating-point trap), or a stop before the stop step: a probe that reaches the 1.0 h backstop before step 1455 did not finish its window and is reported incomplete, never as a pass (the old build's rate was 15.63 s/step = 1172.5 s for the window).\n- Control, as run by the old build: 0.0242: steps 1381-1455, t 0.02421048 -> 0.02574503 s; diluteMaxSlip median 1.08 / p90 4.18 / max 7.76 mm/s; 4 of 75 steps read a torn cell; dtCarrier/deltaT min 2.27, median 5.05, no step at or below 1.0001; torn cells 2577 -> 2659; binder labels writeAlign 69, growth 6.\nA FAIL: the long run is not launched; the worst-cell record and the state written at the stop say where the halo went (S32 design 7.1).\n- **A SETUP failure is NOT a probe verdict:** exit 2 (the source holds no full intact write at all), exit 3 (the regenerated dictionaries differ from MCA_S29's beyond run control) or exit 4 (the source has no full intact write at uniform/time index 1380, or the one chosen is not at it) in log.restartDriver means the probe never ran; re-plan, do not score. restart.json's sha256 of the copied write must equal research/investigations/20261116-2150-case-s32-restart-probes/probes/state_digests.txt (rollup a4a71479aaaf57f6e812c4d88b0bbacda7859aeef032ae9a2eba1f71cfe270d6).",
+   "_every_number_and_its_source": {
+    "inherited": "Every key not named below is MCA_S29's, EQUAL by create_cases.py restart_probe_refusal (the probe's dictionaries differ from MCA_S29's in run control only: the step stop and the wall budget, which restart_driver.py ignores and nothing else); price_basis is dropped (a step-stop child is priced from its steps, y_wide_price), child_cap_gib 4.4 and write_schedule (a frame every 0.0011 s) stay MCA_S29's.",
+    "restart_source_child": "MCA_S29: the old run (release e123b6ad), session 1 = run 20261112-220330's child; its case-after-run tarball is RESTART_FROM (BATCH 90). restart_driver.py extract reads the state from runs/MCA_S29 and writes it under MCA_RS_A.",
+    "restart_source_index": "1380 = the uniform/time index of runs/MCA_S29/0.0242/uniform/time in preflight/20261112-220330-am2020-main-case/case-after-run-AM2020_planar_mural_detachment.tar.gz (read from the tarball member in this build); the full write holds w, U, p, phiSkel and uniform/phaseClotState; restart_driver.py chooses the write with exactly this index and refuses a source without it (exit 4).",
+    "restart_probe_steps": "75 = the window of S32 design 7.1 ('run 75 steps each') and of the control (old steps 1381-1455); at least 50 (RESTART_PROBE_MIN_STEPS).",
+    "stop_after_step": "1455 = restart_source_index 1380 + restart_probe_steps 75, checked by create_cases.py: step_stop_watcher.py counts the ABSOLUTE step index (a restart's first record is step 1381) and the last step run is the value; the control window ends at old step 1455 (t 0.02575 s).",
+    "wall_budget_h": "1.0 h = 3600 s: the probe cap (create_cases.py RESTART_PROBE_WALL_BUDGET_MAX_H, ruling 4 of the probe docket). The old build ran this window at 15.63 s/step (1172.5 s for the 75 steps, session logs of run 20261112-220330 / 20261113-112341), so the backstop is 3.07 times the old build's time; the S32 build's cost per step is not known.",
+    "end_time_s": "0.04845 s = MCA_S29's: the top-level endTime is compared by restart_driver.py and must equal the source's; the stop is the step stop, not the end time."
+   }
+  },
+  {
+   "series": "y_mca",
+   "child_id": "MCA_RS_B",
+   "adhesive_strength_pa": 0.468,
+   "be_div_scheme": "Gauss upwind",
+   "bond_hold_dilation": 4,
+   "bond_hold_penalty": 10000000.0,
+   "clot_erosion_rate": 0.0,
+   "platelet_bind_rate": 5.04,
+   "platelet_diffusivity": 0.0,
+   "platelet_inlet_density_m3": 0.0,
+   "platelet_number_density_m3": 250000000000000.0,
+   "platelet_yield_m3": 4.6296e-17,
+   "release_support_limit": 0.5,
+   "residual_chi": 0.00022222,
+   "skeleton_dilute_drag_rate": 0.0,
+   "skeleton_volume_fraction": 0.45,
+   "platelet_adhesion_speed": 0.001209,
+   "network_pressure_weight": "networkPresence",
+   "network_damage_onset_stretch": 1.3,
+   "network_damage_stretch_scale": 1.0,
+   "network_critical_stretch": 1.55,
+   "network_release_time_s": 0.00033,
+   "final_relaxation_unity": true,
+   "n_correctors": 6,
+   "proj_site_log": "yes",
+   "platelet_transport_only": true,
+   "material_label_basis": "transportedLabel",
+   "k0p_m2": 1.3233024691358022e-17,
+   "momentum_pressure_coupling": "blockCoupled",
+   "network_viscosity": "kelvinVoigt",
+   "tau_v_s": 0.001474,
+   "time_scale": 0.6662239929172198,
+   "Gc_j_m2": 9.187645833333335e-05,
+   "v_p_m3": 4.6296e-17,
+   "clot_erosion_tau_pa": 0.12,
+   "skeleton_law": "valanisLandelTrilinear",
+   "skeleton_law_coeffs": {
+    "E1_pa": 49.91696322336399,
+    "E2_pa": 29.80673838452597,
+    "D1": 0.188,
+    "D2": 0.261,
+    "kappa": 0.98
+   },
+   "elastic_courant_modulus": "tangent",
+   "elastic_courant": 0.5,
+   "be_accuracy_epsilon": 0.01,
+   "delta_t_s": 5e-06,
+   "max_delta_t_s": 5e-05,
+   "end_time_s": 0.04845,
+   "write_interval_s": 0.0242,
+   "wall_budget_h": 1.0,
+   "mm_role": "lt",
+   "mm_seed_child": "MCA_GATE",
+   "write_schedule": {
+    "movie": [
+     [
+      0.0,
+      0.0484,
+      0.0011
+     ]
+    ],
+    "be": [
+     [
+      0.0,
+      0.0484,
+      0.0121
+     ]
+    ]
+   },
+   "child_cap_gib": 4.4,
+   "stop_after_step": 2297,
+   "restart_source_child": "MCA_S29",
+   "restart_source_index": 2222,
+   "restart_probe_steps": 75,
+   "role": "THE S32 RESTART PROBE B OF MCA_S29 (BATCH 90 launch 2; S32 design section 7.1): 75 steps of the S32 build from the old run's own full write at 0.04196454448 s (uniform/time index 2222, MCA_S29 session 1 = run 20261112-220330), stop_after_step 2297, then a writeNow; the control is the old run's own steps 2223-2297. It makes no physical claim: it tests the build on a state the old build wrote.",
+   "expectation": "PRE-REGISTRATION. COPIED VERBATIM from research/designs/2026-11-16-S32-conservative-network-force.md section 7.1 (S32, APPROVED by Alireza 2026-11-16 21:47, docket research/investigations/20261116-2030-S32-conservative-network-pressure/ DECISIONS D1; the probe docket's ruling 3, no fields every 5 steps, is already in that text). THIS CHILD: MCA_RS_B, the column 'after 0.04196 s (old steps 2223–2297, to 0.04398 s)'. The control's numbers are pinned in research/investigations/20261116-2030-S32-conservative-network-pressure/probes/ce_restart_control.txt.\n\n===== Section 7.1 (verbatim; the column of the other probe left out) =====\nThe old run left two full writes that can be restarted: 0.0242 s and 0.04196454448 s (it restarted from the second itself). **Two probe children restart the new build from them and run 75 steps each** (0.33 h and 0.49 h at the old build's rate; the new build's rate is not known). They write the full state at the stop and the frames of the source's own schedule; fields every 5 steps, which rev. 2 first asked for, are not written (probe docket DECISIONS, ruling 3: they need a new generator key and push the series over its output cap; the lines below are log quantities, and the S23 line names the worst cell at every step). The control is the old run's own next 75 steps from the same state, so the only difference is the build.\n|  | after 0.04196 s (old steps 2223–2297, to 0.04398 s) |\n|---|---|\n| Old run, `diluteMaxSlip` over the 75 steps: median, 90th percentile, max (mm/s) | 1.25, 2.64, 19.6 |\n| Old run, steps on which it reads a torn cell | 0 of 75 |\n| Old run, `dtCarrier` over the step: least, median | 1.04, 4.38 |\n| Frozen-field price of the near-empty net, S32 against today (§3) | ×4.0 |\n| **Predicted median on the new build (SUSPECTED: the frozen ratio carried to the as-run median)** | about 5 mm/s |\n| **FAIL: the median above 10 times the old run's** | above 12.5 mm/s |\n| **FAIL: `dtCarrier` binds (label `carrier`) on more than half the steps** | more than 37 of 75 |\n- Also read on both probes: G1 and G3 below (the wiring lines), `haloAsRunSlipMax`, `tornMaxSlip/maxU` (old run: at most 0.47 and 0.62 in these windows), the torn-cell count (old run: 2577 → 2659 and 3475 → 3545) and the body's speed. A clot that starts to move where the old run held it is a result, not a failure of this stage.\n- **What each outcome means.** Both medians at or below the prediction: the solve damps the frozen-field net, and the long run is launched. Above the prediction and below the FAIL line: the halo is louder than today and bounded; the long run is launched and its window medians are read against these two measured ratios. A FAIL: the long run is not launched; the worst-cell record and the state written at the stop say where the halo went (a second probe with fields can follow), and the fallback is the local tear form (F3-B) while OI-117 gets its own design.\n- Not done (red team 06, change 11): the same restarts on a build with S31 part 1 only, which would separate the walls from the force form. It needs a second release for one attribution run.",
+   "_what_a_failing_run_looks_like": "**A FAILING probe (the build is wrong), read on the S23 line PHASE_CLOT_S23 of the 2223..2297 steps:**\n- the median of `diluteMaxSlip` over the 75 steps above 12.5 mm/s (10 times the old run's 1.25 mm/s; predicted about 5 mm/s);\n- `dtCarrier` binds (binder label `carrier`) on more than 37 of the 75 steps (the old run: no step with dtCarrier/deltaT at or below 1.0001 in either window; its labels writeAlign and growth only);\n- a crash (NaN, a floating-point trap), or a stop before the stop step: a probe that reaches the 1.0 h backstop before step 2297 did not finish its window and is reported incomplete, never as a pass (the old build's rate was 23.12 s/step = 1746.69 s for the window).\n- Control, as run by the old build: 0.04196454448: steps 2223-2297, t 0.04198736 -> 0.04397572 s; diluteMaxSlip median 1.25 / p90 2.64 / max 19.6 mm/s; 0 of 75 steps read a torn cell; dtCarrier/deltaT min 1.04, median 4.38, no step at or below 1.0001; torn cells 3475 -> 3545; binder labels writeAlign 67, growth 8.\nA FAIL: the long run is not launched; the worst-cell record and the state written at the stop say where the halo went (S32 design 7.1).\n- **A SETUP failure is NOT a probe verdict:** exit 2 (the source holds no full intact write at all), exit 3 (the regenerated dictionaries differ from MCA_S29's beyond run control) or exit 4 (the source has no full intact write at uniform/time index 2222, or the one chosen is not at it) in log.restartDriver means the probe never ran; re-plan, do not score. restart.json's sha256 of the copied write must equal research/investigations/20261116-2150-case-s32-restart-probes/probes/state_digests.txt (rollup 82c42dfa2f54d5ae9027259c6c6ba830fb4bbd484c60bfe4a4db02ea46f07ebe).",
+   "_every_number_and_its_source": {
+    "inherited": "Every key not named below is MCA_S29's, EQUAL by create_cases.py restart_probe_refusal (the probe's dictionaries differ from MCA_S29's in run control only: the step stop and the wall budget, which restart_driver.py ignores and nothing else); price_basis is dropped (a step-stop child is priced from its steps, y_wide_price), child_cap_gib 4.4 and write_schedule (a frame every 0.0011 s) stay MCA_S29's.",
+    "restart_source_child": "MCA_S29: the old run (release e123b6ad), session 1 = run 20261112-220330's child; its case-after-run tarball is RESTART_FROM (BATCH 90). restart_driver.py extract reads the state from runs/MCA_S29 and writes it under MCA_RS_B.",
+    "restart_source_index": "2222 = the uniform/time index of runs/MCA_S29/0.04196454448/uniform/time in preflight/20261112-220330-am2020-main-case/case-after-run-AM2020_planar_mural_detachment.tar.gz (read from the tarball member in this build); the full write holds w, U, p, phiSkel and uniform/phaseClotState; restart_driver.py chooses the write with exactly this index and refuses a source without it (exit 4).",
+    "restart_probe_steps": "75 = the window of S32 design 7.1 ('run 75 steps each') and of the control (old steps 2223-2297); at least 50 (RESTART_PROBE_MIN_STEPS).",
+    "stop_after_step": "2297 = restart_source_index 2222 + restart_probe_steps 75, checked by create_cases.py: step_stop_watcher.py counts the ABSOLUTE step index (a restart's first record is step 2223) and the last step run is the value; the control window ends at old step 2297 (t 0.04398 s).",
+    "wall_budget_h": "1.0 h = 3600 s: the probe cap (create_cases.py RESTART_PROBE_WALL_BUDGET_MAX_H, ruling 4 of the probe docket). The old build ran this window at 23.12 s/step (1746.69 s for the 75 steps, session logs of run 20261112-220330 / 20261113-112341), so the backstop is 2.06 times the old build's time; the S32 build's cost per step is not known.",
+    "end_time_s": "0.04845 s = MCA_S29's: the top-level endTime is compared by restart_driver.py and must equal the source's; the stop is the step stop, not the end time."
    }
   },
  {

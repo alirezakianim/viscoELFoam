@@ -81,7 +81,7 @@ def rupture_runs_after_the_be_update(src: str) -> bool:
 
 
 def ruptured_network_carries_no_shear(src: str) -> bool:
-    fs = flat(body(src, "phaseClotAxisymmetricFluid::skeletonFaceStress() const"))
+    fs = flat(body(src, "phaseClotAxisymmetricFluid::skeletonFaceStress("))
     es = flat(body(src, "phaseClotAxisymmetricFluid::elasticStress() const"))
     s = flat(src)
     return (
@@ -118,17 +118,10 @@ def label_is_diluted_and_cleared(src: str) -> bool:
             and "ruptured_[celli]=0.0;" in rel)
 
 
-def dt_reads_the_tangent(src: str) -> bool:
-    s = flat(src)
-    return (
-        # S21 B d85: `if(elasticStabilityStiffness_=="tangent")` removed,
-        # braces kept
-        'scalarstiff=1.0;{constvectorev(eigenValues(beI[celli]));' in s
-        and "stiff=(8.0/9.0)*b1+(2.0/9.0)*bRest;" in s
-        # S16: the weight per skeletonFloorBasis. S21 C2 p99 deleted the
-        # unread local wI0 = ind*intact.
-        and "constscalarw=wSite[celli];" in s
-    )
+# S-01 (deletion build 2026-11-17, docket 20261116-2040-rest-tooling 13): dt_reads_the_tangent removed. It pinned the
+# tangent stiffness in the elastic dt rate (`stiff = (8.0/9.0)*b1 + (2.0/9.0)*bRest`, the weight `w = wSite[celli]`),
+# text that lived only in correctPressureTwoVelocity (the segregated path, refused in the constructor) and was deleted
+# with it. The block step's elastic bound is S26's (check_s26_dt_bounds.py).
 
 
 # S21: dependencies_are_refused removed. The networkRupture value refusal
@@ -158,7 +151,6 @@ PREDICATES = [
     ("no shear through ruptured network", ruptured_network_carries_no_shear),
     ("memory kept only by intact network", ruptured_network_has_no_memory),
     ("label diluted, deposits mix with intact only, cleared", label_is_diluted_and_cleared),
-    ("dt reads the tangent", dt_reads_the_tangent),
     ("the critical stretch's default", defaults_are_shipped_and_zeros_are_not_written),
     ("diagnostics logged", diagnostics_are_logged),
 ]
@@ -183,9 +175,7 @@ MUTATIONS = [
     ("deposit averages debris strain in", label_is_diluted_and_cleared,
      "                        rIntact = r*(1.0 - ruptured_[celli]);\n", ""),
     # S21: "new deposits inherit rupture" removed (B a37).
-    ("dt still reads G", dt_reads_the_tangent,
-     "                            stiff = (8.0/9.0)*b1 + (2.0/9.0)*bRest;",
-     "                            stiff = 1.0;"),
+    # S-01 (deletion build 2026-11-17, docket 20261116-2040-rest-tooling 13): "dt still reads G" removed with its predicate.
     # S21: "rupture allowed without the tangent bound" (B a10) and "zeros
     # written when off" (B a11) removed.
     ("rupture line renamed", diagnostics_are_logged,

@@ -373,22 +373,22 @@ def p_C(S) -> list[str]:
                  if el in ns(k.code[sa + m.start():statement(k, sa + m.start())[1]])]
         if len(form) != 1 or len(reads) != 1 or not (form[0] < g[0][0] < reads[0]):
             f.append(f"C: solveStep's {el} is not formed from fSigE, masked, then read by {flux}, in that order")
-    # the .C: FelB = reconstruct(UNMASKED fSigmaEB); coef copies the same field; all before solveStep
+    # the .C: S32 2.2 (2026-11-17): FelB is the cell force of every site, skeletonElasticForceCell() (the Gauss sum of
+    # the one face traction; S32's W1/W2 in scripts/s32_pressure_face_tests.py), no longer reconstruct(fSigmaEB). The
+    # coef face force copies the UNMASKED skeletonElasticForceFlux() field; all before solveStep.
     fns = member_functions(c)
     fa, fb = one_fn(c, fns, "solveBlockCoupledStep")
-    rec = calls(c, fa, fb, "fvc::reconstruct")
-    felb = [r for r in rec if re.search(r"\bFelB\s*\(\s*\"FelB\"\s*,\s*$", c.nocomm[max(fa, r[0] - 60):r[0]])]
-    if len(felb) != 1 or len(felb[0][2]) != 1:
-        return f + ["C: FelB is not declared once as FelB(\"FelB\", fvc::reconstruct(<field>))"]
-    src = felb[0][2][0]
-    if not re.fullmatch(r"\w+", src):
-        return f + [f"C: FelB reconstructs '{src}', not a named face field"]
-    decls = [m for m in re.finditer(r"\b(const\s+)?surfaceScalarField\s+" + src + r"\s*\(", c.code[fa:felb[0][0]])]
+    felb = [(fa + m.start(), None, None) for m in re.finditer(
+        r"\bconst\s+volVectorField\s+FelB\s*\(\s*\"FelB\"\s*,\s*skeletonElasticForceCell\s*\(\s*\)\s*\)\s*;",
+        c.nocomm[fa:fb])]
+    if len(felb) != 1 or len(re.findall(r"\bFelB\s*\(\s*\"FelB\"", c.nocomm[fa:fb])) != 1:
+        return f + ["C: FelB is not declared once as FelB(\"FelB\", skeletonElasticForceCell())"]
+    src = "fSigmaEB"
+    decls = [m for m in re.finditer(r"\b(const\s+)?surfaceScalarField\s+" + src + r"\s*\(", c.code[fa:fb])]
     if len(decls) != 1 or not decls[0].group(1):
-        f.append(f"C: the field FelB reconstructs ({src}) is not one const surfaceScalarField")
-    elif decl_init(c, fa, fb, src, felb[0][0]) != "skeletonElasticForceFlux()":
-        f.append(f"C: FelB reconstructs {src} = {decl_init(c, fa, fb, src, felb[0][0])}, "
-                 "not the unmasked skeletonElasticForceFlux()")
+        f.append(f"C: the face force {src} is not one const surfaceScalarField")
+    elif decl_init(c, fa, fb, src, fb) != "skeletonElasticForceFlux()":
+        f.append(f"C: {src} = {decl_init(c, fa, fb, src, fb)}, not the unmasked skeletonElasticForceFlux()")
     body = c.code[fa:fb]
     fsig = [fa + m.start() for m in re.finditer(r"coef\.fSigE\s*\[[^\]]*\]\s*=(?!=)", body)]
     bfsig = [fa + m.start() for m in re.finditer(r"coef\.bFSigE\s*\[[^\]]*\]\s*=(?!=)", body)]
@@ -405,6 +405,13 @@ def p_C(S) -> list[str]:
         f.append("C: coef.isSkel / coef.FelX,Y=FelB / blockCoupled::solveStep not found")
     elif max(fsig + bfsig + isk + felx + [felb[0][0]]) > min(solves):
         f.append("C: FelB, coef.fSigE/bFSigE or coef.isSkel is filled after blockCoupled::solveStep")
+    # rest-tooling 14b D3 (2026-11-17): component for component; a swap or a duplicate keeps two `= FelB` fills.
+    for cmpt, get in (("X", "x"), ("Y", "y")):
+        if len(re.findall(r"coef\.Fel" + cmpt + r"\s*\[\s*(\w+)\s*\]\s*=\s*FelB\s*\[\s*\1\s*\]\s*\.\s*" + get
+                          + r"\s*\(\s*\)\s*;", body)) != 1:
+            f.append(f"C: coef.Fel{cmpt} is not FelB's {get} component, cell for cell")
+    if len(re.findall(r"coef\.Fel[XY]\s*\[[^\]]*\]\s*=(?!=)", body)) != 2:   # 14d: no later overwrite
+        f.append("C: coef.FelX / coef.FelY are assigned more than once in solveBlockCoupledStep")
     return f
 
 
@@ -565,7 +572,11 @@ FORCE_FNS = ["networkPresence", "networkPartialPressureUndamaged", "networkPress
              "intactShare"]
 # the force consumers pinned whole too: the face force fSigmaEB is formed in skeletonElasticForceFlux (a mask inside it
 # would be "C before reconstruct" by another road), its cell twin and the elastic stress
-WHOLE_FNS = FORCE_FNS + ["skeletonElasticForceFlux", "skeletonElasticForceCell", "elasticStress"]
+WHOLE_FNS = FORCE_FNS + ["elasticStress"]
+# S32 (2026-11-17): the face force and the cell force are S32's by design (the Gauss sum of one face traction; the torn
+# correction on the compact pressure flux alone). Owned and checked by scripts/s32_pressure_face_tests.py W1-W4, they
+# are left out here on BOTH sides (live and the pre-S27 backup).
+S32_FNS = {"skeletonElasticForceFlux", "skeletonElasticForceCell"}
 S27_FNS = {"solveElasticStrain", "beRelaxRateNow", "solveBlockCoupledStep"}
 
 
@@ -577,7 +588,7 @@ def force_sites(c: Src) -> dict[str, str]:
         out["whole:" + name] = digest(c.ns(a, b))
     pat = re.compile(r"(?<![\w.:>])(" + "|".join(FORCE_FNS) + r")\s*\(")
     for name, defs in sorted(fns.items()):
-        if name in WHOLE_FNS:
+        if name in WHOLE_FNS or name in S32_FNS:
             continue
         for i, (_, a, b) in enumerate(defs):
             sts = set()
@@ -589,6 +600,11 @@ def force_sites(c: Src) -> dict[str, str]:
                 txt = [t for t in txt if not re.fullmatch(r"constvolScalarField\w+\(intactShare\(\)\);", t)
                        or not _feeds_slope(c, t)]
                 txt = [t for t in txt if "1.0-" + GATE + "/" not in t and "1.0-thetaNetRef_*intactShare()/" not in t]
+            # S31 2.1 (F1): the wall rule's Pi_b, owned and checked by scripts/s31_patch_rule_tests.py W1
+            txt = [t for t in txt if (name, t) != ("skeletonFaceStress", "constvolScalarFieldPi(networkPartialPressure());")]
+            # S32 2.6: PHASE_CLOT_S31's wallPiJump reads Pi (log only; scripts/s32_pressure_face_tests.py)
+            txt = [t for t in txt
+                   if (name, t) != ("solveBlockCoupledStep", "constvolScalarFieldPiS31(networkPartialPressure());")]
             if txt:
                 out[f"sites:{name}#{i}"] = digest("\n".join(txt))
     return out
@@ -624,17 +640,23 @@ NO_A_PINS = {
     "whole:networkPartialPressureUndamaged": "fc3c5702791a5d25",
     "whole:networkPresence": "71a1ef7f8f77ab7f",
     "whole:networkPressureDamaged": "664253c430338e67",
-    "whole:skeletonElasticForceCell": "eae12818291026b9",
-    "whole:skeletonElasticForceFlux": "0f392ca4125570e5",
 }
+
+
+# S-01 (deletion build 2026-11-17, docket 20261116-2040-rest-tooling 13): correctPressureTwoVelocity and s17bForceParts
+# (the segregated path; momentumPressureCoupling segregated is refused in the constructor) were deleted with their
+# sites. Their pins stay in NO_A_PINS, which check_pins() still re-derives from the pre-S27 backup; the live tree must
+# NOT carry them (a site re-added under either name fails here as "live <digest>, pinned None").
+S01_DELETED = ("sites:correctPressureTwoVelocity#0", "sites:s17bForceParts#0")
 
 
 def p_noA(S) -> list[str]:
     live = force_sites(S["C"])
+    pins = {k: v for k, v in NO_A_PINS.items() if k not in S01_DELETED}
     f = []
-    for k in sorted(set(live) | set(NO_A_PINS)):
-        if live.get(k) != NO_A_PINS.get(k):
-            f.append(f"NO A: {k} differs from the pre-S27 backup (live {live.get(k)}, pinned {NO_A_PINS.get(k)})")
+    for k in sorted(set(live) | set(pins)):
+        if live.get(k) != pins.get(k):
+            f.append(f"NO A: {k} differs from the pre-S27 backup (live {live.get(k)}, pinned {pins.get(k)})")
     return f
 
 
@@ -691,7 +713,7 @@ SLOPE_CALL = "appliedNetworkSlope\n            (\n                wPiS25, dpdaS2
 MUTANTS = [
     ("M0 no-op", "", None, SLOPE_CALL, SLOPE_CALL),
     ("M4 C applied BEFORE reconstruct (fSigmaEB masked ahead of FelB)", "C", None,
-     'const volVectorField FelB("FelB", fvc::reconstruct(fSigmaEB));',
+     'const volVectorField FelB("FelB", skeletonElasticForceCell());',
      '''surfaceScalarField fSigmaEMaskedV("fSigmaEMaskedV", fSigmaEB);
     {
         scalarField& fmV = fSigmaEMaskedV.primitiveFieldRef();
@@ -704,6 +726,12 @@ MUTANTS = [
         }
     }
     const volVectorField FelB("FelB", fvc::reconstruct(fSigmaEMaskedV));'''),
+    ("M4b C: FelX filled from FelB's y component (rest-tooling 14b D3)", "C", None,
+     "coef.FelX[i] = FelB[i].x();", "coef.FelX[i] = FelB[i].y();"),
+    ("M4d C: FelX overwritten with zero after the fill (14d)", "C", None,
+     "coef.FelY[i] = FelB[i].y();", "coef.FelY[i] = FelB[i].y();\n        coef.FelX[i] = 0.0;"),
+    ("M4c C: FelY filled twice from FelB's x component", "C", None,
+     "coef.FelY[i] = FelB[i].y();", "coef.FelY[i] = FelB[i].x();"),
     ("M6 A planted at the force (networkPresence on min(thetaIntact_, thetaNetRef_))", "NO A", "::networkPresence() const",
      """        min
         (

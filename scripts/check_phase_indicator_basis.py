@@ -236,7 +236,10 @@ def isSkel_keeps_its_threshold(src: str) -> bool:
     """pos0(ind) is NOT the same boolean: the test is against 0.5*residualChi_
     and would otherwise fire in exactly the thin-skeleton cells it excludes."""
     c = compact(src)
-    return ('pos0(phaseIndicator()-dimensionedScalar("halfChi",dimless,'
+    # S-01 (deletion build 2026-11-17, docket 20261116-2040-rest-tooling 13): the shipped segregated isSkel
+    # (`pos0(phaseIndicator() - halfChi)`) was deleted with correctPressureTwoVelocity; the live isSkel is the
+    # block step's, on its one hoisted indicator indB (i34).
+    return ('pos0(indB-dimensionedScalar("halfChi",dimless,'
             '0.5*residualChi_))' in c)
 
 
@@ -627,11 +630,13 @@ def not_migrated_sites_still_read_the_raw_form(src: str) -> bool:
     """i2, i7 and i9 were deliberately NOT migrated, and i10 keeps a raw
     reference. If one of them quietly moves, the consumer map's reasons --
     unreachable, superseded, diagnostic-last -- stop describing the code.
+    T1-08 (2026-11-16) deleted i7, the legacy drag momentumPredictor built and
+    then overwrote with intrinsicDragRate(); i10 is the one raw site left.
     """
     raw = {f: v for f, v in sites_in(src, r"max\s*\(\s*1\.0\s*-\s*q_").items()
            if f not in INDICATOR_ACCESSORS}
     # S21C1 b23 deleted solveSkeleton() and b27 writeSkeletonResidual().
-    return set(raw) == {"momentumPredictor", "writeBalanceDiagnostic"}
+    return set(raw) == {"writeBalanceDiagnostic"}
 
 
 def every_indicator_site_is_one_of_two_forms(src: str) -> bool:
@@ -704,15 +709,25 @@ def every_indicator_site_is_one_of_two_forms(src: str) -> bool:
     PHASE_CLOT_LAMBDA) reads the indicator to select the clot cells of the
     load ratio. It is a diagnostic and drives nothing, so the required set
     below is unchanged.
+
+    T1-08 (2026-11-16) took it to 35 across 24 by deletion only: i7, the
+    legacy drag's chi in momentumPredictor(), built and then overwritten.
+
+    S-01 (deletion build 2026-11-17, docket 20261116-2040-rest-tooling 13)
+    took it to 30 across 22 by deletion only: correctPressureTwoVelocity()
+    (4: i26, i32 and the segregated isSkel and Kres-era reads) and
+    writeS17SecondDifferences() (1, i33), the segregated path, refused in the
+    constructor. No site was added; the required set loses only
+    writeS17SecondDifferences.
     """
     sites = {f: v for f, v in sites_in(src, INDICATOR).items()
              if f not in INDICATOR_ACCESSORS}
-    return (sum(len(v) for v in sites.values()) == 36 and len(sites) == 24
+    return (sum(len(v) for v in sites.values()) == 30 and len(sites) == 22
             and {"updateReleasedIndicator", "updateBondHold", "tornNetworkCells",
                  "releaseDetachedMaterial", "skeletonFaceStress",
                  "writeBalanceDiagnostic", "intrinsicDragRate",
                  "skeletonStressWeight", "recordStressWeight",
-                 "skeletonResidualDrag", "writeS17SecondDifferences"}
+                 "skeletonResidualDrag"}
             <= set(sites))
 
 # ---------------------------------------------------------------------------
@@ -1043,8 +1058,8 @@ MUTATIONS = [
      "        phiS = chi;\n    }\n"),
     ("threshold isSkel at zero instead of 0.5*residualChi_",
      isSkel_keeps_its_threshold,
-     "          phaseIndicator()\n          - dimensionedScalar(\"halfChi\", dimless, 0.5*residualChi_)",
-     "          phaseIndicator()"),
+     "            indB - dimensionedScalar(\"halfChi\", dimless, 0.5*residualChi_)",
+     "            indB"),
     ("leave the Kres ramp on the raw form",
      kres_ramp_reads_the_indicator,
      '        "chiReg",\n        phaseIndicator()',
@@ -1391,15 +1406,15 @@ class IndicatorBasisTests(unittest.TestCase):
         self.assertTrue(every_indicator_site_is_one_of_two_forms(self.src))
 
     def test_site_inventory_sees_a_site_added_or_removed(self):
-        # S25 V25-11: the census must FAIL on a site appearing or vanishing (36 across 24).
+        # S25 V25-11: the census must FAIL on a site appearing or vanishing (30 across 22 since S-01, 2026-11-17).
         anchor = "    const volScalarField indLR(phaseIndicator());\n"
         self.assertEqual(self.src.count(anchor), 1, "census mutation anchor not unique")
         added = self.src.replace(anchor, anchor + "    const volScalarField indLR2(phaseIndicator());\n", 1)
         self.assertFalse(every_indicator_site_is_one_of_two_forms(added),
-                         "a 37th indicator read in the same function was not detected")
+                         "a 31st indicator read in the same function was not detected")
         removed = self.src.replace(anchor, "", 1)
         self.assertFalse(every_indicator_site_is_one_of_two_forms(removed),
-                         "removing reportLoadRatio()'s read (35 across 23) was not detected")
+                         "removing reportLoadRatio()'s read (29 across 21) was not detected")
         self.assertTrue(every_indicator_site_is_one_of_two_forms(self.src + "\n// no-op control\n"))
 
 

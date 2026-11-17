@@ -39,7 +39,7 @@ import assess_case as A  # noqa: E402
 GOOD = (
     "PHASE_CLOT_CONTENT time=1.47e-06 thetaMin=0 thetaMax=0.45 thetaCNeg=0 "
     "thetaHNeg=0 contentVolume=6.0669e-16 contentChange=0 "
-    "operator=content contentSourceDt=0 kinetics=off"
+    "operator=content contentSourceDt=0"
 )
 
 

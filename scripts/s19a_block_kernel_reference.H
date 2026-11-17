@@ -6,6 +6,11 @@
 // so the kernel test can compile both. Test-only: the solver never includes
 // it. Do not edit: K14 requires the S19b kernel under identityRows to be
 // byte-identical to THIS code's CSR arrays, right-hand side and solution.
+// S30 (research/designs/2026-11-16-S30-kept-analysis.md rev. 2, section 5)
+// is the one edit since: its two changes that reach identityRows, marked
+// "S30" below -- R3's structure on every face with a skeleton side, nu3w = 0
+// included (section 2.3), and no iterative refinement on a back-substitution
+// before the final one (section 2.6). Everything else is S19a's text.
 /*---------------------------------------------------------------------------*\
     blockCoupledKernel.H -- S19, the block-coupled (Ux, Uy, Vsx, Vsy, p) step
 
@@ -637,12 +642,14 @@ inline int assemble
         FaceForm F;
         for (std::size_t f = 0; f < m.own.size(); ++f)
         {
-            if (c.nu3w[f] == 0)
+            const int o = m.own[f], n = m.nei[f];
+            // S30 section 2.3: every face with a skeleton side, nu3w = 0
+            // included.
+            if (!c.isSkel[o] && !c.isSkel[n])
             {
                 continue;
             }
             r3FaceForm(m, L, f, c.nu3w[f], F);
-            const int o = m.own[f], n = m.nei[f];
             for (std::size_t t = 0; t < F.cell.size(); ++t)
             {
                 const int col = idx(F.cell[t], 2 + F.comp[t]);
@@ -934,9 +941,15 @@ public:
     }
 
     //- S19a: solves A x = b (UMFPACK_A) on the CSC factor()'s last call built.
-    int backSolve(const Csr& A, const std::vector<double>& b, std::vector<double>& x)
+    int backSolve
+    (
+        const Csr& A, const std::vector<double>& b, std::vector<double>& x,
+        const bool refine
+    )
     {
         x.assign(A.n, 0.0);
+        // S30 section 2.6: refinement only when asked.
+        control_[UMFPACK_IRSTEP] = refine ? UMFPACK_DEFAULT_IRSTEP : 0;
         return umfpack_di_solve
         (
             UMFPACK_A, Cp_.data(), Ci_.data(), Cx_.data(),
@@ -1132,7 +1145,8 @@ inline void solveStep
             }
         }
         const auto t0 = std::chrono::steady_clock::now();
-        const int st = lu.backSolve(A, rhs, s.x);
+        // S30 section 2.6: only the final back-substitution refines.
+        const int st = lu.backSolve(A, rhs, s.x, it == nSolve - 1);
         s.tSolve += std::chrono::duration<double>
         (
             std::chrono::steady_clock::now() - t0

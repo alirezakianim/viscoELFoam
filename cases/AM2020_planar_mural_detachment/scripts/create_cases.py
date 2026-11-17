@@ -1865,6 +1865,7 @@ RESTART_PROBE_KEYS = ("restart_source_child", "restart_source_index", "restart_p
 # the keys a probe may differ from its source in: identity, prose, and the run control. Everything else (every dictionary-determining key, the schedule, the end time) is equal.
 RESTART_PROBE_FREE = {"child_id", "role", "expectation", "stop_after_step", "wall_budget_h", "price_basis"} | set(RESTART_PROBE_KEYS)
 RESTART_PROBE_MIN_STEPS = 50          # the pass rule (R5') compares steps 2-10 with steps 41-50; fewer steps have no second window
+RESTART_PROBE_WALL_BUDGET_MAX_H = 1.0  # S32 probes (docket 20261116-2150-case-s32-restart-probes, ruling 4): the build's cost per step is not known; 75 steps at the old run's 23.12 s/step (the slower window) is 0.48 h, 2x the old rate is 0.96 h. Probes only; every other dry-run child keeps S25_RT1_WALL_BUDGET_MAX_H
 
 
 def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
@@ -1890,8 +1891,8 @@ def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
         raise ValueError(f"{cid}: restart_source_child {src_id!r} must be another child_id of the same series")
     if "stop_after_step" in src or any(k in src for k in RESTART_PROBE_KEYS) or (src.get("clot_override") or {}).get("shape") == "none":
         raise ValueError(f"{cid}: restart_source_child {src_id} is itself a dry-run, gate or probe child; a probe restarts a production (clot) child's state")
-    if _is_number(child.get("wall_budget_h")) and not 0 < child["wall_budget_h"] <= S25_RT1_WALL_BUDGET_MAX_H:
-        raise ValueError(f"{cid}: a restart probe needs wall_budget_h in (0, {S25_RT1_WALL_BUDGET_MAX_H}] h (the backstop of a few steps; got {child['wall_budget_h']!r})")
+    if _is_number(child.get("wall_budget_h")) and not 0 < child["wall_budget_h"] <= RESTART_PROBE_WALL_BUDGET_MAX_H:
+        raise ValueError(f"{cid}: a restart probe needs wall_budget_h in (0, {RESTART_PROBE_WALL_BUDGET_MAX_H}] h (the backstop of a few steps; got {child['wall_budget_h']!r})")
     diff = sorted(k for k in set(child) | set(src) if k not in RESTART_PROBE_FREE and not k.startswith("_") and child.get(k, _MISSING) != src.get(k, _MISSING))
     if diff:
         raise ValueError(f"{cid}: differs from its source {src_id} in {diff}; a restart probe carries the source's physics unchanged (it may differ only in {sorted(RESTART_PROBE_FREE - {'child_id'})} "
@@ -3333,8 +3334,9 @@ def y_wide_child_refusal(child: dict, series: dict) -> None:
     if dry:
         if not _plain_int(child["stop_after_step"]) or child["stop_after_step"] < 1:
             raise ValueError(f"{cid}: stop_after_step {child['stop_after_step']!r} must be an integer >= 1 (the dry-run child stops after that many steps)")
-        if isinstance(wh, bool) or not isinstance(wh, (int, float)) or not 0 < wh <= S25_RT1_WALL_BUDGET_MAX_H:
-            raise ValueError(f"{cid}: a dry-run wide child needs wall_budget_h in (0, {S25_RT1_WALL_BUDGET_MAX_H}] h (the backstop; got {wh!r})")
+        wall_max = RESTART_PROBE_WALL_BUDGET_MAX_H if "restart_source_child" in child else S25_RT1_WALL_BUDGET_MAX_H     # a restart probe's own cap (restart_probe_refusal holds the same number)
+        if isinstance(wh, bool) or not isinstance(wh, (int, float)) or not 0 < wh <= wall_max:
+            raise ValueError(f"{cid}: a dry-run wide child needs wall_budget_h in (0, {wall_max}] h (the backstop; got {wh!r})")
         if "price_basis" in child:
             raise ValueError(f"{cid}: price_basis is not a dry-run key (its steps are stop_after_step); here it would be silently inert")
     else:
@@ -3821,7 +3823,7 @@ def y_mm_pairs_refusal(controls: dict) -> None:
     """The three children of the series against each other: one steady, one gate, one lt; the gate is seeded from the steady and the lt from the gate; the lt differs from the gate ONLY in the
     clot, the run control and the schedule (the same dictionaries otherwise: the state it starts from was made by them)."""
     for name in Y_MM_SERIES:
-        kids = [c for c in controls["children"] if c["series"] == name]
+        kids = [c for c in controls["children"] if c["series"] == name and "restart_source_child" not in c]      # a restart probe carries its source's role (restart_probe_refusal makes it equal); it is no fourth child of the chain
         if not kids:
             continue
         by_role = {}

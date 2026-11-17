@@ -64,6 +64,19 @@ coupled-solve/), sections 2, 5 and 12.
    cE = 0 on those faces (C exactly: cE multiplies only El there); the
    unmasked cE must FAIL K14.
 
+10. S30 (research/designs/2026-11-16-S30-kept-analysis.md rev. 2, sections
+   2 and 6; docket research/investigations/20261116-1630-S30-kept-analysis/):
+   K4 restated (the rebuild rule) and K17-K21 (the same solution with S and
+   S = isSkel, the same pattern, the redo, irFirst/irFinal, the cached
+   stencil) pass; each S30 entry of MUTATIONS FAILS its check; source pins on
+   the dispatch (the stencil and the pattern passed), rule 3 in postSolve,
+   the record's new keys and PHASE_CLOT_COST's four timers, each with a
+   mutation. The healthy record carries the new keys.
+   S31 (docket report 04, defects D1-D4): the band row's scale D (scale 1,
+   2 D, D without Kres), the two residual lines (each lowered, raised,
+   swapped), the solve-stage trigger (stage 2 alone) and the cached stencil
+   (drifted in place) each have a mutation that FAILS its K17/K19/K21 check.
+
 SuiteSparse is found from $SUITESPARSE_ROOT (include/suitesparse, lib), then
 /usr, /usr/local, /opt/homebrew. If none has umfpack.h this guard FAILS (exit
 2): the design forbids skipping the check (section 2, Build).
@@ -133,23 +146,26 @@ MUTATIONS = [
      [("        cscOfCsr(A, Cp_, Ci_, Cx_);\n",
        "        if (!samePattern) { cscOfCsr(A, Cp_, Ci_, Cx_); }\n")],
      "FAIL K4 solution correct on the kept symbolic"),
-    # S19b section 3: the seven K15 mutations. Each acts under eliminate only,
-    # so K1-K14 (identityRows) still pass and K15 runs; each must FAIL K15.
+    # S19b section 3: the seven K15 mutations. Each acts under eliminate only.
+    # S30: K4 (restated) and K17-K21 run the eliminate path before K13, so
+    # each is now killed there and the full-size K13-K15 are not reached;
+    # the expected FAIL is the first S30 check that sees it (probed
+    # 2026-11-16, docket 20261116-1630 report 03).
     ("S19b: drag lumen-Vs references dropped (the lumen U row keeps dU + KV)",
      [("            T.add(rU, idx(P, 2 + k), -KV);\n",
        "            if (c.isSkel[P] || !lay.eliminate) { T.add(rU, idx(P, 2 + k), -KV); }\n")],
-     "FAIL K15 eliminate = identityRows"),
+     "FAIL K4 solution correct on the kept symbolic"),
     ("S19b: upVs/loVs interface references dropped",
      [("                T.add(idx(o, 2 + k), idx(n, 2 + k), c.upVs[f]);\n",
        "                if (c.isSkel[n] || !lay.eliminate) { T.add(idx(o, 2 + k), idx(n, 2 + k), c.upVs[f]); }\n"),
       ("                T.add(idx(n, 2 + k), idx(o, 2 + k), c.loVs[f]);\n",
        "                if (c.isSkel[o] || !lay.eliminate) { T.add(idx(n, 2 + k), idx(o, 2 + k), c.loVs[f]); }\n")],
-     "FAIL K15 eliminate = identityRows"),
+     "FAIL K4 solution correct on the kept symbolic"),
     ("S19b: R3 interface references dropped",
      [("                const int col = idx(F.cell[t], 2 + F.comp[t]);\n",
        "                const int col = idx(F.cell[t], 2 + F.comp[t]);\n"
        "                if (lay.eliminate && !c.isSkel[F.cell[t]]) { continue; }\n")],
-     "FAIL K15-R3 eliminate = identityRows"),
+     "FAIL K18 A.p and A.i identical"),
     ("S19b: p-row lumen-Vs references dropped (red team 02 F4)",
      [("                T.add(row, idx(o, 2 + k), sg*c.phiSf[f]*Sk*wf);\n",
        "                if (c.isSkel[o] || !lay.eliminate) { T.add(row, idx(o, 2 + k), sg*c.phiSf[f]*Sk*wf); }\n"),
@@ -157,11 +173,11 @@ MUTATIONS = [
        "                if (c.isSkel[n] || !lay.eliminate) { T.add(row, idx(n, 2 + k), sg*c.phiSf[f]*Sk*(1 - wf)); }\n"),
       ("            T.add(row, idx(P, 2 + k), c.bPhiS[bf]*Sk);\n",
        "            if (c.isSkel[P] || !lay.eliminate) { T.add(row, idx(P, 2 + k), c.bPhiS[bf]*Sk); }\n")],
-     "FAIL K15 eliminate = identityRows"),
+     "FAIL K4 solution correct on the kept symbolic"),
     ("S19b: a lumen-Vs reference mapped to the wrong component",
      [("                lay.col[i] = lay.col[idx(P, k - 2)];\n",
        "                lay.col[i] = lay.col[idx(P, 3 - k)];\n")],
-     "FAIL K15 eliminate = identityRows"),
+     "FAIL K17 the solution with S equals the solution with S = isSkel"),
     # The full (cell, var) number used where the Layout's is meant; wrapped
     # into range so the defect is defined behaviour.
     ("S19b: the non-orthogonal rhs not remapped through the Layout",
@@ -169,11 +185,11 @@ MUTATIONS = [
        "                rhs[lay.row[idx(m.nei[f], 4)]] += e;\n",
        "                rhs[idx(m.own[f], 4) % lay.n] -= e;\n"
        "                rhs[idx(m.nei[f], 4) % lay.n] += e;\n")],
-     "FAIL K15 eliminate = identityRows"),
+     "FAIL K17 the solution with S equals the solution with S = isSkel"),
     ("S19b: lumen Vs expanded from the old Vs instead of U",
      [("        s.x[i] = xc[lay.col[i]];\n",
        "        s.x[i] = lay.row[i] < 0 ? x0[i] : xc[lay.col[i]];\n")],
-     "FAIL K15 eliminate = identityRows, max|d|/max|x| <= 1e-12: lumen Vs (= U)"),
+     "FAIL K17 Vs == U exactly in every cell that is not isSkel"),
     # S22 (V22-1): the UMFPACK path's statistics and the template.
     ("S22: UmfpackLU::stats loses NOFF_DIAG",
      [("            s.noffdiag = ni[UMFPACK_NOFF_DIAG];\n", "            s.noffdiag = -1;\n")],
@@ -192,11 +208,130 @@ MUTATIONS = [
      [("    return end == v.size() || !std::isdigit(static_cast<unsigned char>(v[end]));\n",
        "    return true;\n")],
      "FAIL K16 mklVersionPinned refuses 2026.10"),
+    # S30 (design section 6): each check shown failing on its mutation.
+    ("S30 check 3: rule 2 removed (a skeleton cell outside S keeps the old S)",
+     [("        outside = outside || (c.isSkel[P] && !pat.S[P]);\n", "")],
+     "FAIL K4 rule 2: a skeleton cell outside S rebuilds S and analyses"),
+    ("S30 check 3: rule 3 removed (a write time does not rebuild)",
+     [("    const bool rebuild = noS || outside || pat.afterWrite;\n",
+       "    const bool rebuild = noS || outside;\n")],
+     "FAIL K4 rule 3: the step after a write time rebuilds S and analyses"),
+    ("S30 check 1: a band row without its -D entry",
+     [("                T.add(rS, idx(P, k), -sc);\n", "")],
+     "FAIL K17 the solution with S equals the solution with S = isSkel"),
+    ("S30 check 1: a skeleton value written into a band row",
+     [("                T.add(rS, idx(P, k), -sc);\n",
+       "                T.add(rS, idx(P, k), -sc);\n                b[rS] += c.sVs[k][P];\n")],
+     "FAIL K17 the solution with S equals the solution with S = isSkel"),
+    ("S30 check 1: an R3 value written on a band row",
+     [("                else if (S[o])\n                {\n                    T.add(idx(o, 2), col, 0.0);\n"
+       "                    T.add(idx(o, 3), col, 0.0);\n",
+       "                else if (S[o])\n                {\n                    T.add(idx(o, 2), col, -F.c0[t]);\n"
+       "                    T.add(idx(o, 3), col, -F.c1[t]);\n")],
+     "FAIL K17 the solution with S equals the solution with S = isSkel"),
+    ("S30 check 1: the band's Vs := U expansion removed",
+     [("            s.x[idx(P, 2)] = s.x[idx(P, 0)];\n            s.x[idx(P, 3)] = s.x[idx(P, 1)];\n", "")],
+     "FAIL K17 Vs == U exactly in every cell that is not isSkel"),
+    ("S30 check 2: the nu3w == 0 skip restored",
+     [("            if (!S[o] && !S[n])\n            {\n                continue;\n            }\n            r3FaceForm",
+       "            if (c.nu3w[f] == 0)\n            {\n                continue;\n            }\n            r3FaceForm")],
+     "FAIL K18 A.p and A.i identical"),
+    ("S30 check 2: the pressure-gradient columns back on isSkel (L738)",
+     [("                else if (S[P])\n                {\n                    T.add(idx(P, 2 + k), idx(G[P].cell[j], 4), 0.0);\n                }\n", "")],
+     "FAIL K18 A.p and A.i identical"),
+    ("S30 check 2: R3's band rows back on isSkel (L787, L792)",
+     [("                else if (S[o])\n                {\n                    T.add(idx(o, 2), col, 0.0);\n"
+       "                    T.add(idx(o, 3), col, 0.0);\n                }\n", ""),
+      ("                else if (S[n])\n                {\n                    T.add(idx(n, 2), col, 0.0);\n"
+       "                    T.add(idx(n, 3), col, 0.0);\n                }\n", "")],
+     "FAIL K18 A.p and A.i identical"),
+    # With R3 on (K18) the R3 stencil covers this column; K4 (R3 off) sees it.
+    ("S30 check 2: a structural zero dropped (the band's upVs column)",
+     [("            else if (S[o])\n            {\n                T.add(idx(o, 2 + k), idx(n, 2 + k), 0.0);\n            }\n", "")],
+     "FAIL K4 symbolic kept on a mask change inside S"),
+    ("S30 check 4: the redo removed",
+     [("        if (bad || high)\n", "        if (false)\n")],
+     "FAIL K19 a phase-22 error on a kept analysis: redone once with a fresh analysis"),
+    ("S30 check 4: the redo allowed twice",
+     [("            blockSolveAttempt\n            (\n                m, c, G, A, b0, lay, nNonOrth, x0, true, lu, s, kc, rhs, xc\n            );\n",
+       "            blockSolveAttempt\n            (\n                m, c, G, A, b0, lay, nNonOrth, x0, true, lu, s, kc, rhs, xc\n            );\n"
+       "            if (s.status != LU::statusOk)\n            {\n                ++pat.staleRedos;\n"
+       "                blockSolveAttempt(m, c, G, A, b0, lay, nNonOrth, x0, true, lu, s, kc, rhs, xc);\n            }\n")],
+     "FAIL K19 a phase-22 error after the fresh analysis too on a kept analysis: redone once"),
+    ("S30 check 4: the residual trigger reads linResScaled alone",
+     [("            && (linRes > staleRedoLinRes || linResScaled > staleRedoLinResScaled);\n",
+       "            && (linResScaled > staleRedoLinResScaled);\n")],
+     "FAIL K19 linRes 1e-10 (linResScaled below its line) on a kept analysis: redone once"),
+    ("S30 check 4: tNumeric not summed over the two attempts",
+     [("    s.tNum += tNum;\n", "    s.tNum = tNum;\n")],
+     "FAIL K19 a phase-22 error: tSymbolic and tNumeric summed over both attempts"),
+    ("S30 check 5: refinement removed from the final solve",
+     [("        const bool refine = it == nSolve - 1;\n", "        const bool refine = false;\n")],
+     "FAIL K20 irFirst = 0 and irFinal > 0 on every step"),
+    ("S30 check 5: the setting not restored after the first solve (UMFPACK)",
+     [("        control_[UMFPACK_IRSTEP] = refine ? UMFPACK_DEFAULT_IRSTEP : 0;\n",
+       "        if (!refine) { control_[UMFPACK_IRSTEP] = 0; }\n")],
+     "FAIL K20 irFirst = 0 and irFinal > 0 on every step"),
+    # S31 (docket 20261116-1630 report 04, D1-D4).
+    ("S31 D1: the band row's scale is 1",
+     [("                const double sc = D > 0 ? D : 1.0;\n", "                const double sc = 1.0;\n")],
+     "FAIL K17 a band cell's Vs row carries the diagonal the same cell carries when flagged isSkel, and minus it on its U column"),
+    ("S31 D1: the band row's scale is 2 D",
+     [("                const double sc = D > 0 ? D : 1.0;\n", "                const double sc = D > 0 ? 2.0*D : 1.0;\n")],
+     "FAIL K17 a band cell's Vs row carries the diagonal the same cell carries when flagged isSkel, and minus it on its U column"),
+    ("S31 D1: the band row's D lacks Kres",
+     [("                const double D = c.dVs[k][P] + KsV;\n", "                const double D = c.dVs[k][P] + KV;\n")],
+     "FAIL K17 a band cell's Vs row carries the diagonal the same cell carries when flagged isSkel, and minus it on its U column"),
+    ("S31 D2: the linRes line lowered to 1e-12",
+     [("static const double staleRedoLinRes = 1e-11;\n", "static const double staleRedoLinRes = 1e-12;\n")],
+     "FAIL K19 linRes 9e-12 (0.9 of its line): no redo, the kept analysis is kept"),
+    ("S31 D2: the linRes line lowered to 1e-13",
+     [("static const double staleRedoLinRes = 1e-11;\n", "static const double staleRedoLinRes = 1e-13;\n")],
+     "FAIL K19 today's production maxima (linRes 3.3e-13, linResScaled 3.5e-15): no redo, the kept analysis is kept"),
+    ("S31 D2: the linRes line raised to 1e-10",
+     [("static const double staleRedoLinRes = 1e-11;\n", "static const double staleRedoLinRes = 1e-10;\n")],
+     "FAIL K19 linRes 1.1e-11 (1.1 of its line): redone once with a fresh analysis, cause residual"),
+    ("S31 D2: the linResScaled line lowered to 1e-14",
+     [("static const double staleRedoLinResScaled = 1e-13;\n", "static const double staleRedoLinResScaled = 1e-14;\n")],
+     "FAIL K19 linResScaled 9e-14 (0.9 of its line): no redo, the kept analysis is kept"),
+    ("S31 D2: the linResScaled line raised to 1e-12",
+     [("static const double staleRedoLinResScaled = 1e-13;\n", "static const double staleRedoLinResScaled = 1e-12;\n")],
+     "FAIL K19 linResScaled 1.1e-13 (1.1 of its line): redone once with a fresh analysis, cause residual"),
+    ("S31 D2: the two lines swapped",
+     [("static const double staleRedoLinRes = 1e-11;\n", "static const double staleRedoLinRes = 1e-13;\n"),
+      ("static const double staleRedoLinResScaled = 1e-13;\n", "static const double staleRedoLinResScaled = 1e-11;\n")],
+     "FAIL K19 today's production maxima (linRes 3.3e-13, linResScaled 3.5e-15): no redo, the kept analysis is kept"),
+    ("S31 D3: the redo triggered by the numeric stage alone",
+     [("        const bool bad = s.status != LU::statusOk && (s.stage == 2 || s.stage == 3);\n",
+       "        const bool bad = s.status != LU::statusOk && (s.stage == 2);\n")],
+     "FAIL K19 a phase-33 error from backSolve (S31 D3) on a kept analysis: redone once with a fresh analysis"),
+    # Design check 6: a solveStep that rewrites its cached stencil in place
+    # (const_cast; 1e-9 relative) hands the next step a different stencil.
+    ("S31 D4 (design check 6): the cached stencil drifted in place by solveStep",
+     [("    s.nIdentity = assemble(m, c, G, L, A, b0, lay, pat.S);\n",
+       "    s.nIdentity = assemble(m, c, G, L, A, b0, lay, pat.S);\n"
+       "    for (LsqRow& r : const_cast<std::vector<LsqRow>&>(L)) { for (double& v : r.gx) { v *= 1.0 + 1e-9; } }\n")],
+     "FAIL K21 the cached stencil gives x and F bit-identical to a stencil computed each step"),
 ]
 
 # Mutations of the SOLVER text: (name, [(anchor, replacement)], the pin that
 # must then be reported missing).
 SOURCE_MUTATIONS = [
+    # rest-tooling 14b D1, D4 (2026-11-17).
+    ("the block step put under a condition in pressureCorrector()",
+     [("    solveBlockCoupledStep();\n    tUEqn.clear();\n}\n",
+       "    if (false)\n    {\n        solveBlockCoupledStep();\n        tUEqn.clear();\n    }\n}\n")],
+     "pressureCorrector() is the block step"),
+    ("the kernel's Kres zeroed", [("        coef.Kres[i] = KresIn[i];\n", "        coef.Kres[i] = 0.0;\n")],
+     "Kres of the block diagonal read from KresIn"),
+    ("the kernel's Kres overwritten at the end of the fill loop (14d)",
+     [("        coef.isSkel[i] = isSkelB[i] > 0.5 ? 1 : 0;\n    }\n",
+       "        coef.isSkel[i] = isSkelB[i] > 0.5 ? 1 : 0;\n        coef.Kres[i] = 0.0;\n    }\n")],
+     "Kres of the block diagonal read from KresIn"),
+    ("the kernel's Kres read from the drag",
+     [("    const scalarField& KresIn = KresB.primitiveField();\n",
+       "    const scalarField& KresIn = KdB.primitiveField();\n")],
+     "the kernel's Kres is KresB's cells"),
     ("S25 F: the default tau_v loses its timeScale_ factor",
      [('            "networkViscosityTau", timeScale_*2.5e-4\n',
        '            "networkViscosityTau", 2.5e-4\n')],
@@ -272,6 +407,20 @@ SOURCE_MUTATIONS = [
     ("S22 config loses the thread source",
      [('        << " solverThreadsSource=" << s22ThreadsSource.c_str()\n', "")],
      "S22: PHASE_CLOT_S19_CONFIG echoes the S22 keys"),
+    # S30 sections 2.4, 2.7, 2.8, 2.9.
+    ("S30: the stencil recomputed every step",
+     [("        if (blockLsq_.empty() && !blockCoupled::lsqRows(bm, blockLsq_))\n",
+       "        if (!blockCoupled::lsqRows(bm, blockLsq_))\n")],
+     "S30: the stencil is computed once and passed with the pattern"),
+    ("S30: rule 3 not stored by postSolve",
+     [("    blockPattern_.afterWrite = runTime.writeTime();\n", "")],
+     "S30: postSolve stores runTime.writeTime() for rule 3"),
+    ("S30 record loses staleRedoCause",
+     [('            << " staleRedoCause=" << st.staleRedoCause\n', "")],
+     "S30: PHASE_CLOT_S19 logs the S30 keys"),
+    ("S30 COST loses blockAssemble",
+     [('        << " blockAssemble=" << tBlockAssemble_\n', "")],
+     "S30: PHASE_CLOT_COST logs block, blockAssemble, predictor, diagnostic"),
 ]
 
 # S27 C: mutations of the kernel TEST's dense reference (not the kernel),
@@ -324,7 +473,7 @@ S19_HEALTHY = [
     ("time", None), ("step", None), ("mode", "blockCoupled"), ("tSolve", "0.05"),
     ("tNumeric", "0.61"), ("tSymbolic", "0.02"), ("symbolicCount", "1"),
     ("backSubstitutions", "2"), ("linRes", "2.7e-15"), ("linResScaled", "3.9e-16"),
-    ("rcond", "1e-12"), ("n", "106624"), ("nnz", "1947768"), ("strategyUsed", "1"),
+    ("rcond", "1e-12"), ("n", "110624"), ("nnz", "1947768"), ("strategyUsed", "1"),
     ("orderingUsed", "1"), ("lunz", "30000000"), ("numericPeakGB", "0.2226"),
     ("noffdiag", "0"), ("rowSumMin", "1.3e-17"), ("rowSumMax", "2"),
     ("contResAbs", "1e-20"), ("kMatch", "0"), ("kresMatch", "0"),
@@ -332,6 +481,13 @@ S19_HEALTHY = [
     ("lumenIdentityRows", "0"), ("lumenEliminated", "25088"),
     ("uMax", "0.0045678901234567891"), ("vsMax", "0.0012345678901234567"),
     ("pMax", "0.073706600000000001"),
+    # S30 section 2.9 (after the existing keys): a band of 2000 cells keeps
+    # its Vs, so n = 5 x 31360 - 2 x (25088 - 2000); lumenEliminated keeps
+    # its meaning.
+    ("patternCells", "8272"), ("patternBand", "2000"), ("patternEliminated", "23088"),
+    ("patternRebuilds", "1"), ("staleRedo", "0"), ("staleRedoCause", "none"),
+    ("keptPerturbed", "-1"), ("bandUnitRows", "0"), ("irFirst", "0"), ("irFinal", "2"),
+    ("dtSinceAnalysis", "1"),
 ]
 S19_SPEC = {"s19": {"momentumPressureCoupling": "blockCoupled", "networkViscosity": "none"}}
 # S19b C1: the identityRows control (S19a's system: n = 5 x nCells).
@@ -361,7 +517,7 @@ ASSESSOR_MUTATIONS = [
 # S19b C1 (the control is the control), on the identityRows log.
 ASSESSOR_MUTATIONS_ID = [
     ("S19b: no identity rows on one step of the control", 1, {"lumenIdentityRows": "0"}, "c1"),
-    ("S19b: n < 5 x nCells on one step of the control", 0, {"n": "106624"}, "c1"),
+    ("S19b: n < 5 x nCells on one step of the control", 0, {"n": "110624"}, "c1"),
     ("S19b: lumenIdentityRows missing on one step of the control", 2, {"lumenIdentityRows": None}, "c1"),
     ("S19b: the control's config echoes eliminate", "config", "eliminate", "c1"),
 ]
@@ -412,7 +568,7 @@ def assessor_gates() -> int:
                 "numeric_peak_gb_max": 0.2226, "t_numeric_max": 0.61, "n_cells": S19_NCELLS,
                 "c1": None, "lumen_expected": "eliminate"}
         wwant = {"noffdiag_max": 0.0, "row_sum_min_min": 1.3e-17, "row_sum_max_max": 2.0,
-                 "n_last": 106624.0, "nnz_last": 1947768.0, "lumen_eliminated_last": 25088.0,
+                 "n_last": 110624.0, "nnz_last": 1947768.0, "lumen_eliminated_last": 25088.0,
                  "lumen_identity_rows_last": 0.0}
         ok = (all(v is True for v in healthy.values()) and r["g4"] is None
               and all(r[k] == v for k, v in want.items())
@@ -615,17 +771,30 @@ def source_pins(src: str | None = None, ktext: str | None = None) -> list[str]:
         # S25 F (2026-10-10): the default tau_v is a PHYSICAL time (2.5e-4 s), scaled by the dictionary's timeScale
         ("R3 tau key, default timeScale_*2.5e-4",
          'lookupOrDefault<scalar>("networkViscosityTau",timeScale_*2.5e-4)'),
-        ("pressureCorrector dispatches to the block only under blockCoupled",
-         "if(s19BlockCoupled()){solveBlockCoupledStep();tUEqn.clear();return;}incompressibleFluid::pressureCorrector();"),
-        ("the segregated corrector is still the shipped dispatch",
-         "if(tVsEqn.valid()){correctPressureTwoVelocity();return;}"),
-        ("the predictors are skipped only under blockCoupled",
-         "if(s19BlockCoupled()){return;}if(pimple.momentumPredictor())"),
-        ("the shipped U predictor is unchanged", "solve(UEqn==-phiFluid_*fvc::grad(p_));"),
+        # S-01 (deletion build 2026-11-17, docket 20261116-2040-rest-tooling 13): the segregated path is deleted
+        # (segregated is refused in the constructor). pressureCorrector() is the block step with no fall-through, and
+        # momentumPredictor() ends after UEqn's constraint (no U/Vs predictor solve). The pins on the deleted dispatch
+        # (`if (tVsEqn.valid()) correctPressureTwoVelocity()`), the fall-through and the shipped U predictor went;
+        # their absence is asserted below.
+        # rest-tooling 14b D1 (2026-11-17): the WHOLE function is pinned, so the two calls cannot sit under a condition.
+        ("pressureCorrector() is the block step",
+         "void Foam::solvers::phaseClotAxisymmetricFluid::pressureCorrector(){"
+         "// S19: one block solve replaces the PIMPLE correctors (nCorrectors is"
+         "// logged and unused under blockCoupled)."
+         "solveBlockCoupledStep();tUEqn.clear();}"),
+        ("momentumPredictor() ends after UEqn's constraint",
+         "fvConstraints().constrain(UEqn);//S19:underblockCoupledtheUandVspredictorsarepartoftheone"
+         "//blocksolveinpressureCorrector()(designsection2).}"),
         ("the config line", 'Info<<"PHASE_CLOT_S19_CONFIG"'),
         ("the per-step record", 'Info<<"PHASE_CLOT_S19time="'),
         ("K read from the solver's drag field", "coef.K[i]=KdIn[i];"),
         ("Kres read from skeletonResidualDrag()", 'constvolScalarFieldKresB("Kres",skeletonResidualDrag());'),
+        # rest-tooling 14b D4 (2026-11-17): the Kres the kernel puts on the block diagonal is that field, cell for cell.
+        ("the kernel's Kres is KresB's cells", "constscalarField&KresIn=KresB.primitiveField();"),
+        # 14d (2026-11-17): the WHOLE fill loop up to the next comment, so a later overwrite inside or right after it shows.
+        ("Kres of the block diagonal read from KresIn",
+         "coef.K[i]=KdIn[i];coef.Kres[i]=KresIn[i];coef.phiF[i]=phiFB[i];coef.phiS[i]=phiSB[i];"
+         "coef.FelX[i]=FelB[i].x();coef.FelY[i]=FelB[i].y();coef.isSkel[i]=isSkelB[i]>0.5?1:0;}//R3(section12):"),
         ("lagged non-orthogonal correction refused", "blockCoupledlagsthenon-orthogonal"),
         ("run-time bond refusal", "blockCoupledisforfreeclots"),
         ("UMFPACK status refusal", "UMFPACKstatus"),
@@ -636,7 +805,8 @@ def source_pins(src: str | None = None, ktext: str | None = None) -> list[str]:
         ("R3 boundary weights zeroed", "blockCoupled::r3ZeroBoundaryWeights(coef.bNu3w);"),
         ("F16: R3's diagonal in A_s of the face inverse, R3 only",
          'constvolScalarFieldDblkB("DblkB",VsEqn.A()+KdB+KresB+r3AsB);'),
-        ("the shipped lumen overwrite is untouched", "Vs_=isSkel*Vs_+(1.0-isSkel)*U;"),
+        # S-01 (deletion build 2026-11-17, docket 20261116-2040-rest-tooling 13): the segregated corrector's lumen
+        # overwrite `Vs_ = isSkel*Vs_ + (1.0 - isSkel)*U` went with it.
         ("the shipped isSkel expression is reused", "isSkelB"),
         ("the s19BlockCoupled() predicate",
          'boolFoam::solvers::phaseClotAxisymmetricFluid::s19BlockCoupled()const'
@@ -694,10 +864,25 @@ def source_pins(src: str | None = None, ktext: str | None = None) -> list[str]:
         ("S22: the value refusals", '"usetrueorfalse(S22section4)."'),
         ("S22: the three keys are refused outside blockCoupled",
          'if(phaseClotProperties_.found(key)){FatalErrorInFunction<<"phaseClotPropertieskey`"<<key'),
+        # S30 section 2.8: the stencil and the pattern state are passed.
         ("S22: the dispatch",
-         'if(pardisoB){blockCoupled::solveStep(bm,coef,nNonOrth,x0,blockPardiso_(),st);}'
+         'if(pardisoB){blockCoupled::solveStep(bm,coef,nNonOrth,x0,blockPardiso_(),st,blockLsq_,blockPattern_);}'
          'else{if(!blockLU_.valid()){blockLU_.reset(newblockCoupled::UmfpackLU());}'
-         'blockCoupled::solveStep(bm,coef,nNonOrth,x0,blockLU_(),st);}'),
+         'blockCoupled::solveStep(bm,coef,nNonOrth,x0,blockLU_(),st,blockLsq_,blockPattern_);}'),
+        ("S30: the stencil is computed once and passed with the pattern",
+         'if(blockLsq_.empty()&&!blockCoupled::lsqRows(bm,blockLsq_))'),
+        ("S30: postSolve stores runTime.writeTime() for rule 3",
+         'blockPattern_.afterWrite=runTime.writeTime();'),
+        ("S30: PHASE_CLOT_S19 logs the S30 keys",
+         '<<"patternCells="<<st.patternCells<<"patternBand="<<st.patternBand'
+         '<<"patternEliminated="<<st.patternEliminated'
+         '<<"patternRebuilds="<<label(blockPattern_.rebuilds)<<"staleRedo="<<label(blockPattern_.staleRedos)'
+         '<<"staleRedoCause="<<st.staleRedoCause<<"keptPerturbed="<<st.keptPerturbed'
+         '<<"bandUnitRows="<<st.bandUnitRows<<"irFirst="<<st.irFirst<<"irFinal="<<st.irFinal'
+         '<<"dtSinceAnalysis="<<dtSinceAnalysis;'),
+        ("S30: PHASE_CLOT_COST logs block, blockAssemble, predictor, diagnostic",
+         '<<"block="<<tBlock_<<"blockAssemble="<<tBlockAssemble_<<"predictor="<<tPredictor_'
+         '<<"diagnostic="<<(phaseClotWallNow()-tDiagnosticStart)'),
         ("S22: a perturbed pivot is refused",
          'if(pardisoB&&st.status==blockCoupled::PardisoLU::statusPerturbed){FatalErrorInFunction'),
         ("S22: any PARDISO error is refused",
@@ -733,6 +918,11 @@ def source_pins(src: str | None = None, ktext: str | None = None) -> list[str]:
     for name, pin in pins:
         if flat(pin) not in f:
             bad.append(f"solver pin missing: {name}")
+    # S-01 (deletion build 2026-11-17, docket 20261116-2040-rest-tooling 13): no call of the segregated path survives.
+    for gone in ("incompressibleFluid::pressureCorrector();", "incompressibleFluid::correctPressure();",
+                 "correctPressureTwoVelocity();", "pimple.momentumPredictor()"):
+        if gone in f:
+            bad.append(f"deleted segregated call present: {gone}")
     # S22 sections 2.3, 2.6: the kernel's MKL loading.
     k = KERNEL.read_text() if ktext is None else ktext
     kf = flat(k)

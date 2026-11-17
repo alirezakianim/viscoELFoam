@@ -18,6 +18,9 @@
 //   F3  the same mesh with every cell isSkel = 1: a digest of x, F and bF is
 //       printed (`DIGEST allSkel <hex>`); the driver compares it with the same
 //       test built on the pre-S27 kernel (bitwise: no body face changes).
+//       S30 (design 2026-11-16-S30-kept-analysis.md section 2.6): F3 is the
+//       orthogonal solve (k = 0), whose one back-substitution is refined as
+//       before; at k = 2 S30's unrefined first solve moves x at round-off.
 // Each in both lumen modes (eliminate, the children's; identityRows).
 //
 // Compiled by scripts/s27_kernel_tests.py like check_s19_block_coupled.py
@@ -42,6 +45,21 @@
 
 using namespace blockCoupled;
 typedef std::vector<double> Vec;
+
+// S30: solveStep takes the R3 stencil and the pattern state; built on the
+// pre-S27 kernel (the pre-S30 call) with -DS27_PRE_S30_KERNEL.
+template<class LU>
+static void runStep(const Mesh& m, const Coeffs& c, const int k, const Vec& x0, LU& lu, Step& s)
+{
+#ifdef S27_PRE_S30_KERNEL
+    solveStep(m, c, k, x0, lu, s);
+#else
+    std::vector<LsqRow> L;
+    if (c.r3) lsqRows(m, L);
+    Pattern pat;
+    solveStep(m, c, k, x0, lu, s, L, pat);
+#endif
+}
 
 static int fails = 0;
 static void check(const bool ok, const char* tag, const char* what, const double v)
@@ -387,7 +405,7 @@ int main()
 
             Vec x0(5*m.nCells, 0.0);
             UmfpackLU lu; Step s;
-            solveStep(m, c, 0, x0, lu, s);
+            runStep(m, c, 0, x0, lu, s);
             check(s.status == 0, T1, "step status OK", double(s.status));
             int nM, nBM;
             checkEl(m, c, s, T1, nM, nBM);
@@ -411,7 +429,7 @@ int main()
             setForces(m, c, F, fsx, fsy, fpx, fpy);
             Vec x0(5*m.nCells); for (auto& v : x0) v = 0.05*(2*U01(rng) - 1);
             UmfpackLU lu; Step s;
-            solveStep(m, c, 2, x0, lu, s);
+            runStep(m, c, 2, x0, lu, s);
             check(s.status == 0, T2, "step status OK", double(s.status));
             int nM, nBM;
             checkEl(m, c, s, T2, nM, nBM);
@@ -431,7 +449,7 @@ int main()
             setForces(m, c, F, fsx, fsy, fpx, fpy);
             Vec x0(5*m.nCells, 0.01);
             UmfpackLU lu; Step s;
-            solveStep(m, c, 2, x0, lu, s);
+            runStep(m, c, 0, x0, lu, s);
             std::uint64_t h = 1469598103934665603ull;
             h = fnv(h, s.x); h = fnv(h, s.F); h = fnv(h, s.bF); h = fnv(h, s.El); h = fnv(h, s.bEl);
             std::printf("DIGEST allSkel%s %016llx\n", elim ? "Elim" : "Ident", (unsigned long long)h);

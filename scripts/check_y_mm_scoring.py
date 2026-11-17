@@ -111,7 +111,7 @@ def main() -> int:
         (fixed / "0" / "p").write_text("boundaryField { inlet { type fixedValue; value uniform 0.0737066; } }")
         r = A.s19_report("", s19, fixed)
         if importlib.util.find_spec("numpy") is None:
-            print("skip s19_report: the fixedValue regression needs numpy (free_shell_timeseries); NOT checked under this python")
+            check(False, "s19_report: the fixedValue regression needs numpy (free_shell_timeseries); run this under PY_NUMPY, a skip under a PASS is the defect")
         else:
             check(r["q0"] is not None and math.isclose(r["q0"], 1.0417e-13, rel_tol=1e-4) and r["g4"] is None, f"s19_report: a fixedValue inlet is unchanged (q0 {r['q0']!r}, g4 {r['g4']!r})")
         # 3. the per-child route

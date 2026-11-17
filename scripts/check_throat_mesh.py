@@ -19,6 +19,7 @@ CALIBRATION: the unbent mesh is pushed through the same checks, and each check
 is exercised against a deliberately broken profile, so a pass means the checks
 discriminate rather than merely not-crash.
 """
+import argparse
 import json
 import math
 import sys
@@ -30,6 +31,8 @@ from apply_throat import channel_height          # noqa: E402
 
 TETS = ((0, 1, 3, 4), (1, 2, 3, 6), (1, 3, 4, 6), (1, 4, 5, 6), (3, 4, 6, 7))
 G_CORE_PA, RHO, ELASTIC_COURANT = 40.0, 1050.0, 0.5
+MESH_KEYS = ("nx", "ny", "channel_length_m", "channel_height_m", "depth_m", "throat_height_m",
+             "taper_start_x_m", "taper_length_m", "injury_centre_x_m")
 
 
 def tet_volume(a, b, c, d):
@@ -96,8 +99,9 @@ def inspect(P, nx, ny, lx, ly, profile, clot_x_max):
         problems.append(f"{bad} cell(s) inverted or zero-volume")
     if skew > 45.0:
         problems.append(f"cell skew {skew:.1f} deg exceeds the 45 deg guard")
-    n_clot = int(clot_x_max / (lx / nx))
-    untouched = max(abs(at(i, ny, 0)[1] - ly) for i in range(n_clot))
+    # clot_x_max None: the clot sits in the taper by design (own centre_x_m), so "untouched" does not apply.
+    n_clot = 0 if clot_x_max is None else int(clot_x_max / (lx / nx))
+    untouched = max(abs(at(i, ny, 0)[1] - ly) for i in range(n_clot)) if n_clot else 0.0
     if untouched > 1e-15 * ly:
         problems.append(
             f"the clot's region is bent by {untouched:.3g} m; every calibrated "
@@ -107,23 +111,26 @@ def inspect(P, nx, ny, lx, ly, profile, clot_x_max):
     return problems, dict(vmin=vmin, vmax=vmax, skew=skew, dt=dt, wall=wall)
 
 
-def main():
-    controls = json.loads(
-        (ROOT / "cases/AM2020_planar_mural_detachment/constant"
-                "/mainCaseControls.json").read_text()
-    )
-    kids = [c for c in controls["children"]
-            if c.get("series") == "throat_occlusion"]
-    if not kids:
-        print("no throat children declared; nothing to check")
-        return 0
-    g = dict(controls["series"]["throat_occlusion"]["geometry_override"])
-    clot = controls["series"]["throat_occlusion"]["clot_override"]
+def throat_geometry(controls, child):
+    """The generator's own merge: series geometry_override, then the child's; a throat child has throat_height_m."""
+    g = dict(controls["series"][child["series"]].get("geometry_override") or {})
+    g.update(child.get("geometry_override") or {})
+    return g if g.get("throat_height_m") is not None else None
+
+
+def untouched_clot_x_max(g, clot):
+    """x of the clot's downstream edge if it sits at the injury centre (untouched-region check applies), else None."""
+    if "centre_x_m" in clot:
+        return None
+    if "radius_m" not in clot:
+        raise ValueError("a throat clot_override without radius_m: the untouched region cannot be sized")
+    return g["injury_centre_x_m"] + clot["radius_m"]
+
+
+def check_mesh(names, g, clot_x_max, end_times):
+    print(f"\n=== mesh of {' + '.join(names)} ===")
     nx, ny = g["nx"], g["ny"]
     lx, ly, hz = g["channel_length_m"], g["channel_height_m"], 0.5 * g["depth_m"]
-    clot_x_max = g["injury_centre_x_m"] + clot.get(
-        "radius_m", controls["series"]["shell_modulus_sweep"]
-        ["clot_override"]["radius_m"])
 
     def prof(x):
         return channel_height(x, ly, g["throat_height_m"],
@@ -139,7 +146,7 @@ def main():
     if probs:
         print("\nTHROAT MESH CHECK FAILED: the control does not pass, so the "
               "checks are wrong, not the mesh.")
-        return 1
+        return False
 
     print(f"\nBENT mesh, throat {g['throat_height_m']*1e6:.0f} um, taper "
           f"{g['taper_length_m']*1e6:.0f} um from {g['taper_start_x_m']*1e6:.0f} um:")
@@ -147,9 +154,9 @@ def main():
     probs, m = inspect(P, nx, ny, lx, ly, prof, clot_x_max)
     print(f"  cells {nx*ny}; wall error {m['wall']:.2e} m; skew {m['skew']:.1f} deg")
     print(f"  V min {m['vmin']:.5e} max {m['vmax']:.5e} m3")
-    print(f"  -> hMinElastic {m['vmin']**(1/3):.5e} m, dt {m['dt']:.5g} s, "
-          f"{controls['series']['throat_occlusion']['end_time_s']/m['dt']:.0f} steps "
-          f"for {controls['series']['throat_occlusion']['end_time_s']*1e3:.0f} ms")
+    print(f"  -> hMinElastic {m['vmin']**(1/3):.5e} m, dt {m['dt']:.5g} s")
+    for n, et in end_times.items():
+        print(f"     {n}: {et/m['dt']:.0f} steps for {et*1e3:.0f} ms")
     for pb in probs:
         print(f"    PROBLEM: {pb}")
     ok = ok and not probs
@@ -170,6 +177,8 @@ def main():
                                      g["taper_start_x_m"] + g["taper_length_m"]),
     }
     for name, bad_prof in negatives.items():
+        if clot_x_max is None and name == "taper starting under the clot":
+            continue
         try:
             Pb = build(nx, ny, lx, ly, hz, bad_prof)
             pb, _ = inspect(Pb, nx, ny, lx, ly, bad_prof, clot_x_max)
@@ -177,6 +186,8 @@ def main():
             pb = [f"raised: {exc}"]
         print(f"  {name:38s} -> {'caught' if pb else 'MISSED'}")
         ok = ok and bool(pb)
+    if clot_x_max is None:
+        print("  untouched: n/a (clot placed in the taper by design; negative 'taper starting under the clot' not counted)")
 
     # REGRESSION: run 20260903-105830 died in the initialiser, not the mesh.
     # apply_throat.py makes the bottom row NOT LEVEL, and the initialiser
@@ -200,7 +211,7 @@ def main():
         eq_bot = {i for i in range(len(C)) if C[i][1] == ymin}
         eq_top = {i for i in range(len(C)) if C[i][1] == ymax}
         ix_bot, ix_top = set(range(nx)), set(range(nx * (ny - 1), nx * ny))
-        clot_cols = {i for i in range(nx) if C[i][0] <= clot_x_max}
+        clot_cols = {i for i in range(nx) if clot_x_max is not None and C[i][0] <= clot_x_max}
         print(f"  {label:4s}: y==y_min picks {len(eq_bot):4d} of {nx}, "
               f"index picks {len(ix_bot):4d}; "
               f"clot columns covered -- equality {len(eq_bot & clot_cols):3d}, "
@@ -216,6 +227,38 @@ def main():
             print("    PROBLEM: this bent mesh does not reproduce the defect, "
                   "so the regression is not being tested")
             ok = False
+    return ok
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--controls", default=str(ROOT / "cases/AM2020_planar_mural_detachment/constant/mainCaseControls.json"))
+    controls = json.loads(Path(ap.parse_args().controls).read_text())
+    meshes = {}   # mesh key -> [geometry, [series], {series: end_time}, [clot_x_max]]
+    n_throat = 0
+    for c in controls["children"]:
+        g = throat_geometry(controls, c)
+        if g is None:
+            continue
+        n_throat += 1
+        ser = controls["series"][c["series"]]
+        # one mesh per distinct bent geometry: the flow drive (mean_velocity_m_s) does not change the points
+        key = json.dumps({k: g.get(k) for k in MESH_KEYS}, sort_keys=True)
+        m = meshes.setdefault(key, [g, [], {}, []])
+        if c["series"] not in m[1]:
+            m[1].append(c["series"])
+            m[2][c["series"]] = ser["end_time_s"]
+            m[3].append(untouched_clot_x_max(g, ser["clot_override"]))
+    if not n_throat:
+        print("no throat children declared; nothing to check")
+        return 0
+    print(f"{n_throat} throat children (geometry has throat_height_m), {len(meshes)} distinct mesh(es)")
+    ok = True
+    for g, names, ends, xs in meshes.values():
+        xs = [x for x in xs if x is not None]
+        ok = check_mesh(names, g, max(xs) if xs else None, ends) and ok
+    if not meshes:
+        ok = False
 
     # THE LODGED ARM, ON THE BENT MESH, THROUGH THE INITIALISER'S OWN
     # ARITHMETIC. Run 20260903-105830 was lost because the mesh was checked

@@ -34,6 +34,19 @@ So every query here is a UNION over the forms OpenFOAM can express, and
 scripts/check_cxx_query.py negative-tests each arm against a known answer.
 A `0 matches` from this tool is only evidence if the guard is passing.
 
+THE SECOND MISS (2026-11-16, tooling docket V-06): `writes s18pCount_` printed
+`0 matches` while grep finds four writers, and `writes phaseWeights_` found `=`
+and missed `phaseWeights_.clear()`. s18pCount_ is `label s18pCount_[2]`: the
+writes are `s18pCount_[k] = 0` and `s18pCount_[0] += n`, whose left side is an
+element of the member (an arraySubscriptExpr, or an overloaded operator[] on a
+List), not the member. The arms above all demanded the bare member. `writes` now
+also matches an element assignment / compound assignment (C array or operator[]), and ONE last arm: a
+call of a non-const member function on the member (transfer(), ref(),
+primitiveFieldRef(), boundaryFieldRef(), correctBoundaryConditions() ...) or of
+clear/clearOut/reset/transfer, which tmp<T> declares const though they release
+the object. That last arm cannot know whether the function modifies the object, so its sites print with a trailing `?`
+("may write"); every other site is a certain write.
+
 Usage:
     scripts/cxx_query.py reads   <member>   [--tu FILE]
     scripts/cxx_query.py writes  <member>   [--tu FILE]
@@ -47,6 +60,7 @@ CLANG_QUERY = "/opt/homebrew/opt/llvm/bin/clang-query"
 DEFAULT_TU = "user-applications/phaseClotAxisymmetricFluid/phaseClotAxisymmetricFluid.C"
 
 MEMBER = 'memberExpr(member(hasName("%s")))'
+MAY = "may:"     # prefix of an arm whose sites are "may write", printed with a trailing ?
 
 def matchers(kind, name):
     """Return the list of matcher strings whose UNION answers `kind`."""
@@ -75,9 +89,33 @@ def matchers(kind, name):
             'callExpr(forEachArgumentWithParam(ignoringImpCasts(%s.bind("use")),'
             ' parmVarDecl(hasType(referenceType(pointee(unless('
             'isConstQualified())))))), %s)' % (m, anc),
-            # ++ -- and compound assignment through an overload
+            # compound assignment through an overload (`++`/`--` are not covered)
             'cxxOperatorCallExpr(hasAnyOverloadedOperatorName("+=","-=","*=","/="),'
             ' hasArgument(0, ignoringImpCasts(%s.bind("use"))), %s)' % (m, anc),
+            # an ELEMENT of the member assigned: a C array (`a[k] = 0`, `a[0] += n`)
+            'binaryOperator(isAssignmentOperator(), hasLHS(ignoringImpCasts('
+            'arraySubscriptExpr(hasBase(ignoringImpCasts(%s.bind("use")))))), %s)'
+            % (m, anc),
+            # ... a List/Field element of a built-in type through operator[]
+            # (`thetaC_[celli] = 0.0`: a BinaryOperator whose left side is the
+            # operator[] CALL, so neither arm above nor the overloaded `=` sees it)
+            'binaryOperator(isAssignmentOperator(), hasLHS(ignoringImpCasts('
+            'cxxOperatorCallExpr(hasOverloadedOperatorName("[]"), '
+            'hasArgument(0, ignoringImpCasts(%s.bind("use")))))), %s)' % (m, anc),
+            # ... and a class-type element (`thetaPendingB_[celli] = Zero`)
+            'cxxOperatorCallExpr(hasAnyOverloadedOperatorName("=","+=","-=","*=","/="),'
+            ' hasArgument(0, ignoringImpCasts(cxxOperatorCallExpr('
+            'hasOverloadedOperatorName("[]"), hasArgument(0, ignoringImpCasts('
+            '%s.bind("use")))))), %s)' % (m, anc),
+            # LAST, and the only "may write" arm: a non-const member function
+            # called on the member (transfer, ref, primitiveFieldRef,
+            # correctBoundaryConditions ...), or one of the names that release
+            # or replace the object although OpenFOAM declares them const:
+            # tmp<T>::clear() is `inline void clear() const` (tmp.H:154), and
+            # phaseWeights_.clear() is such a write.
+            MAY + 'cxxMemberCallExpr(on(ignoringImpCasts(%s.bind("use"))), '
+            'callee(cxxMethodDecl(anyOf(unless(isConst()), hasAnyName('
+            '"clear", "clearOut", "reset", "transfer")))), %s)' % (m, anc),
         ]
     if kind == "callers":
         # Same parenthesis rule as reads above.
@@ -145,12 +183,15 @@ def main():
     ms = [a.name] if a.kind == "raw" else matchers(a.kind, a.name)
     src = open(os.path.join(ROOT, a.tu)).read().split("\n")
 
-    seen, per_fn = set(), {}
+    seen, per_fn, may = set(), {}, set()
     for m in ms:
-        for decl, use in parse(run(m, a.tu)):
+        is_may = m.startswith(MAY)
+        for decl, use in parse(run(m[len(MAY):] if is_may else m, a.tu)):
             if use in seen:
                 continue
             seen.add(use)
+            if is_may:
+                may.add(use)
             per_fn.setdefault(fn_name(src, decl), []).append(use)
 
     if not per_fn:
@@ -159,9 +200,13 @@ def main():
         return
     width = max(len(k) for k in per_fn)
     for fn in sorted(per_fn, key=lambda k: min(per_fn[k])):
-        print("%-*s  %s" % (width, fn, ", ".join(str(x) for x in sorted(per_fn[fn]))))
+        print("%-*s  %s" % (width, fn, ", ".join(
+            str(x) + ("?" if x in may else "") for x in sorted(per_fn[fn]))))
     print("-- %d site(s) in %d function(s), union of %d matcher(s)"
           % (len(seen), len(per_fn), len(ms)))
+    if may:
+        print("-- %d of them marked ? : a call of a member function that may "
+              "modify the member (non-const, or clear/reset/...); read the line" % len(may))
 
 
 if __name__ == "__main__":

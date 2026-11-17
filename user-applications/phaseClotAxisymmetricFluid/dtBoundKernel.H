@@ -206,20 +206,20 @@ inline void symmEigen3(const double s[6], double ev[3], double* vec)
                 {
                     continue;
                 }
-                const double theta = (m[q][q] - m[p][p])/(2.0*apq);
-                // t = sgn(theta)/(|theta| + sqrt(theta^2 + 1)), with NO
-                // branch: sqrt(theta^2 + 1) is hypot(theta, 1) >= 1, so the
-                // divisor is >= 1 at theta = 0 and theta^2 is never formed
-                // (no overflow at large |theta|). Above |theta| ~ 1e8,
-                // hypot(theta, 1) rounds to |theta| and t = 1/(2|theta|),
-                // the value 0.5/theta gives. The previous form branched to
-                // 0.5/theta for |theta| > 1e150; Apple clang -O2 on arm64
-                // if-converted that branch (both arms executed, then fcsel),
-                // so 0.5/theta was executed at theta = 0 and trapped with
-                // FP traps on (solver-engineer 10).
+                // t = sgn(D) 2 apq/(|D| + hypot(D, 2 apq)), D = m_qq - m_pp:
+                // the tangent sgn(theta)/(|theta| + sqrt(theta^2 + 1)) of
+                // theta = D/(2 apq) multiplied through by |2 apq|, so theta
+                // is never formed. theta overflowed at a subnormal apq
+                // (1e-310: OI-84); here the divisor is >= hypot(D, 2 apq) > 0
+                // (apq != 0), no square is formed and there is no branch to
+                // if-convert (solver-engineer 10: clang -O2 executed a
+                // branched 0.5/theta at theta = 0). At D = 0 this turns by
+                // sgn(apq) where the theta form turned by +1: same
+                // eigenvalues, eigenvectors of opposite sign.
+                const double D = m[q][q] - m[p][p];
                 const double t =
-                    (theta >= 0 ? 1.0 : -1.0)
-                   /(std::fabs(theta) + std::hypot(theta, 1.0));
+                    (D >= 0 ? 2.0 : -2.0)*apq
+                   /(std::fabs(D) + std::hypot(D, 2.0*apq));
                 const double c = 1.0/std::sqrt(t*t + 1.0);
                 const double sn = t*c;
                 for (int k = 0; k < 3; ++k)

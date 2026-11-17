@@ -361,6 +361,13 @@ int main()
         const double lm = 0.5*(3.0 - std::sqrt(5.0)), lp = 0.5*(3.0 + std::sqrt(5.0));
         expect("Jacobi |theta| = 5e159: eigenvalues {0, (3 - sqrt5)/2, (3 + sqrt5)/2}",
                std::fabs(ev[0]) < 1e-15 && rel(ev[1], lm, 1e-14) && rel(ev[2], lp, 1e-14), ev[1], lm);
+        // OI-84 (T3-12): a subnormal apq = 1e-310 beside a second non-zero
+        // off-diagonal. The theta form divided D = 1 by 2e-310 and overflowed
+        // (killed under -DS26_FE_TRAPS); the D form never forms theta.
+        const double s2[6] = {0, 1e-310, 0, 1, 1, 2};
+        dtBoundKernel::symmEigenvalues3(s2, ev);
+        expect("Jacobi apq = 1e-310: eigenvalues {0, (3 - sqrt5)/2, (3 + sqrt5)/2}",
+               std::fabs(ev[0]) < 1e-15 && rel(ev[1], lm, 1e-14) && rel(ev[2], lp, 1e-14), ev[1], lm);
     }
 
     // ---- 4. S26.1 (design 2026-10-18-S26.1 F1-F5) -------------------------

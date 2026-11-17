@@ -412,12 +412,6 @@ class phaseClotAxisymmetricFluid
     //  satisfied by a dt at which the elastic term is unstable.
     scalar elasticCourant_;
 
-    //- Safety factor on the EXPLICIT biharmonic limit dt <= C h^4 / M that
-    //  the Cahn-Hilliard term fvc::laplacian(mobility, muC) imposes.
-    //  Default 1/16, the standard 2-D coefficient. Inactive when mobility
-    //  is 0, which is every mural child.
-    scalar biharmonicCourant_;
-
     //- Fraction of the Kelvin-Voigt relaxation time tau_kv = mu/G that one
     //  step may span.
     //
@@ -1292,9 +1286,6 @@ class phaseClotAxisymmetricFluid
     surfaceScalarField phiFluidOwn_;
     surfaceScalarField phiSkelOwn_;
 
-    label skeletonDivergenceRun_; // consecutive residual increases that count
-                                  // as divergence of the skeleton fixed point
-
     // TERMINATION on sustained divergence. Until run 20260814-224138 the flag
     // above was WRITE-ONLY: the guard broke out of the corrector loop, the
     // staggered loop called solveSkeleton() again on the diverged state, and
@@ -1375,6 +1366,12 @@ class phaseClotAxisymmetricFluid
     scalar tDerived_;
     scalar tRelease_;
     scalar tStepStart_;           // clock at the top of the step
+    // S30 (design 2026-11-16-S30-kept-analysis.md section 2.7), printed in
+    // PHASE_CLOT_COST outside `other`'s parts: all of solveBlockCoupledStep,
+    // the kernel's stencils and assembly within it, momentumPredictor.
+    scalar tBlock_;
+    scalar tBlockAssemble_;
+    scalar tPredictor_;
 
     // --- discretely consistent platelet interface flux ---
     // DEFAULTS TO FALSE, so a case that does not ask for it gets the old
@@ -1588,17 +1585,13 @@ class phaseClotAxisymmetricFluid
     //  sites record what they USED, so a site that stops using the occupancy
     //  weight -- or stops recording -- shows in PHASE_CLOT_S16.
     scalar s16LawReleaseMax_;
-    scalar s16LawRate_;
-    scalar s16PendingMax_;
     scalar s16DeltaDMax_;
-    scalar s16DampedStiffMax_;
     mutable scalar s16WeightAbsDevMax_;
     //  S16 C+ (13c): largest donor outflow fraction, mu over the step's
     //  correctors (min; |E|-weighted mean of the last), and S16m, the
     //  deposit mirror's max|dP1 - dtheta|/max theta (16 R5).
     scalar s16FoutMax_;
     scalar s16MuMin_;
-    scalar s16MuMean_;
     scalar s16MirrorDevMax_;
     mutable label s16WeightSites_;
 
@@ -1651,28 +1644,10 @@ class phaseClotAxisymmetricFluid
     //  stress measure s/s_c; W1: the misalignment of n against be's major
     //  axis in mixed cells.
     scalar s17TransferB1Max_;
-    label s17Transfers_;
-    scalar s17RotRatioMedian_;
-    label s17RotCells_;
-    //  G-rot (redefined after verification 17): the median |L|dt of every
-    //  candidate cell, and their count; rotCells counts the |L|dt <= 1e-3
-    //  cells the ratio is read over.
-    scalar s17RotLdtMedian_;
-    label s17RotCandidates_;
     scalar s17EigRelMax_;
-    label s17UniUp_;
-    label s17ProjCount_;
-    label s17ProjRaised_;
     scalar s17ProjExcessMax_;
-    label s17ProjTies_;
     mutable scalar s17SplitDevMax_[3];
     mutable label s17SplitSites_;
-    scalar s17P2Max_;
-    scalar s17W2Max_;
-    scalar s17W1MaxDeg_;
-    label s17W1Over5_;
-    label s17W1Over10_;
-    label s17ResetCells_;
     scalar s17PendingPressureMax_;
 
     //  S17b per-step diagnostics (design section 2 "New logs", section 4).
@@ -1680,9 +1655,6 @@ class phaseClotAxisymmetricFluid
     //  GATE |dd|; conformance: max mu over events with lf_in != 1, the
     //  lf_in = 1 count, max |q_P| after; the WATCH on the pre-event residual
     //  T(lf_in) theta_T/S and |q_P|/S and their ratios to T(1/mu).
-    label s17bSlackEvents_;
-    label s17bSlackAtRest_;
-    scalar s17bSlackContent_;
     scalar s17bSlackDdMax_;
     scalar s17bSlackMuMax_;
     scalar s17bSlackQpMax_;
@@ -1694,14 +1666,6 @@ class phaseClotAxisymmetricFluid
     scalar s17bMaxLfTransport_;
     scalar s17bMaxLfRotation_;
     scalar s17bMaxLfLaw_;
-    //  projRaised by presence (network deposited above residualChi or not)
-    label s17bProjRaisedPresent_;
-    label s17bProjRaisedAbsent_;
-    //  per-cell accumulators of ln mu and min(0, ln mu) since the taut
-    //  population was born (H-PA2), and the time of the last slack event
-    scalarField s17bSumLnMu_;
-    scalarField s17bSumMinLnMu_;
-    scalarField s17bLastSlackTime_;
 
     //  S17 (design section 6, change 5): the per-step outlet-face second
     //  difference ||phi_n - 2 phi_{n-1} + phi_{n-2}|| and its clot-surface
@@ -1775,6 +1739,20 @@ class phaseClotAxisymmetricFluid
     //  its argmax cell's r, a' and mu'. Cell -1: none.
     scalarField s26F3Ratio_;
     scalarField s26PairDiag_;
+    //  S32 2.4 (design 2026-11-16-S32 rev. 2): the wall switch's per-step
+    //  record, per wall face (the wall patches in patch order), taken in
+    //  momentumPredictor() where the switch reads the contact state at the
+    //  old time level: the state (1 closed, 0 open), the previous step's
+    //  state, s_b - P_b, the pair's wall coefficient before the switch and
+    //  the face cell's Vs; the time index it was taken at (-1: none). Not
+    //  physics state: recomputed every step, never written (design 2.4, 5).
+    labelList s32WallClosed_;
+    labelList s32WallClosedPrev_;
+    scalarField s32WallGap_;
+    scalarField s32WallGamma_;
+    vectorField s32WallVs0_;
+    label s32WallIndex_;
+    label s32WallPrevIndex_;
     scalar s26ElasticRate_;
     label s26ElasticCell_;
     scalar s26ElasticR_;
@@ -1847,10 +1825,6 @@ class phaseClotAxisymmetricFluid
     //  cells per site per 0.25 ms window, every raised network-present cell
     //  up to 200 per run. The passengers kernel's locals of this step (E's
     //  debug out-argument; nCells = 0 where it was not filled).
-    label s18pCount_[2];
-    label s18pRaised_[2];
-    label s18pRaisedPresent_[2];
-    label s18pRaisedAbsent_[2];
     scalar s18pExcessMax_[2];
     label s18pWindow_[2];
     label s18pWindowDumped_[2];
@@ -1864,6 +1838,14 @@ class phaseClotAxisymmetricFluid
     //  before PHASE_CLOT_S19_CONFIG (blockCoupled with blockLinearSolver
     //  pardiso only; empty otherwise).
     autoPtr<blockCoupled::PardisoLU> blockPardiso_;
+    //- S30 sections 2.1, 2.4: the pattern set S kept across block steps
+    //  (rule 3's flag stored by postSolve); not written, not restarted.
+    blockCoupled::Pattern blockPattern_;
+    //- S30 section 2.8: R3's least-squares stencil, computed at the first
+    //  block step (it depends on the mesh only).
+    std::vector<blockCoupled::LsqRow> blockLsq_;
+    //- S30 section 2.9: the dt of the last analysis (dtSinceAnalysis).
+    scalar blockDtAnalysis_;
 
     label nPhaseCorrectors_;
 
@@ -1923,63 +1905,6 @@ class phaseClotAxisymmetricFluid
     //  and is gone by then. Taken in solvePlateletContent() where bindRate is
     //  built, so the instrument reports the geometry the reaction used.
     scalar deltaThetaIntAtTransfer_;
-
-    // --- THE PHASE-FIELD CLIP (a MEASUREMENT, not a fix) -----------------
-    //
-    // Nothing in this solver bounds c. mobility_ is 0.0 in every main-case
-    // child, so clotDiffusion is identically zero and the double well is
-    // inert -- c is a pure advected scalar carried by `div(phiReleased,c)
-    // bounded Gauss vanLeer`, and vanLeer is TVD only for a divergence-free
-    // flux. phiReleased is NOT the pressure-projected mixture flux.
-    //
-    // Run 20260906-004750 measured the consequence: at t = 1.225e-03,
-    // cMin = -1.619 in 942 cells, of which 881 have all four neighbours also
-    // below -0.9. The overshoot is 94% INTERIOR, not interfacial, so it is
-    // not the one- or two-cell artefact a TVD limiter leaves at a front.
-    //
-    // This switch exists to decide between two readings of that, BEFORE
-    // anyone rewrites the interface capture:
-    //
-    //   (A) a scheme overshoot that saturates -- clipping costs almost
-    //       nothing, and a bounded-scheme repair on c is sufficient;
-    //   (B) a genuinely convergent advecting flux -- clipping removes real
-    //       material every step, and ANY limiter would silently DISCARD what
-    //       it clips. Then the pressure-equation volume source has to come
-    //       first and the interface rewrite second.
-    //
-    // NOT MULES, AND NOT AN ALPHA FIELD. STAGE 6.79 ruled that route out on
-    // its PREMISE, not on taste: Cogan & Guy 2010 model the clot as
-    // INTERPENETRATING continua whose individual phase velocities are
-    // explicitly not divergence-free, and Wufsus 2013 measure a
-    // plasma-concentration fibrin gel at fiber volume fraction ~0.005, i.e.
-    // 99.5% liquid. c is an indicator inside a mixture, not a VoF fraction
-    // between immiscible fluids, so MULES is a bounded answer to a question
-    // this model does not ask. See
-    // research/literature/AM.2020.0056-19/MISCIBILITY_AND_MODEL_CLASS.md.
-    //
-    // The discriminator is clipVolumeCum_ against the instantaneous excess
-    // already measured, 7.10e-18 m^3 at t = 1.225e-03. (A) predicts the
-    // cumulative stays within a few times that. (B) predicts it runs away.
-    //
-    // DEFAULT FALSE. With it false not one arithmetic operation changes and
-    // every other child is bit-identical to run 20260906-004750.
-    bool clipPhaseField_;
-
-    //- Clot volume (int chi dV) REMOVED by clipping c up to -1, and ADDED by
-    //  clipping c down to +1, this timestep and cumulatively. Reported, never
-    //  read back: the clip is instrumented so that its cost is a measured
-    //  number rather than an inference from a residual.
-    scalar clipVolumeLowStep_;
-    scalar clipVolumeHighStep_;
-    scalar clipVolumeCum_;
-    label clipCellsLowStep_;
-    label clipCellsHighStep_;
-
-    //- The extreme values of c SEEN BY THE CLIP, before it acts. Without
-    //  these, PHASE_CLOT_PHASE_BOUNDS would report the clipped field and the
-    //  run would look clean while the overshoot it is measuring is invisible.
-    scalar cMinPreClip_;
-    scalar cMaxPreClip_;
 
     // --- CORE/SHELL MATERIAL REGIONS (source 33, Xu et al. 2017) ---
     //
@@ -3011,14 +2936,10 @@ class phaseClotAxisymmetricFluid
     void applyTornStressWeight(volScalarField& w) const;
 
     //- S23 section 2.2: overwrite ONLY the faces with a T side (c_f = 0)
-    //  with -s_f [snGrad(Pn)_f - dc_f (Pt_N - Pt_P)] |S_f|/rho. Writes the
-    //  overwritten-minus-S22 value of those faces into *delta when given.
-    //  Visits no face while T is empty. Returns the global face count.
-    label correctTornFaces
-    (
-        surfaceScalarField& fSigE,
-        surfaceScalarField* delta
-    ) const;
+    //  with -s_f [snGrad(Pn)_f - dc_f (Pt_N - Pt_P)] |S_f|/rho. S32 2.3: it
+    //  is given the compact network-pressure face flux alone. Visits no
+    //  face while T is empty. Returns the global face count.
+    label correctTornFaces(surfaceScalarField& fPi) const;
 
     //- S16 D: p -> max(p, 0) + (1 - d) min(p, 0) under networkPressureDamage
     //  tensile; the input unchanged otherwise.
@@ -3088,15 +3009,9 @@ class phaseClotAxisymmetricFluid
     //  HERE from the raw fields (site 0 skeletonFaceStress, 1 elasticStress).
     void recordStressSplit(const symmTensorField& Mused, const label site) const;
 
-    //- S17 split, site 2: the tangent bound's stiffness per unit weight.
-    void recordStiffnessSplit(const scalarField& kUsed) const;
-
     //- The skeleton-row residual drag Kres of the 2x2 block (1/s), ONE
     //  expression for the block and for S17 C's Vs predictor.
     tmp<volScalarField> skeletonResidualDrag() const;
-
-    //- S17: the outlet-face and clot-surface second differences (change 5).
-    void writeS17SecondDifferences();
 
     //- S17b A1: the content that carries the fibre -- thetaTaut_ under
     //  fibreSlack v1, thetaPending_ otherwise (S17, bit for bit).
@@ -3111,16 +3026,6 @@ class phaseClotAxisymmetricFluid
     //  network was deposited (the presence factor is 0 there too).
     tmp<volScalarField> networkContentRatio() const;
 
-    //- S17b log (06; design section 2 "New logs"): the four parts of the
-    //  skeleton elastic force -- intact deviatoric, pending deviatoric,
-    //  intact (and packing) network pressure, frozen pending tension -- as
-    //  velocities iAD11 F through the block, at cell w along dir (m/s).
-    void s17bForceParts
-    (
-        const surfaceScalarField& iAD11f, const label w, const vector& dir,
-        scalar parts[4]
-    ) const;
-
     //- S17b A2: scale an assembled predictor's rows by dt/V (field units).
     template<class Type>
     void scaleToFieldUnits(fvMatrix<Type>& m) const;
@@ -3134,17 +3039,39 @@ class phaseClotAxisymmetricFluid
 
     //- S11: the elastic force on the skeleton, per unit mass, as the FACE
     //  flux the 2x2 block uses and as its CELL counterpart for every
-    //  diagnostic. One construction, selected by stressFaceTransmission_ and
-    //  networkPressureForce_; with both at their shipped values each returns
-    //  the shipped expression unchanged.
+    //  diagnostic. S32 (design 2026-11-16-S32 rev. 2, 2.2-2.3): the face flux
+    //  is interp(D).S plus the compact network-pressure flux (the torn-face
+    //  correction applied to the latter alone); the cell force is the Gauss
+    //  sum of the one face traction S.(sigma_f - P_f I), at every site.
     tmp<surfaceScalarField> skeletonElasticForceFlux() const;
     tmp<volVectorField> skeletonElasticForceCell() const;
 
-    //- S11: the elastic stress ON FACES that both of the above integrate.
-    //  Deviatoric part: occupancy weight (series or linear) times the
-    //  intrinsic gD*G*dev(be). Isotropic part only under stressDivergence;
-    //  under faceGradient it is applied as a compact face force instead.
-    tmp<surfaceSymmTensorField> skeletonFaceStress() const;
+    //- S11: the deviatoric elastic stress ON FACES that both of the above
+    //  integrate: the occupancy weight (series) times the intrinsic
+    //  gD*G*dev(be), with S31's patch rule. S32 2.1 C: the wall rule takes
+    //  this face's P_b (skeletonFacePressure()'s wall value), built from
+    //  the weight this function consumes. When wallGap is given, its wall-
+    //  patch values are set to s_b - P_b (the total normal traction; S32
+    //  2.4's contact state), its other values untouched. When Pf is given,
+    //  it receives that P_f (the one pressure face value of the same call).
+    tmp<surfaceSymmTensorField> skeletonFaceStress
+    (
+        surfaceScalarField* wallGap = nullptr,
+        tmp<surfaceScalarField>* Pf = nullptr
+    ) const;
+
+    //- S32 2.1: the network pressure's ONE face value P_f by face class,
+    //  shared by both cells: A (no torn side) series(w)_f interp(Pi/w)_f with
+    //  w the deviatoric face stress's own weight; B (a torn side) the contact
+    //  value C(max(Pi_P, 0), max(Pi_N, 0)); C wall Pi_b, or max(Pi_b, 0) on a
+    //  torn cell; D open patch 0; E constraint patch: Pi's own patch value.
+    //  Called by skeletonFaceStress() with the weight it consumes and the
+    //  network pressure it reads.
+    tmp<surfaceScalarField> skeletonFacePressure
+    (
+        const volScalarField& w,
+        const volScalarField& Pi
+    ) const;
 
     //- S11/S12: refuse a network argument a outside (0, phiSMax), CELLS
     //  FIRST (with theta and thetaNetRef) and boundary faces after, naming
@@ -3295,12 +3222,6 @@ class phaseClotAxisymmetricFluid
 
         //- Assemble and write the skeleton momentum residual. Diagnostic only.
 
-        //- The coupled two-velocity poroelastic pressure corrector: a
-        //  per-cell 2x2 block inversion of the drag coupling and a pressure
-        //  equation assembled from BOTH momentum equations. Selected by the
-        //  validity of tVsEqn.
-        void correctPressureTwoVelocity();
-
         //- S19: true under momentumPressureCoupling blockCoupled.
         bool s19BlockCoupled() const;
 
@@ -3312,11 +3233,6 @@ class phaseClotAxisymmetricFluid
         //  it no longer computes Vs_. The algebraic closure it used to hold is
         //  deleted, not disabled; see the note on Vs_.
         void reportSkeletonVelocity();
-
-        //- Solid volume fraction phi_s = chi*skeletonVolumeFraction_, and the
-        //  fluid fraction phi_f = 1 - phi_s. They sum to one by construction,
-        //  which is what makes grad(p) cancel in the mixture momentum balance.
-        tmp<volScalarField> solidFraction() const;
 
         //- The solid fraction the network-pressure FORCE is evaluated with,
         //  per phaseForceBasis_. Never used for the deviatoric weight.
@@ -3361,17 +3277,6 @@ public:
     virtual void prePredictor();
     virtual void momentumPredictor();
     virtual void pressureCorrector() override;
-
-    //- The pressure equation. incompressibleFluid declares this PROTECTED and
-    //  VIRTUAL, and pressureCorrector() is only
-    //  `while (pimple.correct()) correctPressure();` -- so the face-consistent
-    //  momentum force is an override of ONE function and not, as an earlier
-    //  handoff estimated, a reimplementation of the PISO loop.
-    //
-    //  Defers to incompressibleFluid::correctPressure() verbatim whenever
-    //  faceConsistentElasticForce_ is off, so the control arm of the A/B is the
-    //  base code itself rather than a re-typed copy of it.
-    virtual void correctPressure() override;
 
     virtual void postSolve();
 };

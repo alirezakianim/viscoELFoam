@@ -209,19 +209,18 @@ def p_empty_t_returns_first(t):
 
 
 def p_flux_after_s22(t):
+    # S32 2.3 (S31 2.3): the overwrite is applied to the compact network-pressure face flux ALONE, then added
     fb = body(t, FLUX)
-    return ("tf.ref()-=fvc::snGrad(networkPartialPressure())*mesh.magSf()/rho_;}"
-            "correctTornFaces(tf.ref(),nullptr);returntf;}" in fb)
+    return ('surfaceScalarFieldfPiS32("fPi",-fvc::snGrad(networkPartialPressure())*mesh.magSf()/rho_);'
+            "correctTornFaces(fPiS32);tf.ref()+=fPiS32;}returntf;}" in fb)
 
 
 def p_cell_parity_guarded(t):
+    # S32 2.2: the parity block is deleted; the cell force is the Gauss sum of the one face traction and reads no
+    # torn set of its own (the torn faces enter through the face values)
     cb = body(t, CELL)
-    return ("if(tornNetworkCells(tornC,sTornC)>0){" in cb
-            and "if(correctTornFaces(fS22,&dF)>0){tc.ref()+=fvc::reconstruct(dF);}" in cb
-            and cb.count("tc.ref()+=") == 1
-            and 'fvc::interpolate(divSigmaE)&mesh.Sf()' in cb
-            and "fS22-=fvc::snGrad(networkPartialPressure())*mesh.magSf()/rho_;" in cb
-            and "dimensionedScalar(fS22.dimensions(),0)" in cb)
+    return (cb != "" and "tornNetworkCells" not in cb and "correctTornFaces" not in cb and "reconstruct" not in cb
+            and "fvc::surfaceIntegrateExtrapolate((mesh.Sf()&sigFaceCell)-mesh.Sf()*tPfCell())/rho_" in cb)
 
 
 def p_builders_dstar(t):
@@ -250,8 +249,10 @@ def p_apply_only_torn(t):
 # APPROVED 2026-10-21; solver-engineer 14 F1, S3a 18): the S25 network-diffusion bound in solveBlockCoupledStep reads
 # correctTornFaces' own T and sX through a second call there, so the old pin `count("tornNetworkCells(") == 7`
 # (definition + 6 calls) became 8 by design. A dropped caller plus an added one keeps the count and must still fail.
-TORN_CALLERS = sorted(["recordStressWeight", "recordTornWeight", "skeletonElasticForceCell", "applyTornStressWeight",
-                       "correctTornFaces", "solveBlockCoupledStep", "solveBlockCoupledStep"])
+# S32 (2026-11-17): skeletonElasticForceCell's parity block is deleted (its caller goes); S32's pressure face builder
+# (skeletonFacePressure, rows A/B) and PHASE_CLOT_S31 (solveBlockCoupledStep) read T.
+TORN_CALLERS = sorted(["recordStressWeight", "recordTornWeight", "skeletonFacePressure", "applyTornStressWeight",
+                       "correctTornFaces", "solveBlockCoupledStep", "solveBlockCoupledStep", "solveBlockCoupledStep"])
 _DEF = re.compile(r"^(?:\S[^\n;{}]*?)?Foam::solvers::phaseClotAxisymmetricFluid::(~?\w+)\s*\(", re.M)
 
 
@@ -370,7 +371,7 @@ def p_f1_logging(t):
     # F1' from the weights AS CONSUMED at BOTH builders: recorded per site right after
     # applyTornStressWeight and the S16w record, with no write to the weight after it; Pt
     # from the field the face correction consumes, against aI min(Wp, 0) recomputed in the log
-    fs = body(t, "::skeletonFaceStress() const")
+    fs = body(t, "::skeletonFaceStress(")
     es = body(t, "::elasticStress() const")
     cb = body(t, CORR)
     c = ns(t["C"])
@@ -391,7 +392,8 @@ def p_f1_logging(t):
                 "s23PtUsedIndex_=mesh.time().timeIndex();" in cb
             and "if(s23PtUsedIndex_==runTime.timeIndex()&&s23PtUsed_.size()==nC)" in c
             and "mag(s23PtUsed_[i]-aIS[i]*min(pnUS[i],scalar(0)))" in c
-            and "s23F1WDev_[0]=0;s23F1WDev_[1]=0;s23F1WCells_[0]=-1;s23F1WCells_[1]=-1;s23F1WZeroOcc_=0;}}" in c)
+            # S32 (2026-11-17): PHASE_CLOT_S31's block now follows the S23 block in solveBlockCoupledStep
+            and "s23F1WDev_[0]=0;s23F1WDev_[1]=0;s23F1WCells_[0]=-1;s23F1WCells_[1]=-1;s23F1WZeroOcc_=0;}" in c)
 
 
 _KT_CACHE = {}
@@ -502,8 +504,8 @@ PREDICATES = (
     ("face list: only faces with a T side are overwritten (s2.2, V23-0)", p_face_list),
     ("torn-face formula, |S_f| on both terms, s_f = min(s_P, s_N) (s2.2)", p_face_formula),
     ("empty T returns before any field is built (V23-0)", p_empty_t_returns_first),
-    ("Flux: S22's fSigE first, then the overwrite (s2.2)", p_flux_after_s22),
-    ("Cell parity guarded by 'any torn face' (s2.2)", p_cell_parity_guarded),
+    ("Flux: the overwrite on the compact pressure flux alone, then added (s2.2; S32 2.3)", p_flux_after_s22),
+    ("Cell: no torn-face parity, the Gauss sum of the one face traction (S32 2.2)", p_cell_parity_guarded),
     ("d* weight at the two builders only (s2.2, rev. 3)", p_builders_dstar),
     ("w = max(ind, floor)(1 - d*) on T only, patch = cell value, nothing when T is empty (s13.2 item 2)",
      p_apply_only_torn),
@@ -551,10 +553,13 @@ MUTATIONS = (
      "           -sf*gPn[facei]*magS[facei]/rho + sf*dc[facei]*(PtI[n] - PtI[o])/rho;", 11),
     ("C", "    if (nT == 0)\n    {\n        return 0;\n    }\n\n    const volScalarField Pn(",
      "\n    const volScalarField Pn(", 12),
-    ("C", "    correctTornFaces(tf.ref(), nullptr);\n\n    return tf;",
-     "    return tf;\n    correctTornFaces(tf.ref(), nullptr);", 13),
-    ("C", "            if (correctTornFaces(fS22, &dF) > 0)\n            {\n                tc.ref() += fvc::reconstruct(dF);\n            }",
-     "            correctTornFaces(fS22, &dF);\n            tc.ref() += fvc::reconstruct(dF);", 14),
+    # S32: the torn correction applied to the whole face force (rule 1 restored)
+    ("C", "        correctTornFaces(fPiS32);\n        tf.ref() += fPiS32;",
+     "        tf.ref() += fPiS32;\n        correctTornFaces(tf.ref());", 13),
+    # S32: a torn-face parity term planted back into the cell force
+    ("C", "    tmp<surfaceScalarField> tPfCell;\n",
+     "    boolList tornC;\n    scalarField sTornC;\n    if (tornNetworkCells(tornC, sTornC) > 0) {}\n"
+     "    tmp<surfaceScalarField> tPfCell;\n", 14),
     ("C", "    applyTornStressWeight(phiS);\n", "\n", 15),
     # rev. 4.1: the w form planted back to rev. 3's w = 0 on T
     ("C", "            wI[celli] = damagePartitionKernel::tornStressWeight\n            (\n"

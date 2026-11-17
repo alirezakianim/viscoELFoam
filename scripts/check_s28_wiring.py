@@ -119,11 +119,26 @@ def whole(c: Src, name: str) -> str:
     return re.sub(r"\s+", "", c.text[a:b])
 
 
+# S32 2.2-2.3 (2026-11-17): correctTornFaces' delta output is deleted (its only caller, skeletonElasticForceCell's
+# parity block, goes). Its arithmetic is unchanged: the backup's text, with exactly these deletions, must equal live.
+S32_CTF_EDITS = [("surfaceScalarField&fSigE,surfaceScalarField*delta)", "surfaceScalarField&fSigE)"),
+                 ("if(delta){delta->primitiveFieldRef()[facei]=fNew-f[facei];}", ""),
+                 ("if(delta){delta->boundaryFieldRef()[patchi][facei]=fNew-fp[facei];}", "")]
+
+
+def s32_ctf(txt: str) -> str:
+    for a, b in S32_CTF_EDITS:
+        if txt.count(a) != 1:
+            raise AssertionError(f"S32 edit anchor occurs {txt.count(a)} times in the backup's correctTornFaces: {a}")
+        txt = txt.replace(a, b)
+    return txt
+
+
 def derived_pins(c: Src) -> dict[str, str]:
     """the pre-S28 facts this guard compares against, derived from a (backup) .C."""
     r, init = bound_rate(c)
     return {"rate27": init, "rate27Uses": digest("\n".join(sorted(rate_uses(c, r)))),
-            "whole:correctTornFaces": digest(whole(c, "correctTornFaces")),
+            "whole:correctTornFaces": digest(s32_ctf(whole(c, "correctTornFaces"))),
             "whole:tornNetworkCells": digest(whole(c, "tornNetworkCells"))}
 
 
@@ -132,7 +147,7 @@ def derived_pins(c: Src) -> dict[str, str]:
 PINS = {
     "rate27": "phiSc*iASS25*slopeS25*sqr(maxDCS25[celli])/rhoS25",
     "rate27Uses": "93d1e48ff6f4ccf5",
-    "whole:correctTornFaces": "9e0b216579d96f9e",
+    "whole:correctTornFaces": "6e67b037c4565dbf",   # S32: the backup's text with S32_CTF_EDITS applied
     "whole:tornNetworkCells": "c79eb9a0674b3d89",
 }
 
@@ -589,8 +604,9 @@ MUTANTS = [
      "        sTorn[celli] = (1.0 - ds) + ds*ind[celli];\n",
      "        sTorn[celli] = (1.0 - ds) + ds*ind[celli];\n        sTorn[celli] = min(sTorn[celli], 1.0);\n"),
     ("M6 s28APrev_ read in a force function (skeletonElasticForceCell)", "R5", None,
-     "        if (tornNetworkCells(tornC, sTornC) > 0)",
-     "        if (tornNetworkCells(tornC, sTornC) > 0 && s28APrev_.size() >= 0)"),
+     # S32 (2026-11-17): the parity block this anchored on is deleted; the read is planted in the new cell force
+     "    tmp<surfaceScalarField> tPfCell;\n",
+     "    tmp<surfaceScalarField> tPfCell;\n    if (s28APrev_.size() >= 0) {}\n"),
     ("M7 the R5 key tornMaxDeltaACell dropped", "R5", None, '            << " tornMaxDeltaACell=" << tornMaxDACellS28\n',
      ""),
     ("M7b the R5 key tornMaxDeltaA dropped", "R5", None, '            << " tornMaxDeltaA=" << tornMaxDAS28\n', ""),
@@ -608,7 +624,7 @@ MUTANTS = [
     ("M13 the 2.3 key tornExitMaxDtRatio dropped", "CHURN", None, '            << " tornExitMaxDtRatio=" << tornExitMaxDtRatioS28\n', ""),
     ("M13b the 2.3 key tornEntries dropped", "CHURN", None, '            << " tornEntries=" << tornEntriesS28\n', ""),
     ("M14 s28TornPrev_ read in a force function (skeletonElasticForceCell)", "CHURN", None,
-     "        if (tornNetworkCells(tornC, sTornC) > 0)", "        if (tornNetworkCells(tornC, sTornC) > 0 && s28TornPrev_.size() >= 0)"),
+     "    tmp<surfaceScalarField> tPfCell;\n", "    tmp<surfaceScalarField> tPfCell;\n    if (s28TornPrev_.size() >= 0) {}\n"),
     ("M15 the kept torn set persisted in storeRestartState", "CHURN", None,
      '    d.set("explicitDiffusionRate", explicitDiffusionRate_);\n',
      '    d.set("explicitDiffusionRate", explicitDiffusionRate_);\n    d.set("s28TornPrevIndex", s28TornPrevIndex_);\n'),
