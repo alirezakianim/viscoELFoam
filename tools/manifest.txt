@@ -170,6 +170,7 @@ scripts/fixtures/s28_s27_W_281_dtwindow.log
 scripts/fixtures/s28_s27_W_281_last50.log
 scripts/fixtures/s28_s27_W_35_dtwindow.log
 scripts/fixtures/s28_s27_W_35_last50.log
+scripts/generate_whole_matrix.py
 scripts/na03_width.py
 scripts/run_digest.py
 scripts/s16_offline_checks.py

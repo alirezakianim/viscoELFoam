@@ -37,6 +37,7 @@ FILES = {
     "H": APP / "phaseClotAxisymmetricFluid.H",
     "K": APP / "damagePartitionKernel.H",
     "F": APP / "fibreReleaseKernel.H",
+    "N": APP / "networkPressureKernel.H",
     "T": ROOT / "scripts" / "s23_torn_kernel_test.cpp",
 }
 
@@ -90,11 +91,16 @@ def p_refusal(t):
 
 
 def p_event_product_isskel(t):
+    # S33 2.1: the override kept verbatim inside networkPressureKernel::tearLaw (after the
+    # present test), and the solver takes volTear from that one call
     b = body(t, RUP)
-    return ("dsLaw=1.0-exp(-(l1-lf)/(2.0*dlf));}}volTear=isSkelC&&refI[celli]>=Rc*theta;"
-            "if(volTear){dsLaw=1.0;}}constscalarsC=" in b
-            and "constboolpresent=refI[celli]>residualContent;if(present){" in b
-            and b.count("volTear=isSkelC") == 1 and b.count("volTear=") == 2)
+    k = ns(t["N"])
+    return ("TearLawt={0.0,false,false};if(!present){returnt;}" in k
+            and "t.volTear=isSkel&&ref>=Rc*theta;if(t.stretchTear||t.volTear){t.dsLaw=1.0;}returnt;}" in k
+            and "networkPressureKernel::tearLaw(present,isSkelC,refI[celli],theta,b1,lc,lf,dlf,Rc);"
+                "constscalardsLaw=tl.dsLaw;volTear=tl.volTear;" in b
+            and "constboolpresent=refI[celli]>residualContent;" in b
+            and b.count("volTear=") == 2)
 
 
 def p_isskel_rule(t):
@@ -124,11 +130,16 @@ def p_r_logged_before_a1(t):
 
 
 def p_a1_same_event(t):
+    # S33 2.1 (D2): the reset key is referenceResets, evaluated right after thetaIntact and be
+    # are rewritten; the event line sits between the key and the write
     b = body(t, RUP)
     return ("pI[celli]=sC*(1.0-dsNew);pP[celli]=sC*pendNew;pB[celli]=sC*dNew;dAfter=dNew;}"
             "if(pI[celli]==0){bI[celli]=symmTensor::I;++nReset;}"
-            "if(volTear&&pI[celli]==0){if(!refW){refW=&thetaNetRef_.primitiveFieldRef();}"
-            "(*refW)[celli]=theta;}elseif(volTear){++nA1Deferred;}" in b)
+            "constboolrefReset=networkPressureKernel::referenceResets"
+            "(volTear,pIOldD74,pI[celli],refI[celli],theta);if(volTear||stretchTear){" in b
+            and "if(refReset){if(!refW){refW=&thetaNetRef_.primitiveFieldRef();}"
+                "(*refW)[celli]=theta;++nRefReset;}elseif(volTear){++nA1Deferred;}" in b
+            and "returnpI==0&&ref>=theta&&(volTear||pIOld>0);" in ns(t["N"]))
 
 
 def p_ref_untouched_without_firing(t):
@@ -141,9 +152,14 @@ def p_ref_untouched_without_firing(t):
 
 
 def p_lambda_f(t):
-    return ("fibreReleaseKernel::eventStretch(ev[0],lc);" in body(t, RUP)
-            and "inlinedoubleeventStretch(constdoubleb1,constdoublelc){returnstd::min(std::sqrt(b1),lc);}"
-            in ns(t["F"]))
+    # S33 2.1: lambda_f = min(lambda1, max(lc, lc cbrt(theta/ref))) at both callers
+    b = body(t, RUP)
+    return ("fibreReleaseKernel::eventStretch(ev[0],lc,refI[celli],theta);" in b
+            and "fibreReleaseKernel::eventStretch(b1,lc,refI[celli],theta)" in b
+            and "inlinedoubleeventStretch(constdoubleb1,constdoublelc,constdoubleref,constdoubletheta)"
+                "{returnstd::min(std::sqrt(b1),crossingStretch(lc,ref,theta));}" in ns(t["F"])
+            and "inlinedoublecrossingStretch(constdoublelc,constdoubleref,constdoubletheta)"
+                "{returnstd::max(lc,lc*std::cbrt(theta/ref));}" in ns(t["F"]))
 
 
 def kbody(t, sig):
@@ -170,11 +186,13 @@ def p_threshold_from_law(t):
     # d_p is the rupture law's own expression at l1 = lc (never a literal), and the
     # threshold (1 + d_p)/2: the kernel's text equals the law's, and the member passes
     # the law's three parameters
-    law = re.search(r"dsLaw=(1\.0-exp\(-\(l1-lf\)/\(2\.0\*dlf\)\));", body(t, RUP))
+    # S33 2.1: the law lives in networkPressureKernel::tearLaw; its isochoric Eq. 6 is the expression
+    law = re.search(r"t\.dsLaw=(1\.0-std::exp\(-\(l1-lf\)/\(2\.0\*dlf\)\));", ns(t["N"]))
     pc = kbody(t, "inline Scalar progressiveCeiling")
     m = re.fullmatch(r"\{constScalarl1=lc;return(.*);\}", pc)
     dp = body(t, "::progressiveDamageCeiling() const")
-    return (law is not None and m is not None and m.group(1).replace("std::", "") == law.group(1)
+    return (law is not None and m is not None
+            and m.group(1).replace("std::", "") == law.group(1).replace("std::", "")
             and kbody(t, "inline Scalar tornThreshold") == "{return0.5*(1.0+dp);}"
             and dp == "{returndamagePartitionKernel::progressiveCeiling(networkCriticalStretch_,"
                       "networkDamageOnsetStretch_,networkDamageStretchScale_);}")
@@ -335,6 +353,7 @@ S23R4_KEYS = ("piCells", "piMaxVsOverMaxU", "piMaxVsCell", "piMaxVsSlip", "outPi
               "outPiMaxVsCell", "outPiMaxVsSlip", "minorityMaxVsOverMaxU", "minorityMaxVsCell",
               "minorityMaxVsSlip", "f1WSite0Dev", "f1WSite0Cells", "f1WSite1Dev", "f1WSite1Cells",
               "f1WZeroOccCells", "f1PtDev", "f1PtCells", "tornMaxKresOverKdCell")
+S23R4_KEYS = S23R4_KEYS + ("refResets",)   # S33 2.1: the per-step reset total
 CONFIG_KEYS = ("tornSet", "progressiveCeiling", "tornThreshold", "sensitivityLimit")
 
 
@@ -416,7 +435,8 @@ def p_kernel_test(t):
                 _KT_CACHE[key] = (r.returncode == 0 and "S23 KERNEL TEST PASSED" in r.stdout, r.stdout)
     return _KT_CACHE[key][0]
 
-EVENT_KEYS = ("x", "y", "branch", "R", "theta", "ref", "lambda1", "lambdaF")
+EVENT_KEYS = ("x", "y", "branch", "R", "theta", "ref", "lambda1", "lambdaF",
+              "lambdaTotal", "refReset")   # S33 2.1
 
 
 def p_log_keys(t):
@@ -496,9 +516,10 @@ PREDICATES = (
     ("isSkel is the block's rule at the event and in T (s2.1, s2.2)", p_isskel_rule),
     ("d* irreversible: max(ds, dsLaw) (s2.1)", p_irreversible),
     ("R logged before the A1 reset; R quotients guarded (s2.1, s2.5)", p_r_logged_before_a1),
-    ("A1 ref <- theta in the statement after thetaIntact = 0 and be = I (s2.1)", p_a1_same_event),
-    ("thetaNetRef_ written only by a volumetric firing (V23-0)", p_ref_untouched_without_firing),
-    ("lambda_f = min(lambda1, lc), R not in it (s2.1)", p_lambda_f),
+    ("A1, S33: ref <- theta at an emptying with ref >= theta or a volumetric firing, keyed after "
+     "thetaIntact and be are rewritten (s2.1; S33 2.1, D2)", p_a1_same_event),
+    ("thetaNetRef_ written only by the reset (V23-0)", p_ref_untouched_without_firing),
+    ("lambda_f = min(lambda1, max(lc, lc cbrt(theta/ref))) at both callers (S33 2.1)", p_lambda_f),
     ("T = isSkel AND d* >= (1 + d_p)/2, majority, without present_P (s13.2 item 1)", p_torn_set),
     ("s_X = (1 - d*) + d* ind (s2.2 rule 3)", p_packing_scale),
     ("face list: only faces with a T side are overwritten (s2.2, V23-0)", p_face_list),
@@ -535,15 +556,16 @@ PREDICATES = (
 MUTATIONS = (
     ("C", "if (!(std::isfinite(volumetricTearRatio_) && volumetricTearRatio_ > 1))",
      "if (!(std::isfinite(volumetricTearRatio_) && volumetricTearRatio_ > 0))", 0),
-    ("C", "volTear = isSkelC && refI[celli] >= Rc*theta;", "volTear = refI[celli] >= Rc*theta;", 1),
+    ("N", "    t.volTear = isSkel && ref >= Rc*theta;", "    t.volTear = ref >= Rc*theta;", 1),
     ("C", "              ? indI[celli] - 0.5*residualChi_ >= 0\n              : phiSkelI[celli]",
      "              ? indI[celli] - residualChi_ >= 0\n              : phiSkelI[celli]", 2),
     ("C", "const scalar dsNew = max(ds, dsLaw);", "const scalar dsNew = dsLaw;", 3),
     ("C", '<< " R=" << (theta > 0 ? refI[celli]/theta : -1.0)', '<< " R=" << refI[celli]/theta', 4),
-    ("C", "                    if (volTear && pI[celli] == 0)\n", "                    if (volTear)\n", 5),
+    ("C", "                            volTear, pIOldD74, pI[celli], refI[celli], theta\n",
+     "                            volTear, 1.0, 0.0, refI[celli], theta\n", 5),
     ("C", "        if (returnReduce(refW != nullptr, orOp<bool>()))\n",
      "        if (returnReduce(true, orOp<bool>()))\n", 6),
-    ("F", "    return std::min(std::sqrt(b1), lc);", "    return std::sqrt(b1);", 7),
+    ("F", "    return std::min(std::sqrt(b1), crossingStretch(lc, ref, theta));", "    return std::sqrt(b1);", 7),
     # rev. 4.1: the majority threshold planted back to rev. 3's d* == 1
     ("C", "        torn[celli] = damagePartitionKernel::tornMember(isSkelC, ds, thrT);",
      "        torn[celli] = isSkelC && ds == 1;", 8),

@@ -77,13 +77,46 @@ def permeability_is_the_case_law_at_the_intrinsic_density(src: str) -> bool:
 
 
 def drag_is_occupancy_times_intrinsic(src: str) -> bool:
-    """ind*(1-a)^2*nu/k_KC(a), the indicator UNFLOORED (a bulk coefficient,
-    not a support) and the same a as the permeability."""
+    """ind*(1-a)^2*nuPore/k_KC(a), the indicator UNFLOORED (a bulk coefficient,
+    not a support) and the same a as the permeability. S33 F4: the viscosity
+    is the PORE fluid's (plasma), nuPore_, not the lumen's nu_."""
     b = flat(body(src, "phaseClotAxisymmetricFluid::intrinsicDragRate() const"))
     return (
         "constvolScalarFielda(networkPressureArgument());" in b
-        and "phaseIndicator()*sqr(1.0-a)*nu_/intrinsicPermeability()" in b
+        and "phaseIndicator()*sqr(1.0-a)*nuPore_/intrinsicPermeability()" in b
         and "max(" not in b
+    )
+
+
+def pore_viscosity_is_required_and_scoped(src: str) -> bool:
+    """S33 F4 (design 2026-11-18-S33-fixes-release section 2.5): nuPore is a
+    REQUIRED entry (lookup, no default: a missing key is OpenFOAM's
+    FatalIOError), read once by name, and nuPore_ appears at exactly the init,
+    intrinsicDragRate() and the S12_CONFIG banner (Kshell, Kcore, the echo).
+    The shear diagnostics and the logged dtKV bounds keep nu_."""
+    s = flat(src)
+    shear = flat(body(src, "phaseClotAxisymmetricFluid::updateDerivedFields()"))
+    dt = flat(body(src, "phaseClotAxisymmetricFluid::maxDeltaT() const"))
+    return (
+        s.count('nuPore_(phaseClotProperties_.lookup("nuPore")),') == 1
+        and s.count('"nuPore"') == 1
+        and code(src).count("nuPore_") == 5
+        and "constvolVectorFieldviscousTraction(2*rho_*nu_*(strain&normal_));" in shear
+        and "max(rho_*nu_," in shear and "nuPore_" not in shear
+        and "rhoValue*nu_.value()/gMaxValue;" in dt
+        and "elasticRelaxCourant_*rhoValue*nu_.value()/gTangentMax" in dt
+        and "nuPore_" not in dt
+    )
+
+
+def banner_prices_the_pore_drag(src: str) -> bool:
+    """S33 F4: the S12_CONFIG reference drags are on nuPore_, and nuPore= is
+    echoed as one token (assess_case.py parses `(\\w+)=(\\S+)`)."""
+    s = flat(src)
+    return (
+        "constscalarKshell=sqr(1.0-phi0)*nuPore_.value()/max(k0p_.value(),vSmall);" in s
+        and "constscalarKcore=sqr(1.0-phi0)*nuPore_.value()/max(k0pcore_.value(),vSmall);" in s
+        and '<<"nuPore="<<nuPore_.value()' in s
     )
 
 
@@ -150,6 +183,8 @@ def assessor_reads_the_gates(assess: str) -> bool:
 PREDICATES = [
     ("intrinsic permeability", permeability_is_the_case_law_at_the_intrinsic_density),
     ("occupancy x intrinsic drag", drag_is_occupancy_times_intrinsic),
+    ("S33 F4 nuPore required and scoped", pore_viscosity_is_required_and_scoped),
+    ("S33 F4 banner on nuPore", banner_prices_the_pore_drag),
     ("both sites + written field", both_drag_sites_and_the_written_field_use_it),
     ("dependencies refused", dependencies_are_refused),
     ("domain check cells first", domain_check_reports_cells_first),
@@ -164,11 +199,30 @@ MUTATIONS = [
      '    const volScalarField a(networkPressureArgument());\n    checkNetworkArgument(a, "intrinsic permeability");',
      '    const volScalarField a(solidFraction());\n    checkNetworkArgument(a, "intrinsic permeability");'),
     ("occupancy floored like a support", drag_is_occupancy_times_intrinsic,
-     "phaseIndicator()*sqr(1.0 - a)*nu_/intrinsicPermeability()",
-     'max(phaseIndicator(), dimensionedScalar("f", dimless, 1e-4))*sqr(1.0 - a)*nu_/intrinsicPermeability()'),
+     "phaseIndicator()*sqr(1.0 - a)*nuPore_/intrinsicPermeability()",
+     'max(phaseIndicator(), dimensionedScalar("f", dimless, 1e-4))*sqr(1.0 - a)*nuPore_/intrinsicPermeability()'),
     ("poroFactor at the cell average", drag_is_occupancy_times_intrinsic,
-     "phaseIndicator()*sqr(1.0 - a)*nu_/intrinsicPermeability()",
-     "phaseIndicator()*sqr(phiFluid_)*nu_/intrinsicPermeability()"),
+     "phaseIndicator()*sqr(1.0 - a)*nuPore_/intrinsicPermeability()",
+     "phaseIndicator()*sqr(phiFluid_)*nuPore_/intrinsicPermeability()"),
+    # S33 F4 (design section 2.5, Verification): each must fail.
+    ("S33 F4 drag on nu_", drag_is_occupancy_times_intrinsic,
+     "phaseIndicator()*sqr(1.0 - a)*nuPore_/intrinsicPermeability()",
+     "phaseIndicator()*sqr(1.0 - a)*nu_/intrinsicPermeability()"),
+    ("S33 F4 shear diagnostic on nuPore_", pore_viscosity_is_required_and_scoped,
+     "const volVectorField viscousTraction(2*rho_*nu_*(strain & normal_));",
+     "const volVectorField viscousTraction(2*rho_*nuPore_*(strain & normal_));"),
+    ("S33 F4 lookup made optional", pore_viscosity_is_required_and_scoped,
+     'nuPore_(phaseClotProperties_.lookup("nuPore")),',
+     'nuPore_(phaseClotProperties_.lookupOrDefault("nuPore", nu_)),'),
+    ("S33 F4 dtKV bound on nuPore_", pore_viscosity_is_required_and_scoped,
+     "rhoValue*nu_.value()/gMaxValue;",
+     "rhoValue*nuPore_.value()/gMaxValue;"),
+    ("S33 F4 banner Kshell on nu_", banner_prices_the_pore_drag,
+     "sqr(1.0 - phi0)*nuPore_.value()/max(k0p_.value(), vSmall);",
+     "sqr(1.0 - phi0)*nu_.value()/max(k0p_.value(), vSmall);"),
+    ("S33 F4 nuPore not echoed", banner_prices_the_pore_drag,
+     '            << " nuPore=" << nuPore_.value()\n',
+     ""),
     ("kinematic site back on the legacy drag", both_drag_sites_and_the_written_field_use_it,
      '        volScalarField dragCoeff("dragCoeff", intrinsicDragRate());\n        poroPerm_ = intrinsicPermeability();',
      '        volScalarField dragCoeff("dragCoeff", chi*nu_/max(poroPerm_, dimensionedScalar("kf", dimArea, permeabilityFloor_)));\n'
@@ -237,6 +291,12 @@ class S12Properties(unittest.TestCase):
         for f in ("checkNetworkArgument", "intrinsicPermeability",
                   "intrinsicDragRate", "reportFringe"):
             self.assertIn(f, self.hdr)
+        # S33 F4: declared right after nu_ (member-initialiser order).
+        self.assertIn("dimensionedScalar nu_;\n", self.hdr)
+        self.assertLess(self.hdr.index("dimensionedScalar nu_;"),
+                        self.hdr.index("dimensionedScalar nuPore_;"))
+        self.assertLess(self.hdr.index("dimensionedScalar nuPore_;"),
+                        self.hdr.index("dimensionedScalar D_;"))
 
     def test_reference_values_are_the_priced_ones(self):
         """1.008e7 (shell) and 1.008e9 (core) at the reference -- the plateaus

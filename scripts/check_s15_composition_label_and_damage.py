@@ -41,6 +41,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOLVER = ROOT / "user-applications/phaseClotAxisymmetricFluid/phaseClotAxisymmetricFluid.C"
 HEADER = ROOT / "user-applications/phaseClotAxisymmetricFluid/phaseClotAxisymmetricFluid.H"
+NPK = ROOT / "user-applications/phaseClotAxisymmetricFluid/networkPressureKernel.H"
 GEN = ROOT / "cases/AM2020_planar_mural_detachment/scripts/create_cases.py"
 ASSESS = ROOT / "cases/AM2020_planar_mural_detachment/scripts/assess_case.py"
 CONTROLS = ROOT / "cases/AM2020_planar_mural_detachment/constant/mainCaseControls.json"
@@ -95,9 +96,15 @@ def damage_is_kliuchnikov_eq6(src: str) -> bool:
     # deleted as never reached (report 11 hunks p11.1, p11.2; their
     # irreversibility and no-be-reset clauses went with them, p15.1). Eq. 6
     # survives as the law of the kept fibreRelease branch, pinned here.
+    # S33 2.1: the law moved into networkPressureKernel::tearLaw, one call
+    # for the damage target and the tear test; Eq. 6 on the isochoric
+    # stretch (non-skeleton cells) and on the total stretch (skeleton cells).
+    k = flat(NPK.read_text())
     return (
-        "constscalarl1=sqrt(b1);{if(l1>=lc){dsLaw=1.0;}"
-        "elseif(l1>lf){dsLaw=1.0-exp(-(l1-lf)/(2.0*dlf));}}" in b
+        "constnetworkPressureKernel::TearLawtl=networkPressureKernel::tearLaw(present,isSkelC,refI[celli],theta,b1,lc,lf,dlf,Rc);constscalardsLaw=tl.dsLaw;" in b
+        and "constdoublel1=std::sqrt(b1);if(l1>=lc){t.stretchTear=true;}"
+        "elseif(l1>lf){t.dsLaw=1.0-std::exp(-(l1-lf)/(2.0*dlf));}" in k
+        and "t.dsLaw=1.0-std::exp(-(totalStretch(ref,theta,b1)-lf)/(2.0*dlf));" in k
         and "reduce(damageStepMax,maxOp<scalar>());" in b
     )
 
@@ -170,8 +177,8 @@ MUTATIONS = [
     # "relaxation only for the step law" and "label transport only for the
     # step law" anchors were the deleted guards (09 d59, a24).
     ("damage on b1, not the stretch", damage_is_kliuchnikov_eq6,
-     "dsLaw = 1.0 - exp(-(l1 - lf)/(2.0*dlf));",
-     "dsLaw = 1.0 - exp(-(b1 - lf)/(2.0*dlf));"),
+     "            const scalar dsLaw = tl.dsLaw;\n",
+     "            const scalar dsLaw = 1.0 - exp(-(b1 - lf)/(2.0*dlf));\n"),
     ("intact fraction blind to rupture", damage_shares_every_rupture_consequence,
      '"intactFraction", 1.0 - ruptured_)', '"intactFraction", 1.0 + 0*ruptured_)'),
     ("relaxation blind to rupture", damage_shares_every_rupture_consequence,

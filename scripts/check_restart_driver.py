@@ -667,6 +667,73 @@ def roundoff_tolerance(driver_path: Path, tmp: Path) -> None:
         print(f"  can fail: without {what}, '{label}' goes the wrong way")
 
 
+# S33 (case design 2026-11-18 section 4 item 2): a restart with a DECLARED difference, kind step_halved: exactly maxCo and maxDeltaT (controlDict, top level) and beAccuracyEpsilon
+# (phaseClotProperties), none larger than the source's. With no kind, today's path.
+HALVED_PROPS = "timeScale 1.0;\nbeAccuracyEpsilon 0.01;\n"
+HALVED_TAIL = "maxCo 0.5;\nmaxDeltaT 5e-05;\n"
+
+
+def halved_pair(tmp: Path, name: str, *, case_tail: str = HALVED_TAIL, case_props: str = HALVED_PROPS, src_tail: str = HALVED_TAIL, src_props: str = HALVED_PROPS,
+                case_head: str = CONTROL, case_flux: str = FLUX_FO, spec: dict | None = None) -> tuple[Path, Path]:
+    """(the regenerated case, the writing session's tree). The case's child.json is a restart probe of index 1, with `spec` added (restart_kind...)."""
+    case, src = rc_pair(tmp, f"hv_{name}", fo_control(tail=src_tail), fo_control(tail=case_tail, head=case_head, flux=case_flux))
+    (case / "constant" / "phaseClotProperties").write_text(case_props)
+    (src / "constant" / "phaseClotProperties").write_text(src_props)
+    (case / "child.json").write_text(json.dumps({"child_id": "X", "restart_source_index": 1, **(spec if spec is not None else {"restart_kind": "step_halved"})}))
+    return case, src
+
+
+def step_halved(driver, tmp: Path) -> None:
+    ok_tail, ok_props = "maxCo 0.25;\nmaxDeltaT 2.5e-05;\n", "timeScale 1.0;\nbeAccuracyEpsilon 0.005;\n"
+    case, src = halved_pair(tmp, "ok", case_tail=ok_tail, case_props=ok_props)
+    rec = driver.restart(case, src, False)
+    assert rec["chosen"] == "0.01" and rec["restart_kind"] == "step_halved" and rec["declared_differences"] == {
+        "system/controlDict": {"maxCo": ["0.25", "0.5"], "maxDeltaT": ["2.5e-05", "5e-05"]}, "constant/phaseClotProperties": {"beAccuracyEpsilon": ["0.005", "0.01"]}}, rec
+    print("  accepts  a step_halved restart that lowers exactly maxCo, maxDeltaT and beAccuracyEpsilon (the declared values are recorded)")
+    for label, kw in (("maxDeltaT alone", dict(case_tail="maxCo 0.5;\nmaxDeltaT 2.5e-05;\n", case_props=HALVED_PROPS)),
+                      ("beAccuracyEpsilon alone", dict(case_tail=HALVED_TAIL, case_props=ok_props)),
+                      ("maxCo alone", dict(case_tail="maxCo 0.25;\nmaxDeltaT 5e-05;\n", case_props=HALVED_PROPS))):
+        case, src = halved_pair(tmp, "one_" + label.split()[0], **kw)
+        assert driver.restart(case, src, False)["chosen"] == "0.01", label
+        print(f"  accepts  a step_halved restart that lowers {label}")
+    fo_maxco = FLUX_FO.replace("fields          (phi);", "fields          (phi);\n        maxCo           0.1;")
+    case, src = halved_pair(tmp, "fo_maxco", case_tail=ok_tail, case_props=ok_props, case_flux=fo_maxco)
+    (src / "system" / "controlDict").write_text(fo_control(tail=HALVED_TAIL, flux=fo_maxco))
+    assert driver.restart(case, src, False)["chosen"] == "0.01"
+    print("  accepts  a step_halved restart whose function object also holds a maxCo (equal in both): only the top-level entry is the declared one")
+    # the same pair with NO kind is today's path: refused
+    case, src = halved_pair(tmp, "nokind", case_tail=ok_tail, case_props=ok_props, spec={})
+    expect("the same lowered values with no restart_kind (today's path)", driver, 3, "system/controlDict", case, source=src)
+    rows = (
+        ("maxCo larger than the source's", dict(case_tail="maxCo 0.6;\nmaxDeltaT 2.5e-05;\n", case_props=ok_props), 3, "maxCo 0.6 of the restarted case is larger"),
+        ("maxDeltaT larger than the source's", dict(case_tail="maxCo 0.25;\nmaxDeltaT 6e-05;\n", case_props=ok_props), 3, "maxDeltaT 6e-05 of the restarted case is larger"),
+        ("beAccuracyEpsilon larger than the source's", dict(case_tail=ok_tail, case_props="timeScale 1.0;\nbeAccuracyEpsilon 0.02;\n"), 3, "beAccuracyEpsilon 0.02 of the restarted case is larger"),
+        ("a fourth key differs (timeScale)", dict(case_tail=ok_tail, case_props="timeScale 0.5;\nbeAccuracyEpsilon 0.005;\n"), 3, "constant/phaseClotProperties"),
+        ("a fourth key differs (controlDict endTime)", dict(case_tail=ok_tail, case_props=ok_props, case_head=CONTROL.replace("endTime 0.04;", "endTime 0.05;")), 3, "system/controlDict"),
+        ("a fourth key differs (controlDict deltaT, LOWERED in both files)", dict(src_tail=HALVED_TAIL + "deltaT 5e-06;\n", case_tail=ok_tail + "deltaT 2.5e-06;\n", case_props=ok_props), 3, "system/controlDict"),
+        # S33 fix round 16: the two rows below LOWER the value (a raised one would also be refused by the larger-value check, so a mask widened to the key would still be caught for the wrong reason)
+        ("a fourth key differs (controlDict TOP-LEVEL writeInterval, LOWERED in the case)", dict(src_tail=HALVED_TAIL + "writeInterval 0.003;\n", case_tail=ok_tail + "writeInterval 0.0015;\n", case_props=ok_props), 3, "system/controlDict"),
+        ("a fourth key differs (controlDict endTime, LOWERED in the case)", dict(case_tail=ok_tail, case_props=ok_props, case_head=CONTROL.replace("endTime 0.04;", "endTime 0.03;")), 3, "system/controlDict"),
+        ("a window's interval differs (writeInterval)", dict(case_tail=ok_tail, case_props=ok_props, case_flux=FLUX_FO.replace("writeInterval   0.003;", "writeInterval   0.006;")), 3, "system/controlDict"),
+        ("a window's start differs", dict(case_tail=ok_tail, case_props=ok_props, case_flux=FLUX_FO.replace("startTime       0;", "startTime       0.003;")), 3, "system/controlDict"),
+        ("a maxCo inside a function object differs (not masked)", dict(case_tail=ok_tail, case_props=ok_props, case_flux=FLUX_FO.replace("fields          (phi);", "fields          (phi);\n        maxCo           0.1;")), 3, "system/controlDict"),
+        ("the kind declares no difference", dict(), 3, "silently inert"),
+        ("beAccuracyEpsilon is absent from the case (an entry present in one file only is not excused)", dict(case_tail=ok_tail, case_props="timeScale 1.0;\n"), 3, "constant/phaseClotProperties"),
+    )
+    for n_, (label, kw, code, text) in enumerate(rows):
+        case, src = halved_pair(tmp, f"neg{n_}", **kw)
+        expect(label, driver, code, text, case, source=src)
+    for label, spec, code, text in (("an unknown kind", {"restart_kind": "double_halved"}, 4, "restart_kind 'double_halved'"),
+                                    ("a kind with no restart_source_index", {"restart_kind": "step_halved", "restart_source_index": None}, 4, "silently inert")):
+        case, src = halved_pair(tmp, "neg_" + label.split()[1], case_tail=ok_tail, case_props=ok_props, spec=spec)
+        if spec.get("restart_source_index", 1) is None:
+            (case / "child.json").write_text(json.dumps({"child_id": "X", "restart_kind": "step_halved"}))
+        expect(label, driver, code, text, case, source=src)
+    case, src = halved_pair(tmp, "inplace", case_tail=ok_tail, case_props=ok_props)
+    make_full(case, "0.01", 1)
+    expect("a kind restarted in place", driver, 4, "silently inert", case)
+
+
 def guards_can_fail(tmp: Path) -> None:
     """Delete each guard in a scratch copy of the driver; the matching fixture must then be ACCEPTED."""
     text = DRIVER.read_text()
@@ -687,6 +754,12 @@ def guards_can_fail(tmp: Path) -> None:
         ("the restart_source_index test", "if src == case or isinstance(want_index, bool) or not isinstance(want_index, int) or got_index != want_index:", "if False:"),
         ("the restart_source_index pin", "chosen, verdicts = choose(src, want_index if pinned else index)", "chosen, verdicts = choose(src, index)"),
         ("the restart_source_child alias", "src = named.get(c, c)", "src = c"),
+        ("the step_halved larger-value check", "or va > vb:", "or False:"),
+        ("the step_halved top-level mask", 'cand = [(off, line) for off, line in _top_level_lines(text)', 'cand = [(off, line) for off, line in _all_lines(text)'),
+        ("the step_halved masking", "        ta = ta[:ea[0]] + KIND_FREE_VALUE + ta[ea[1]:]\n", "        pass\n"),
+        ("the step_halved key list (widened to writeInterval)", '"system/controlDict": ("maxCo", "maxDeltaT")', '"system/controlDict": ("maxCo", "maxDeltaT", "deltaT")'),
+        ("the step_halved inert-kind refusal", "if kind is not None and not any(any(a != b for a, b in v.values()) for v in declared.values()):", "if False:"),
+        ("the step_halved kind check", "if kind is not None and (kind not in RESTART_KINDS or src == case or type(want_index) is not int):", "if False:"),
     )
     for what, old, new in edits:
         assert text.count(old) == 1, f"the guard text for {what} moved: {old!r}"
@@ -773,11 +846,128 @@ def guards_can_fail(tmp: Path) -> None:
                 pass
             else:
                 raise AssertionError("the probe staged without the alias")                # the positive fixture must FAIL under this mutant
+        elif what.startswith("the step_halved"):
+            ok_tail, ok_props = "maxCo 0.25;\nmaxDeltaT 2.5e-05;\n", "timeScale 1.0;\nbeAccuracyEpsilon 0.005;\n"
+            try:
+                if what == "the step_halved larger-value check":
+                    case, src = halved_pair(root, "big", case_tail="maxCo 0.6;\nmaxDeltaT 2.5e-05;\n", case_props=ok_props)
+                    assert mod.restart(case, src, False)["chosen"] == "0.01"          # accepted: a LARGER maxCo
+                elif what == "the step_halved top-level mask":
+                    fo = FLUX_FO.replace("fields          (phi);", "fields          (phi);\n        maxCo           0.1;")
+                    case, src = halved_pair(root, "fo", case_tail=ok_tail, case_props=ok_props, case_flux=fo)
+                    (src / "system" / "controlDict").write_text(fo_control(tail=HALVED_TAIL, flux=fo))
+                    mod.restart(case, src, False)                                      # the positive fixture must be REFUSED under this mutant
+                elif what == "the step_halved masking":
+                    case, src = halved_pair(root, "ok", case_tail=ok_tail, case_props=ok_props)
+                    mod.restart(case, src, False)                                      # the positive fixture must be REFUSED under this mutant
+                elif what == "the step_halved key list (widened to writeInterval)":
+                    case, src = halved_pair(root, "wide", src_tail=HALVED_TAIL + "deltaT 5e-06;\n", case_tail=ok_tail + "deltaT 2.5e-06;\n", case_props=ok_props)
+                    assert mod.restart(case, src, False)["chosen"] == "0.01"          # accepted: a fourth key (deltaT) was masked
+                elif what == "the step_halved inert-kind refusal":
+                    case, src = halved_pair(root, "inert")
+                    assert mod.restart(case, src, False)["chosen"] == "0.01"          # accepted: a kind that lowers nothing
+                else:
+                    case, src = halved_pair(root, "noindex", case_tail=ok_tail, case_props=ok_props)
+                    (case / "child.json").write_text(json.dumps({"child_id": "X", "restart_kind": "step_halved"}))
+                    assert mod.restart(case, src, False)["chosen"] == "0.01"          # accepted: a kind with no restart_source_index
+            except mod.RestartError:
+                if what not in ("the step_halved top-level mask", "the step_halved masking"):
+                    raise
+            else:
+                if what in ("the step_halved top-level mask", "the step_halved masking"):
+                    raise AssertionError("the positive step_halved fixture was accepted without its guard")
         else:
             make_full(c, "0.01", 1)
             (c / "system" / "controlDict").write_text(CONTROL.replace("startFrom startTime;", "startFrom latestTime;"))
             assert mod.restart(c, None, False)["chosen"] == "0.01"
         print(f"  can fail: without {what}, the matching bad fixture is ACCEPTED")
+
+
+def kind_guard_cases(gen) -> int:
+    """S33: the generator's restart_kind rules (create_cases.restart_probe_refusal), each negative refused for ITS reason; returns how many were checked."""
+    series = {"max_co": 0.5, "max_delta_t_s": 5e-05}
+    src = {"child_id": "SRC", "series": "y_mca", "adhesive_strength_pa": 0.468, "be_accuracy_epsilon": 0.01, "max_delta_t_s": 5e-05, "end_time_s": 0.04845, "wall_budget_h": 9.72}
+    good = {**src, "child_id": "B", "restart_source_child": "SRC", "restart_source_index": 1173, "restart_probe_steps": 220, "stop_after_step": 1393, "wall_budget_h": 1.5,
+            "restart_kind": "step_halved", "be_accuracy_epsilon": 0.005, "max_co": 0.25, "max_delta_t_s": 2.5e-05}
+    by_id = {"SRC": src, "B": good}
+
+    def verdict(**kw):
+        child = {**good, **kw}
+        child = {k: v for k, v in child.items() if v is not None}
+        try:
+            gen.restart_probe_refusal(child, series, {**by_id, "B": child})
+        except ValueError as error:
+            return str(error)
+        return None
+    assert verdict() is None, verdict()
+    print("  generator accepts a step_halved probe (be_accuracy_epsilon 0.005, max_co 0.25, max_delta_t_s 2.5e-05, 1.5 h)")
+    rows = (("max_co larger than the source's", dict(max_co=0.6), "larger than its source's"),
+            ("max_delta_t_s larger than the source's", dict(max_delta_t_s=6e-05), "larger than its source's"),
+            ("be_accuracy_epsilon larger than the source's", dict(be_accuracy_epsilon=0.02), "larger than its source's"),
+            ("a fourth key differs (adhesive_strength_pa)", dict(adhesive_strength_pa=0.4), "differs from its source SRC in ['adhesive_strength_pa']"),
+            ("a fourth key differs (end_time_s)", dict(end_time_s=0.05), "differs from its source SRC in ['end_time_s']"),
+            ("the kind lowers nothing", dict(be_accuracy_epsilon=0.01, max_co=None, max_delta_t_s=5e-05), "silently inert"),
+            ("a wall backstop of 1.6 h", dict(wall_budget_h=1.6), "wall_budget_h in (0, 1.5]"),
+            ("an unknown kind", dict(restart_kind="double_halved"), "restart_kind 'double_halved'"),
+            ("max_co not positive", dict(max_co=0.0), "must be a positive number"),
+            ("be_accuracy_epsilon named by the child only", dict(**{"be_accuracy_epsilon": 0.005}), None))
+    n = 1
+    for label, kw, want in rows:
+        if want is None:
+            continue
+        msg = verdict(**kw)
+        assert msg is not None and want in msg, (label, msg)
+        print(f"  generator refuses {label}")
+        n += 1
+    no_kind = verdict(restart_kind=None, wall_budget_h=1.0)
+    assert no_kind is not None and "max_co is read by a restart probe only under restart_kind" in no_kind, no_kind
+    print("  generator refuses max_co on a probe with no restart_kind (today's rule)")
+    nokind_wall = verdict(restart_kind=None, max_co=None, max_delta_t_s=5e-05, be_accuracy_epsilon=0.01)
+    assert nokind_wall is not None and "wall_budget_h in (0, 1.0]" in nokind_wall, nokind_wall
+    print("  generator keeps the 1.0 h backstop for a probe with no kind")
+    lone = {**src, "child_id": "L", "restart_kind": "step_halved"}
+    try:
+        gen.restart_probe_refusal(lone, series, {"SRC": src, "L": lone})
+    except ValueError as error:
+        assert "read only by a restart probe" in str(error), error
+    else:
+        raise AssertionError("restart_kind on a child that is no restart probe was accepted")
+    print("  generator refuses restart_kind on a child that is no restart probe")
+    src_nokey = {k: v for k, v in src.items() if k != "be_accuracy_epsilon"}
+    child = {**good}
+    try:
+        gen.restart_probe_refusal(child, series, {"SRC": src_nokey, "B": child})
+    except ValueError as error:
+        assert "named by the child or by its source" in str(error), error
+    else:
+        raise AssertionError("be_accuracy_epsilon named by the child only was accepted")
+    print("  generator refuses be_accuracy_epsilon named by the child and not by its source")
+    return n + 4
+
+
+def generator_kind_mutants(tmp: Path) -> None:
+    """Each guard of the kind deleted in an in-memory copy of the generator: its negative must then be ACCEPTED (the guard test fails)."""
+    path = CASE_SCRIPTS / "create_cases.py"
+    text = path.read_text()
+    edits = (("the larger-than-source refusal", "        if mine > theirs:", "        if False:"),
+             ("the inert-kind refusal", "    if not lower:\n        raise ValueError(f\"{cid}: restart_kind {kind} names no step key", "    if False:\n        raise ValueError(f\"{cid}: restart_kind {kind} names no step key"),
+             ("the 1.5 h cap", 'return RESTART_KINDS.get(child.get(RESTART_KIND_KEY), {}).get("wall_budget_max_h", RESTART_PROBE_WALL_BUDGET_MAX_H)', "return 99.0"),
+             ("the fourth-key refusal", "free = free | set(RESTART_KINDS[child[RESTART_KIND_KEY]][\"keys\"])", "free = free | set(child)"),
+             ("the max_co-without-kind refusal", '    elif any(k in child for k in ("max_co",)):', "    elif False:"),
+             ("the lone-kind refusal", "        if RESTART_KIND_KEY in child:\n            raise ValueError(f\"{child['child_id']}: {RESTART_KIND_KEY} is read only", "        if False:\n            raise ValueError(f\"{child['child_id']}: {RESTART_KIND_KEY} is read only"))
+    for what, old, new in edits:
+        assert text.count(old) == 1, f"the generator text for {what} moved: {old!r}"
+        ns = {"__file__": str(path), "__name__": "create_cases_kind_mutant"}
+        exec(compile(text.replace(old, new), str(path), "exec"), ns)
+        class Ns:                                                  # attribute access on the exec'd namespace
+            def __getattr__(self, k):
+                return ns[k]
+        try:
+            kind_guard_cases(Ns())
+        except AssertionError:
+            print(f"  can fail: without {what}, the generator's negative is ACCEPTED")
+        else:
+            raise AssertionError(f"the generator's step_halved checks still passed without {what}")
 
 
 def generator_guard(tmp: Path) -> None:
@@ -815,10 +1005,15 @@ def main() -> int:
         run_control_fos(driver, tmp)
         print("a restart probe restarts from another session's tarball child (S28 R5):")
         probe_alias(driver, tmp)
+        print("a restart with a declared difference, kind step_halved (S33):")
+        step_halved(driver, tmp)
         print("a numeric round-off of 1e-14 is not another experiment (OI-93):")
         roundoff_tolerance(DRIVER, tmp)
         print("the generator's controlDict guard:")
         generator_guard(tmp)
+        print("the generator's restart_kind rules (S33):")
+        kind_guard_cases(load(CASE_SCRIPTS / "create_cases.py", "create_cases_for_restart_kind"))
+        generator_kind_mutants(tmp)
         print("the guards can fail:")
         guards_can_fail(tmp)
         print("real data: " + real_data(driver, tmp))

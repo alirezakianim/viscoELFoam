@@ -576,6 +576,43 @@ MUTATIONS = MUTATIONS + (
 )
 
 
+def p_s33_binder(t):
+    # S33 F3 (design 2026-11-18-S33 section 2.3): binder names the argmin on every step, trim= (deltaT over it) right
+    # after it, and minBoundCell still receives the trim condition in its own variable (ruling R-E1).
+    b = body(t, "phaseClotAxisymmetricFluid::prePredictor()")
+    # verification 14 F3a: the argmin loop itself ('<' over all 10 applied bounds), and argS25 set nowhere else
+    return ('constscalarlimS25[10]=' in b and 'constchar*constlimNameS25[10]=' in b
+            and 'labelargS25=0;for(labelk=1;k<10;++k){if(limS25[k]<limS25[argS25]){argS25=k;}}' in b
+            and b.count('argS25=') == 2
+            and 'constboolwriteAlignS25=dtS25<limS25[argS25]*(1.0-1e-12);' in b
+            and 'constscalartrimS25=limS25[argS25]>0?dtS25/limS25[argS25]:scalar(-1);' in b
+            and '<<"binder="<<limNameS25[argS25]<<"trim="<<trimS25<<"threads="' in b
+            and '"writeAlign"' not in b
+            and 'dtBoundKernel::minBoundCell(int(argS25),writeAlignS25,cellsS27)' in b)
+
+
+PREDICATES = PREDICATES + (
+    ("S33 F3: binder is the argmin, trim= after it; minBoundCell keeps the trim condition", p_s33_binder),
+)
+_S33 = len(PREDICATES) - 1
+
+MUTATIONS = MUTATIONS + (
+    ("C", '                << " binder=" << limNameS25[argS25]\n',
+     '                << " binder="\n                << (writeAlignS25 ? "writeAlign" : limNameS25[argS25])\n', _S33),
+    ("C", '                << " trim=" << trimS25\n', "", _S33),
+    ("C", "                limS25[argS25] > 0 ? dtS25/limS25[argS25] : scalar(-1);\n",
+     "                dtS25/limS25[argS25];\n", _S33),
+    ("C", "                    int(argS25), writeAlignS25, cellsS27\n", "                    int(argS25), false, cellsS27\n", _S33),
+    # F3a (verification 14): binder = argmax; the loop skips the last bound; argS25 reset after the loop
+    ("C", "                if (limS25[k] < limS25[argS25]) { argS25 = k; }\n",
+     "                if (limS25[k] > limS25[argS25]) { argS25 = k; }\n", _S33),
+    ("C", "            label argS25 = 0;\n            for (label k = 1; k < 10; ++k)\n",
+     "            label argS25 = 0;\n            for (label k = 1; k < 9; ++k)\n", _S33),
+    ("C", "            const bool writeAlignS25 =\n",
+     "            argS25 = 0;\n            const bool writeAlignS25 =\n", _S33),
+)
+
+
 def run(texts) -> list[bool]:
     return [bool(p(texts)) for _, p in PREDICATES]
 

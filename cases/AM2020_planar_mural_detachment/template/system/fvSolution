@@ -49,6 +49,12 @@ solvers
     // Declared unconditionally, for the reason given above.
     thetaNetRef { $c; }
     thetaNetRefFinal { $c; relTol 0; }
+    // S33 F2: the damage history H, a content-like density transported with
+    // thetaC's own operator on the same carrier (design 2026-11-18-S33 2.2).
+    // Both names, because fvMatrix::solve() appends "Final"; a missing entry
+    // stops the run at the first H solve (verify_linear_solvers_exist refuses it).
+    H { $c; }
+    HFinal { $c; relTol 0; }
     // The Eulerian left Cauchy-Green tensor, solved by solveElasticStrain()
     // when `eulerianSolid` is on. Unused by every other child, and harmless
     // there -- an unread dictionary entry costs nothing.

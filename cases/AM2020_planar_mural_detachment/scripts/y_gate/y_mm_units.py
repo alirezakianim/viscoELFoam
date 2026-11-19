@@ -26,6 +26,9 @@ DESIGN = {
     "P_sim_pa": (6.738, 1e-3), "P_m2_s2": (6.417e-3, 1e-3), "RA_phys_pa_s_per_m": (2.247e4, 1e-3),
     "G0_sim_pa": (7.411, 1e-3), "E1_sim_pa": (14.82, 1e-3), "E2_sim_pa": (8.850, 1e-3), "k_sim_m2": (1.323e-17, 1e-3), "Gc_sim_j_m2": (9.187e-5, 1e-3),
     "tau_v_written_s": (9.82e-4, 1e-3), "network_release_written_s": (2.20e-4, 1e-3),
+    # S33 F4 (design 2026-11-18-S33-fixes-release section 2.5): the PORE fluid's viscosity, plasma at 37 C 1.30 mPa s (source 175 pp.250-251), by the same ratios as nu: 1.30e-3 / 1050 x L_r x U_r.
+    # The whole-blood 3.84e-3 must fail this pin (self_test negative): the drag would then be 2.95 times the design's.
+    "nu_pore_sim_m2_s": (7.0262e-10, 1e-4),
     # NOT printed in the design: the arithmetic of its section 2 recipe by hand (2.247e4 x 0.029186 / 1050 / (58.333e-6 x 1e-6) = 1.0706e10 s/m), so that a wrong patch
     # area (a missing mesh depth) changes a pinned number; the area itself is cross-checked against the blockMeshDict by the generator
     "R_fan": (1.0706e10, 1e-4),
@@ -60,6 +63,8 @@ def derive(sc: dict) -> dict:
     out = dict(um)
     out["nu_phys_m2_s"] = nu_phys
     out["nu_sim_m2_s"] = nu_phys * um["length_ratio"] * um["velocity_ratio"]
+    out["nu_pore_phys_m2_s"] = sc["material_phys"]["mu_pore_phys_pa_s"] / u["rho_phys_kg_m3"]      # the Darcy drag's viscosity (S33 F4): the pore fluid, not the blood
+    out["nu_pore_sim_m2_s"] = out["nu_pore_phys_m2_s"] * um["length_ratio"] * um["velocity_ratio"]
     out["Re"] = u["v_bar_phys_m_s"] * u["D0_phys_m"] / nu_phys
     out["Re_sim"] = u["v_bar_sim_m_s"] * u["D0_sim_m"] / out["nu_sim_m2_s"]
     out["t_tr_phys_s"] = u["D0_phys_m"] / u["v_bar_phys_m_s"]
@@ -97,7 +102,7 @@ def self_test() -> None:
                   "mu_phys_pa_s": 3.84e-3, "depth_sim_m": 1e-6},
           "drive": {"P_star_phys_pa": 7910.0, "dP_dom_phys_pa": 106.0, "dynamic_head_phys_pa": 75.0},
           "material_phys": {"G0_phys_pa": 8700.0, "E1_phys_pa": 17400.0, "E2_phys_pa": 10390.0, "k_phys_m2": 3.5e-14, "Gc_phys_j_m2": 5.547,
-                            "tau_v_phys_s": 1.474e-3, "network_release_phys_s": 3.3e-4}}
+                            "tau_v_phys_s": 1.474e-3, "network_release_phys_s": 3.3e-4, "mu_pore_phys_pa_s": 1.30e-3}}
     got = derive(sc)
     check_design(got)
     # an independent route to R_fan: sealed P = R_fan * Q_open * (P* / (P* - dP - dyn))... i.e. the open-vessel flow v_bar_sim through A_patch loses (R* A)(v) of the P*:
@@ -110,7 +115,8 @@ def self_test() -> None:
     for label, mutate in (("depth left out of A_patch", lambda s: s["units"].__setitem__("depth_sim_m", 1.0)),
                           ("dP_dom 381 Pa (revision 1)", lambda s: s["drive"].__setitem__("dP_dom_phys_pa", 381.0)),
                           ("rho_sim 1000", lambda s: s["units"].__setitem__("rho_sim_kg_m3", 1000.0)),
-                          ("v_bar_sim 1.0e-2", lambda s: s["units"].__setitem__("v_bar_sim_m_s", 1.0e-2))):
+                          ("v_bar_sim 1.0e-2", lambda s: s["units"].__setitem__("v_bar_sim_m_s", 1.0e-2)),
+                          ("pore viscosity = the blood's 3.84e-3 (S33 F4)", lambda s: s["material_phys"].__setitem__("mu_pore_phys_pa_s", 3.84e-3))):
         bad = {k: dict(v) for k, v in sc.items()}
         mutate(bad)
         try:

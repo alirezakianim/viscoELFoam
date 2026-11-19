@@ -570,10 +570,11 @@ static void testPassengers()
 static void testS17b()
 {
     // K12 the event unit test (design section 4; 12 change 3): l1 3.0
-    // freezes lf = 2.8; below lc the event takes l1 itself.
+    // freezes lf = 2.8; below lc the event takes l1 itself. S33 2.1: at
+    // ref = theta (R 1) the crossing value is lc, as before.
     {
-        const double e1 = eventStretch(9.0, LC);
-        const double e2 = eventStretch(4.0, LC);
+        const double e1 = eventStretch(9.0, LC, 1.0, 1.0);
+        const double e2 = eventStretch(4.0, LC, 1.0, 1.0);
         char b[96];
         std::snprintf(b, sizeof b, "l1 3.0 -> %.15g, l1 2.0 -> %.15g", e1, e2);
         report("K12 the event value: l1 3.0 freezes lf = 2.8", e1 == LC && e2 == 2.0, b);

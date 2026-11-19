@@ -706,6 +706,7 @@ int main()
         solveStep(m4, c4, 0, x0, lu, s, L4, pat);
         const long n1 = lu.symbolicCount();
         check(s.status == UMFPACK_OK && n1 == 1 && pat.rebuilds == 1 && s.analysed, "K4", "rule 1: the first step builds S and analyses", double(n1));
+        check(std::strcmp(s.patternRebuildCause, "noPattern") == 0, "K4", "S33: patternRebuildCause names the rule that rebuilt S (none on a kept step)", 0.0);
         std::printf("K4 S: patternCells %d patternBand %d patternEliminated %d lumenEliminated %d n %d\n",
                     s.patternCells, s.patternBand, s.patternEliminated, s.nEliminated, s.n);
         check(s.patternCells == 36 && s.patternBand == 12 && s.patternEliminated == 36 && s.nEliminated == 48 && s.n == 5*N4 - 2*36,
@@ -714,20 +715,24 @@ int main()
         solveStep(m4, c5, 0, x0, lu, s, L4, pat);
         check(lu.symbolicCount() == n1 && pat.rebuilds == 1 && !s.analysed && pat.staleRedos == 0, "K4",
               "symbolic kept on a mask change inside S (values changed too)", double(lu.symbolicCount() - n1));
+        check(std::strcmp(s.patternRebuildCause, "none") == 0, "K4", "S33: patternRebuildCause names the rule that rebuilt S (none on a kept step)", 0.0);
         check(err(c5) <= 1e-9, "K4", "solution correct on the kept symbolic", err(c5));
         Coeffs c7 = c5; front(c7, 7);
         solveStep(m4, c7, 0, x0, lu, s, L4, pat);
         check(lu.symbolicCount() == n1 + 1 && pat.rebuilds == 2 && s.analysed && s.patternCells == 54, "K4",
               "rule 2: a skeleton cell outside S rebuilds S and analyses", double(lu.symbolicCount() - n1));
+        check(std::strcmp(s.patternRebuildCause, "outside") == 0, "K4", "S33: patternRebuildCause names the rule that rebuilt S (none on a kept step)", 0.0);
         check(err(c7) <= 1e-9, "K4", "solution correct after the rebuild", err(c7));
         pat.afterWrite = true;
         solveStep(m4, c7, 0, x0, lu, s, L4, pat);
         check(lu.symbolicCount() == n1 + 2 && pat.rebuilds == 3 && s.analysed && !pat.afterWrite, "K4",
               "rule 3: the step after a write time rebuilds S and analyses (the flag is consumed)", double(lu.symbolicCount() - n1));
+        check(std::strcmp(s.patternRebuildCause, "afterWrite") == 0, "K4", "S33: patternRebuildCause names the rule that rebuilt S (none on a kept step)", 0.0);
         Coeffs c6 = c7; front(c6, 6);
         solveStep(m4, c6, 0, x0, lu, s, L4, pat);
         check(lu.symbolicCount() == n1 + 2 && pat.rebuilds == 3 && !s.analysed, "K4",
               "no rule: the next step and a mask shrinking inside S keep the analysis", double(lu.symbolicCount() - n1));
+        check(std::strcmp(s.patternRebuildCause, "none") == 0, "K4", "S33: patternRebuildCause names the rule that rebuilt S (none on a kept step)", 0.0);
         check(err(c6) <= 1e-9, "K4", "solution correct on the kept symbolic after the shrink", err(c6));
         // The LU keys its analysis to the CSR pattern (S19) with no forced
         // rebuild: two patterns in a row.

@@ -511,7 +511,9 @@ def p_E(S) -> list[str]:
             f.append(f"E: {want} is not written beside the {names[k]} bound's rate source {sorted(rate)}")
     # minBoundCell call and the guarded reads
     mc = calls(c, ma, mb, "dtBoundKernel::minBoundCell")
-    if len(mc) != 1 or len(mc[0][2]) != 3 or mc[0][2][2] != "cellsS27":
+    # S33 F3 (design 2026-11-18-S33 section 2.3): the label names the argmin, but minBoundCell still receives the trim
+    # condition writeAlignS25 (ruling R-E1), carried in its own variable.
+    if len(mc) != 1 or len(mc[0][2]) != 3 or mc[0][2][2] != "cellsS27" or mc[0][2][1] != "writeAlignS25":
         return f + ["E: dtBoundKernel::minBoundCell(binder, writeAlign, cellsS27) not found once"]
     st, en = statement(c, mc[0][0])
     mv = re.match(r"constlabel(\w+)=", c.ns(st, en))
@@ -766,6 +768,8 @@ MUTANTS = [
                       /(thetaC_[minCellS27] + thetaH_[minCellS27]);"""),
     ("M8 E: the elastic and be cells swapped in cellsS27", "E", None,
      "s27FluidCoCell_, s26ElasticCell_, s26BeRateCell_,", "s27FluidCoCell_, s26BeRateCell_, s26ElasticCell_,"),
+    ("M10 E: minBoundCell loses the trim condition (S33 F3, R-E1)", "E", None,
+     "int(argS25), writeAlignS25, cellsS27", "int(argS25), false, cellsS27"),
     ("M9 E: the constructor adds a persisted key", "E", None,
      "    s27TransientCell_ = -1;\n",
      "    s27TransientCell_ = -1; phaseClotState_.add(\"s27TransientCell\", 0, true);\n"),

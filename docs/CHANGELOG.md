@@ -3,6 +3,58 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 3b454c08 (2026-11-19): rupture on the total stretch, a damage history carried with the clot, plasma viscosity in the clot drag; a no-tearing clot child (BATCH 88 launch 3)
+
+### Solver
+
+- The fibre rupture rule reads the total stretch of the network (stage S33).
+  The stored elastic tensor is isochoric and the volume change sits in the
+  network content against its reference, so the rule now compares
+  `cbrt(reference/content) * sqrt(max eigenvalue)` with the damage onset and
+  rupture stretches. The test is a product form with no division.
+  - The volume factor is applied in skeleton cells only. Where the content
+    is below the skeleton threshold the rule reads the isochoric stretch.
+  - One function gives both the damage target and the tear test.
+  - When a dilated cell loses its last intact network, its reference content
+    is reset together with the elastic tensor. Each event line carries
+    `lambdaTotal=` and `refReset=`.
+- The history field of the phase-field damage is transported with the clot
+  content, with the content's own conservative upwind operator. It was kept
+  per grid cell before, so material arriving in a cell inherited the history
+  of whatever had been there. The history is set to zero where content is
+  released.
+- The drag between the clot skeleton and its pore fluid uses a separate,
+  required dictionary entry `nuPore`. The open flow keeps `nu`.
+- Log records: `binder=` in `PHASE_CLOT_DT` names the bound that set the
+  step and `trim=` the end-of-step trim; `PHASE_CLOT_S19` gains
+  `patternRebuildCause=`; `PHASE_CLOT_DAMAGE_DRIVER` gains `HoverRaw=` and
+  `HrawMax=`; `PHASE_CLOT_RUPTURE` gains the two total-stretch maxima.
+- The derived bulk platelet content is written as `NPbulk`. It was `NP`,
+  which collided with `nP` on a case-insensitive file system.
+
+### Cases and tools
+
+- `template/system/fvSolution` declares the linear solver of `H`, and the
+  generator refuses a template without it.
+- A clot child of a Y series may name its own rupture stretches and fracture
+  energy, and a series may hold more than one clot child.
+- New child `MCA_NT` (BATCH 88, launch 3): the stiff clot at the
+  measured-angle bifurcation with both damage routes out of reach.
+- The pore-fluid viscosity of the three rescaled Y series is plasma at 37 C,
+  1.30 mPa s. Every other series keeps `nuPore` equal to `nu`.
+- The 8 GiB output cap of a wide series applies to each launch set. An
+  unfiltered generation of a series above the cap is refused;
+  `scripts/generate_whole_matrix.py` generates the whole matrix in launch
+  sets for the checks that need every child.
+- The restart driver knows a declared restart kind, `step_halved`, which
+  lets a restart differ from its source in `maxCo`, `maxDeltaT` and
+  `beAccuracyEpsilon` only, none larger than the source's.
+- The assessor judges the body's zig-zag score at the full writes and
+  reports its maximum over all steps. The Y scorer gains `plug_speed_ratio`.
+  `run_digest.py` prints the CPU model.
+- The restart probes of BATCH 90 belong to release f106d2b5: a restart from
+  a state written by that release is refused on this one.
+
 ## Release f106d2b5 (2026-11-17): the clot's elastic force as one sum of face tractions; restart probes (BATCH 90)
 
 ### Solver

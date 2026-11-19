@@ -3980,10 +3980,11 @@ def case_relative_error(exc: BaseException, case: Path | None) -> str:
 # not numbers; any OTHER non-finite or unparseable value fails the gate it sits in.
 S31_RES_MAX = 1e-10     # G1: forceResidual, devResidual, piResidual and their Mag forms, every step that is not `skip`
 S31_JUMP_REL = 1e-12    # G3: wallPiJump <= this x wallPiMax (this absolute where wallPiMax is 0)
-S31_ZIGZAG_MAX = 0.2    # G6: devZigzagBody wherever it is a number
+S31_ZIGZAG_MAX = 0.2    # G6: devZigzagBody at the FULL-WRITE steps (S33, case design 2026-11-18 section 4 item 3, ruling D2: the solver prints PHASE_CLOT_S261_CONTENT only at a main write); an
+                        # unparseable value is judged at any step; the every-step maximum is REPORTED with its step (S31_REPORTED); a log with no full write leaves G6 NOT JUDGED (None), never PASS
 S31_SKIP_GRACE = 10     # S31 design 2.4: a step after the first 10 records whose ratios are `skip` fails
 S31_RES_KEYS = ("forceResidual", "forceResidualMag", "devResidual", "devResidualMag", "piResidual", "piResidualMag")
-S31_REPORTED = ("edgeLeak", "edgeLeakMag", "wallSwitched", "wallTensileClosed", "haloAsRunSlipMax", "nearEmptyNetSlipMax", "wallOpenFaces")
+S31_REPORTED = ("edgeLeak", "edgeLeakMag", "wallSwitched", "wallTensileClosed", "haloAsRunSlipMax", "nearEmptyNetSlipMax", "wallOpenFaces", "devZigzagBody")
 
 
 def s31_report(text: str) -> dict:
@@ -3992,6 +3993,7 @@ def s31_report(text: str) -> dict:
     if not rows:
         return {"present": False, "note": "not present", "gates": gates}
     NA, BAD = object(), object()      # NA: sentinel or absent key (not judged); BAD: present but not a finite number
+    write_steps = set(re.findall(r"^PHASE_CLOT_S261_CONTENT step=(\S+)", text, re.M))      # the steps of the full writes (the solver prints the line at runTime.writeTime() only)
 
     def val(r, k):
         v = r.get(k)
@@ -4034,7 +4036,7 @@ def s31_report(text: str) -> dict:
             ok_m = m not in (NA, BAD)         # a numeric wallPiJump beside a sentinel or bad wallPiMax is malformed: fails
             judge("S31-G3", j if (j is BAD or ok_m) else BAD, S31_JUMP_REL * (m if ok_m and m > 0 else 1.0), step, "wallPiJump")
         z = val(r, "devZigzagBody")
-        if z is not NA:
+        if z is BAD or (z is not NA and step in write_steps):     # a number is judged at the full writes only (D2); an unparseable one at any step
             judged["S31-G6"] += 1
             judge("S31-G6", z, S31_ZIGZAG_MAX, step, "devZigzagBody")
     for g in ("S31-G1", "S31-G3", "S31-G6"):
@@ -4042,14 +4044,17 @@ def s31_report(text: str) -> dict:
     gates["S31-SKIP"] = "FAIL" if skips else "PASS"
 
     def rep(k):
-        xs = [abs(x) for x in (val(r, k) for r in rows) if x is not NA and x is not BAD]
-        return {"n": len(xs), "maxAbs": max(xs, default=None)}
+        xs = [(abs(x), r.get("step")) for r in rows for x in (val(r, k),) if x is not NA and x is not BAD]
+        top = max(xs, key=lambda t: t[0], default=(None, None))        # the first step holding the maximum
+        return {"n": len(xs), "maxAbs": top[0], "maxStep": top[1]}
 
     return {
         "present": True, "records": len(rows), "gates": gates, "judged": judged,
         "worst": {g: ({"excess_over_bound": (w[0] if math.isfinite(w[0]) else "unparseable"), "step": w[1], "key": w[2]} if w else None)
                   for g, w in worst.items() if g != "S31-SKIP"},
         "skip_steps_after_grace": skips,
+        "g6_note": ("NOT JUDGED: the log holds no full write (no PHASE_CLOT_S261_CONTENT line)" if not write_steps and not judged["S31-G6"]
+                    else f"judged at the {len(write_steps)} full-write steps; the every-step maximum is in reported.devZigzagBody"),
         "reported": {k: rep(k) for k in S31_REPORTED},
     }
 

@@ -92,6 +92,84 @@ inline double totalStretch(const double ref, const double theta, const double b1
 }
 
 
+//- S33 2.1 (design 2026-11-18-S33-fixes-release rev. 4): THE TEAR LAW, one
+//  call for both the damage target and the stretch-tear test of
+//  ruptureOverstretchedNetwork(), so the two cannot read different measures.
+//  In a skeleton cell the measure is source 32's TOTAL stretch
+//  lt = cbrt(ref/theta) sqrt(b1), tested as the product
+//  lt3 = ref b1 sqrt(b1) against lc^3 theta (no division). In a present cell
+//  that is not skeleton the content is not real (ref/theta is a quotient of
+//  two near-zero fields) and the law reads the isochoric sqrt(b1). The S23
+//  volumetric override (isSkel and ref >= Rc theta) is kept verbatim.
+struct TearLaw
+{
+    double dsLaw;       //- d*_law: 0, the progressive value, or 1
+    bool stretchTear;   //- the stretch criterion reached (lc)
+    bool volTear;       //- the volumetric override fired
+};
+
+inline TearLaw tearLaw
+(
+    const bool present, const bool isSkel,
+    const double ref, const double theta, const double b1,
+    const double lc, const double lf, const double dlf, const double Rc
+)
+{
+    TearLaw t = {0.0, false, false};
+    if (!present)
+    {
+        return t;
+    }
+    if (isSkel)
+    {
+        const double lt3 = ref*b1*std::sqrt(b1);
+        if (lt3 >= lc*lc*lc*theta)
+        {
+            t.stretchTear = true;
+        }
+        else if (lt3 > lf*lf*lf*theta)
+        {
+            // here theta > 0 and ref/theta < lc^3/b1^(3/2) <= lc^3
+            t.dsLaw = 1.0 - std::exp(-(totalStretch(ref, theta, b1) - lf)/(2.0*dlf));
+        }
+    }
+    else
+    {
+        const double l1 = std::sqrt(b1);
+        if (l1 >= lc)
+        {
+            t.stretchTear = true;
+        }
+        else if (l1 > lf)
+        {
+            t.dsLaw = 1.0 - std::exp(-(l1 - lf)/(2.0*dlf));
+        }
+    }
+    t.volTear = isSkel && ref >= Rc*theta;
+    if (t.stretchTear || t.volTear)
+    {
+        t.dsLaw = 1.0;
+    }
+    return t;
+}
+
+
+//- S33 2.1 (Alireza's ruling D2): the reference reset. Where the cell holds
+//  no intact content after this step's partition rewrite (pI == 0) and its
+//  reference is at or above its content (a dilated cell), ref <- theta at
+//  the emptying (pIOld > 0: a tear that emptied it, or the D74 emptying
+//  without a damage increase) and at a volumetric firing (S23 A1, verbatim).
+//  A compacted torn cell (ref < theta) keeps its reference.
+inline bool referenceResets
+(
+    const bool volTear, const double pIOld, const double pI,
+    const double ref, const double theta
+)
+{
+    return pI == 0 && ref >= theta && (volTear || pIOld > 0);
+}
+
+
 //- S31 2.0 (design 2026-11-16-S31, amendment 2.1.4): the class of a patch
 //  for the skeleton face stress. isWall is the solver's isA<wallFvPatch>;
 //  type is the polyPatch type name. "patch" (the generic type: the inlet and

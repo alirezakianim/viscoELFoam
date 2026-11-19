@@ -125,8 +125,20 @@ def child_facts(d):
     return f
 
 
+def cpu_model(run):
+    """The CPU the session ran on: environment.json's s22.cpu_model, at the run root or in artifacts/*/ (runs before S22 have no s22 block: None, never a raise)."""
+    for path in [os.path.join(run, "environment.json")] + sorted(glob.glob(os.path.join(run, "artifacts", "*", "environment.json"))):
+        try:
+            model = (json.loads(read(path, "{}") or "{}").get("s22") or {}).get("cpu_model")
+        except (ValueError, AttributeError):
+            continue
+        if model:
+            return model
+    return None
+
+
 def digest_run(run):
-    out = {"run": os.path.basename(os.path.normpath(run)), "cases": []}
+    out = {"run": os.path.basename(os.path.normpath(run)), "cpu_model": cpu_model(run), "cases": []}
     rr = glob.glob(os.path.join(run, "artifacts", "*", "runner_result.json"))
     if rr:
         r = json.loads(read(rr[0]))
@@ -168,6 +180,7 @@ def show(dg):
     print(f"RUN {dg['run']}  package {str(r.get('package_sha256'))[:12]}  verdict {r.get('verdict')}  "
           f"compile {r.get('compile_exit_code')}  filter: {r.get('series_filter')}")
     print(f"SOURCE {source_line(r)}")
+    print(f"CPU {dg.get('cpu_model')}")
     for c in dg["cases"]:
         print(f"CASE {c['case']}  assessor admissible {c['admissible']}")
         for f in c["children"]:
@@ -218,6 +231,23 @@ def self_test():
         child("stepstop", 0, [0.001, 0.00278], 3000, 50400, files=ss)
         child("stepstop_crash", 136, [0.001], 3000, 50400, files=ss)
         dg = digest_run(f"{t}/run")
+        # S33: the CPU model, from environment.json at the run root or in artifacts/*/; a run without one (or without an s22 block, or with a broken file) reads None and does not raise
+        for label, files, want_cpu in (("none", {}, None),
+                                       ("root", {"environment.json": json.dumps({"s22": {"cpu_model": "Intel(R) Xeon(R) CPU @ 2.20GHz"}})}, "Intel(R) Xeon(R) CPU @ 2.20GHz"),
+                                       ("artifacts", {"artifacts/main_case_v1/environment.json": json.dumps({"s22": {"cpu_model": "AMD EPYC 7B12"}})}, "AMD EPYC 7B12"),
+                                       ("no_s22", {"environment.json": json.dumps({"machine": "x"})}, None),
+                                       ("broken", {"environment.json": "{not json"}, None),
+                                       ("not_a_dict", {"environment.json": "[1]"}, None),
+                                       ("s22_null", {"environment.json": json.dumps({"s22": None})}, None)):
+            rd = f"{t}/cpu_{label}"
+            os.makedirs(f"{rd}/case-after-run-X", exist_ok=True)
+            for rel, txt in files.items():
+                os.makedirs(os.path.dirname(f"{rd}/{rel}"), exist_ok=True)
+                open(f"{rd}/{rel}", "w").write(txt)
+            got_cpu = digest_run(rd)["cpu_model"]
+            good = got_cpu == want_cpu
+            ok.append(good)
+            print(f"{'ok  ' if good else 'FAIL'} cpu_model {label}: {got_cpu!r} (want {want_cpu!r})")
         got = {f["child"]: f["stop"].split()[0] for f in dg["cases"][0]["children"]}
         want = {"done": "COMPLETED", "clock": "CLOCK", "early": "STOPPED", "fpe": "CRASHED",
                 "halfstep": "COMPLETED", "fullstep": "STOPPED", "noend": "STOPPED",

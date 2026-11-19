@@ -615,9 +615,22 @@ inline Rotation rotateStretch
 //  content moved to the pending share at a stretch l1 = sqrt(b1) freezes at
 //  min(l1, lc) (docket 09 rule 4). One expression for the law and its unit
 //  test (l1 3.0 -> 2.8).
-inline double eventStretch(const double b1, const double lc)
+//  S33 2.1: the rule reads the total stretch, so the crossing value is the
+//  isochoric stretch at which it reaches lc: lc cbrt(theta/ref) in a
+//  compacted cell (it can only cross along b1), lc in a dilated one (today's
+//  value). Divides by ref only; every caller sits inside present (ref >
+//  residualContent >= 0).
+inline double crossingStretch(const double lc, const double ref, const double theta)
 {
-    return std::min(std::sqrt(b1), lc);
+    return std::max(lc, lc*std::cbrt(theta/ref));
+}
+
+inline double eventStretch
+(
+    const double b1, const double lc, const double ref, const double theta
+)
+{
+    return std::min(std::sqrt(b1), crossingStretch(lc, ref, theta));
 }
 
 

@@ -201,10 +201,11 @@ def generated_schemes(target: Path):
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "runs",
                                           "postProcessing", "log.*"),
         )
-        done = subprocess.run(
-            [sys.executable, str(scratch / "scripts" / "create_cases.py")],
-            capture_output=True, text=True,
-        )
+        import types
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import generate_whole_matrix      # S33: the whole matrix, in launch sets where the 8 GiB cap per launch set refuses an unfiltered launch
+        rc, text, _sets = generate_whole_matrix.generate_whole(scratch, cwd=str(Path.cwd()))
+        done = types.SimpleNamespace(returncode=rc, stdout=text, stderr="")
         if done.returncode != 0:
             print(done.stdout + done.stderr)
             return None

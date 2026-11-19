@@ -50,6 +50,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import generate_whole_matrix
+
 ROOT = Path(__file__).resolve().parent.parent
 CASE = ROOT / "cases" / "AM2020_planar_mural_detachment"
 GATE = ROOT / "cases" / "AM2020_mural_geometry_gate"
@@ -522,10 +525,9 @@ def generate(work, generator=None, controls=None):
         shutil.copyfile(generator, case / "scripts" / "create_cases.py")
     if controls is not None:
         shutil.copyfile(controls, case / "constant" / "mainCaseControls.json")
-    r = subprocess.run([sys.executable, "-B", "scripts/create_cases.py"], cwd=case,
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        raise SystemExit(f"generator exit {r.returncode}: {(r.stdout + r.stderr)[-800:]}")
+    rc, text, _sets = generate_whole_matrix.generate_whole(case, cwd=case)      # S33: in launch sets where the per-launch-set cap refuses an unfiltered launch
+    if rc != 0:
+        raise SystemExit(f"generator exit {rc}: {text[-800:]}")
     return case / "runs"
 
 

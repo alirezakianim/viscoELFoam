@@ -31,7 +31,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
+
+import generate_whole_matrix      # S33: an unfiltered launch of a wide series over the 8 GiB cap is refused; the whole matrix is then generated in launch sets
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -189,10 +192,8 @@ def main() -> int:
                 failures.append(f"{name}: no scripts/create_cases.py")
                 continue
 
-            done = subprocess.run(
-                [sys.executable, str(generator)],
-                capture_output=True, text=True, cwd=str(case),
-            )
+            rc, text, _sets = generate_whole_matrix.generate_whole(case, cwd=str(case))
+            done = types.SimpleNamespace(returncode=rc, stdout=text, stderr="")
             if done.returncode != 0:
                 failures.append(
                     f"{name}: create_cases.py exited {done.returncode}\n"

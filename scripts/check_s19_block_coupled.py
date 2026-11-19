@@ -216,6 +216,14 @@ MUTATIONS = [
      [("    const bool rebuild = noS || outside || pat.afterWrite;\n",
        "    const bool rebuild = noS || outside;\n")],
      "FAIL K4 rule 3: the step after a write time rebuilds S and analyses"),
+    # S33 F3 (design 2026-11-18-S33 section 2.3): patternRebuildCause from the decision.
+    ("S33: two rebuild causes swapped",
+     [('            "none", "noPattern", "outside", "noPattern+outside",\n',
+       '            "none", "outside", "noPattern", "noPattern+outside",\n')],
+     "FAIL K4 S33: patternRebuildCause names the rule that rebuilt S (none on a kept step)"),
+    ("S33: the rebuild cause never set",
+     [("        s.patternRebuildCause =\n", "        (void)\n")],
+     "FAIL K4 S33: patternRebuildCause names the rule that rebuilt S (none on a kept step)"),
     ("S30 check 1: a band row without its -D entry",
      [("                T.add(rS, idx(P, k), -sc);\n", "")],
      "FAIL K17 the solution with S equals the solution with S = isSkel"),
@@ -417,6 +425,9 @@ SOURCE_MUTATIONS = [
      "S30: postSolve stores runTime.writeTime() for rule 3"),
     ("S30 record loses staleRedoCause",
      [('            << " staleRedoCause=" << st.staleRedoCause\n', "")],
+     "S30: PHASE_CLOT_S19 logs the S30 keys"),
+    ("S33 record loses patternRebuildCause",
+     [('            << " patternRebuildCause=" << st.patternRebuildCause\n', "")],
      "S30: PHASE_CLOT_S19 logs the S30 keys"),
     ("S30 COST loses blockAssemble",
      [('        << " blockAssemble=" << tBlockAssemble_\n', "")],
@@ -876,7 +887,8 @@ def source_pins(src: str | None = None, ktext: str | None = None) -> list[str]:
         ("S30: PHASE_CLOT_S19 logs the S30 keys",
          '<<"patternCells="<<st.patternCells<<"patternBand="<<st.patternBand'
          '<<"patternEliminated="<<st.patternEliminated'
-         '<<"patternRebuilds="<<label(blockPattern_.rebuilds)<<"staleRedo="<<label(blockPattern_.staleRedos)'
+         '<<"patternRebuilds="<<label(blockPattern_.rebuilds)<<"patternRebuildCause="<<st.patternRebuildCause'
+         '<<"staleRedo="<<label(blockPattern_.staleRedos)'
          '<<"staleRedoCause="<<st.staleRedoCause<<"keptPerturbed="<<st.keptPerturbed'
          '<<"bandUnitRows="<<st.bandUnitRows<<"irFirst="<<st.irFirst<<"irFinal="<<st.irFinal'
          '<<"dtSinceAnalysis="<<dtSinceAnalysis;'),

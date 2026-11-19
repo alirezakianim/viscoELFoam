@@ -49,7 +49,11 @@ ARCHIVE = "cases/ARCHIVED_CASES.json"
 # this order: the first step writes the 71 generated children that
 # check_case_boundaries then reads.
 STEPS = [
-    ("generate every child", f"{MAIN_CASE}/scripts/create_cases.py", [], {}),
+    # The 8 GiB output cap is a cap per launch set: an unfiltered generation of a wide
+    # series is refused, so the whole matrix is generated in launch sets and merged.
+    ("generate every child", "-c",
+     ["import sys; sys.path.insert(0, 'scripts'); from pathlib import Path; import generate_whole_matrix as g; "
+      f"rc, text, sets = g.generate_whole(Path('{MAIN_CASE}').resolve()); print(text[-3000:]); print('launch sets:', len(sets)); sys.exit(rc)"], {}),
     ("runner staging", "scripts/check_runner_staging.py", ["AM2020_planar_mural_detachment"], {}),
     ("fvSchemes coverage self-test", "scripts/check_fvschemes_coverage.py", ["--self-test"], {}),
     ("fvSchemes coverage", "scripts/check_fvschemes_coverage.py", [MAIN_CASE], {}),

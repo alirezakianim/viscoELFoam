@@ -47,6 +47,7 @@ PINS = {   # every number and its source: design section 4 (MM_STEADY G1, MM_GAT
     "clog_q": 0.05, "clog_hold_t_tr": 2.0, "clog_v_over_vbar": 0.01, "split_q": 0.3, "split_pieces": 2,          # section 4 verdicts [RT08 #1]
     "extend_q_lo": 0.05, "extend_q_hi": 0.3,                                                                      # section 3, the continuation window
     "dlam_core_sealed_max": 0.19, "distal_strain_min": 0.05, "distal_strain_max": 0.40, "J_min_floor": 0.76,     # section 4 FAIL list
+    "plug_speed_ratio_max": 1.05,              # S31 section 7 / S32 section 7.2 (registered 2026-11-16): the body's speed in a daughter over that daughter's mean flow speed (OI-128; y_mm_measures.plug_speed_ratio)
     "speed_over_vbar_max": 2.0, "lambda_rel": 0.05, "dg_mesh_limited": 0.3, "a4_window_t_tr": 2.0, "a4_ratio": 0.1, "rw_stall": 0.5,
     "banner_rel": 1e-3,                        # G, timeScale, taus against the card: the generator's literals (G 7.41 vs 7.4108) agree to 1.1e-4
     # MM_LT step 1 (design L138-142; docket 20261110-2302, 05-case-engineer-1.md: every number measured on the returned MM_GATE 20261110-225511)
@@ -577,6 +578,12 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
         # daughter_core_rupt_new is a RESULT flag (Amendment 3.8: it could not fail and could fail falsely), reported in ymcu, never a FAIL item
     item("core_rupt_cells_while_sealed", lambda v: v > 0, lambda v: f"{v} core cells flagged ruptured (lambda1 reached lambda_c) while sealed")
     item("clot_speed_max", lambda v: v > PINS["speed_over_vbar_max"] * vbar, lambda v: f"clot speed {v:.3g} m/s > 2 v_bar")
+    if m.get("plug_speed_ratio") is not None:                                # S33: judged where the body is in a daughter (y_mca / y_mcu measures); None = not judged there, never INCOMPLETE (S32 7.2: 'not judged' with the body in the parent)
+        psr = m["plug_speed_ratio"]
+        if not math.isfinite(psr):
+            fails.append(f"plug_speed_ratio: {psr} is not finite")
+        elif psr > PINS["plug_speed_ratio_max"]:
+            fails.append(f"plug_speed_ratio: the body moves at {psr:.4g} times its daughter's mean flow speed > {PINS['plug_speed_ratio_max']:g}")
     item("stall_before_contact", lambda v: bool(v) and (m.get("rw_before_stall") is None or m["rw_before_stall"] > PINS["rw_stall"]),
          lambda v: f"a stall before contact with Rw {m.get('rw_before_stall')}")
     if re.search(r"(?im)^PHASE_CLOT_\w+ .*=-?(nan|inf)\b", log_text):
@@ -663,6 +670,8 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
            "extend": verdict == "UNDECIDED" and q_end is not None and (PINS["extend_q_lo"] < q_end <= PINS["extend_q_hi"] or rising),
            "logged": {"min_q_inlet_signed": min((q for _, q in m.get("q_series") or []), default=None), "q_over_q0_end": q_end, "q_hold_t_tr": q_tail / t_tr if qs else None,
                       "step1": s1, "probes": m.get("probe_detail"), "class_note": "B86 classes (A1': no contact is class 5); logged, not judged"}}
+    if "plug_speed_ratio" in m:                                              # only the y_mca / y_mcu measures carry it, so a y_mm verdict is unchanged key for key
+        out["logged"]["plug_speed_ratio"] = m["plug_speed_ratio"]
     if y:                                                                    # y_mca only, so a y_mm verdict is unchanged key for key
         out["ymca"] = {**calls, "outlet_rule": o, "contact_layer_median": m.get("contact_layer_median"), "limits": y}
     if u:
@@ -913,6 +922,11 @@ def ymca_self_test(check, refused, good, mgood, log, elog, qlt, tt, q0) -> None:
     r = v(_mca_card(), {**mgood, "outlet_rule": o2}, nanlog)
     check(r["verdict"] == "CLOG" and not r["fails"], "O18: the log is cut at t_cut (0.03 s), not t_reached (0.05 s): the NaN at 0.04 s is not judged")
     check(dis(0.06, distal_strain_band=[0.07, 0.40]) and not dis(0.06), "C09: the distal band's LOW edge is the card's: [0.07, 0.40] fails 0.06 (PINS' 0.05 would pass it)")
+    # S33 fix round 16: the plug_speed_ratio line (PINS 1.05) on both sides, so a pin of 1.04 or of 1.5 fails here; None is not judged; NaN FAILS
+    psr = lambda x: fail_of(w(plug_speed_ratio=x), "plug_speed_ratio")
+    check(psr(1.049) is None and w(plug_speed_ratio=1.049)["verdict"] == "CLOG" and w(plug_speed_ratio=1.049)["logged"]["plug_speed_ratio"] == 1.049, "plug_speed_ratio 1.049 is under the 1.05 line: not a FAIL, logged")
+    check(psr(1.051) is not None and "> 1.05" in psr(1.051) and w(plug_speed_ratio=1.051)["verdict"] == FAIL, f"plug_speed_ratio 1.051 is over the 1.05 line: FAILS ({psr(1.051)})")
+    check(psr(math.nan) is not None and "not finite" in psr(math.nan) and psr(None) is None, "plug_speed_ratio NaN FAILS, None is not judged")
 
 
 def _write_dat(case: Path, name: str, col: str, rows: list) -> None:

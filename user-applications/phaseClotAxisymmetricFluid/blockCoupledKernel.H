@@ -1349,6 +1349,9 @@ struct Step
     int patternCells = 0, patternBand = 0, patternEliminated = 0, bandUnitRows = 0;
     bool analysed = false;
     const char* staleRedoCause = "none";
+    // S33 F3: which rule of solveStep's decision rebuilt S this step
+    // ("none", or the rules that held, joined by '+').
+    const char* patternRebuildCause = "none";
     int keptPerturbed = -1;
     int irFirst = -1, irFinal = -1;
     double tAssemble = 0;
@@ -2178,6 +2181,16 @@ inline void solveStep
         {
             outside = true;
         }
+    }
+    {
+        static const char* const causeName[8] =
+        {
+            "none", "noPattern", "outside", "noPattern+outside",
+            "afterWrite", "noPattern+afterWrite", "outside+afterWrite",
+            "noPattern+outside+afterWrite"
+        };
+        s.patternRebuildCause =
+            causeName[(noS ? 1 : 0) + (outside ? 2 : 0) + (pat.afterWrite ? 4 : 0)];
     }
     const bool rebuild = noS || outside || pat.afterWrite;
     pat.afterWrite = false;

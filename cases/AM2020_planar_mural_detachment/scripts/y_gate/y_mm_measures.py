@@ -44,7 +44,7 @@ import s262_wideclot_compare as S  # noqa: E402
 import y_mm_gates as G  # noqa: E402
 
 PROBE_KEYS = ("core_median_dlam_sealed", "distal_strain", "J_min", "core_rupt_cells_while_sealed", "clot_speed_max", "max_dg")
-LAMBDA_C = 1.55                      # design L40 (table row "lambda_c, damage onset | 1.55, 1.30", sources 62 p1765, 54 p6): the case's networkCriticalStretch must be this, else Refused
+# (S33 / OI-123: the rupture stretch is read from the CASE's networkCriticalStretch, not pinned: a clot child may carry its own, and the count `core_lam1_cells` is against that value)
 GEOMETRY = {"geometry": {"D0_m": S.PINNED["D0_m"], "tip_m": [S.PINNED["tip_D0"] * S.PINNED["D0_m"], 0.0],
                          "mouth_normals": [list(S.PINNED["normal"]), [S.PINNED["normal"][0], -S.PINNED["normal"][1]]], "eps_m": S.PINNED["eps_m"], "h_m": S.PINNED["h_m"]}}
 
@@ -146,6 +146,10 @@ def mca_geometry(root: Path, j: dict) -> dict:
         outlets.append(((0.5 * (o_[2] + i_[2]), 0.5 * (o_[3] + i_[3])), dau[d]["axis"]))
     card = {"geometry": {"D0_m": D0, "tip_m": [tip[0], tip[1]], "mouth_normals": [list(dau[1]["axis"]), list(dau[2]["axis"])], "eps_m": S.PINNED["eps_m"], "h_m": S.PINNED["h_m"]}}
     out = {"series": series, "card": card, "apex": (cx, cy, r), "outlets": outlets, "n_cells": n}
+    try:
+        out["plug_geometry"] = plug_geometry(root, p.name, text, f, dau)
+    except (Refused, KeyError, ValueError) as e:        # a geometry this line cannot read leaves plug_speed_ratio NOT_MEASURED; it must not stop the case being scored
+        out["plug_geometry"] = {"why": f"{type(e).__name__}: {e}"}
     if series == "y_mcu":
         out.update(mcu_geometry(root, p.name, text, f, dau, (cx, cy, r)))
     return out
@@ -159,14 +163,35 @@ def mcu_geometry(root: Path, name: str, text: str, f: dict, dau: dict, apex: tup
     cx, cy, r = apex
     ux, uy = dau[1]["axis"][0] + dau[2]["axis"][0], dau[1]["axis"][1] + dau[2]["axis"][1]
     k = math.hypot(ux, uy)
+    return {"tip_bisector": (cx - r * ux / k, cy - r * uy / k), "straight": straight_quads(root, name, text, f, 1)}
+
+
+def straight_quads(root: Path, name: str, text: str, f: dict, d: int) -> list:
+    """the z = 0 quads of daughter d's straight outlet blocks (y_mca_mesh.DAUGHTER_BLOCKS[d]), each of their edges straight (no arc / polyLine on it), else Refused"""
+    import y_mca_mesh as MC
     curved = {frozenset(map(int, e)) for e in re.findall(r"(?m)^\s*(?:arc|polyLine|spline|BSpline)\s+(\d+)\s+(\d+)\b", re.sub(r"//[^\n]*", "", text))}
     quads = []
-    for blk in MC.DAUGHTER_BLOCKS[1]:
+    for blk in MC.DAUGHTER_BLOCKS[d]:
         ids = [int(x) for x in re.match(r"\s*hex\s*\(([\d\s]+)\)", f["lines"][f["b"][blk][0]]).group(1).split()][:4]
         if any(f["v"][i][4] != 0.0 for i in ids) or any(frozenset((ids[j], ids[(j + 1) % 4])) in curved for j in range(4)):
             raise Refused(f"{root}: {name} block {blk} is not a straight z = 0 quad (a curved edge or a z != 0 vertex among {ids})")
         quads.append([(f["v"][i][2], f["v"][i][3]) for i in ids])
-    return {"tip_bisector": (cx - r * ux / k, cy - r * uy / k), "straight": quads}
+    return quads
+
+
+def plug_geometry(root: Path, name: str, text: str, f: dict, dau: dict) -> dict:
+    """S33 (case design 2026-11-18 section 4 item 4; S31 section 7): per daughter d, what `plug_speed_ratio` needs off the dictionary: the straight outlet quads, the axis (unit),
+    the outlet's width (the Oo-Oi edge on z = 0, y_mm_mesh.OUTLET_VERTS) and the mesh depth (the z extent of the vertices). -> {d: {quads, axis, width_m, depth_m}}; Refused where a block is not straight"""
+    import y_mca_mesh as MC
+    zs = [vv[4] for vv in f["v"].values()]
+    depth = max(zs) - min(zs)
+    if not depth > 0:
+        raise Refused(f"{root}: {name} has no z extent (depth {depth})")
+    out = {}
+    for d in (1, 2):
+        o_, i_ = (f["v"][x] for x in MC.M.OUTLET_VERTS[d][:2])
+        out[d] = {"quads": straight_quads(root, name, text, f, d), "axis": tuple(dau[d]["axis"]), "width_m": math.hypot(o_[2] - i_[2], o_[3] - i_[3]), "depth_m": depth}
+    return out
 
 
 def in_quads(p, quads: list) -> bool:
@@ -340,8 +365,6 @@ def field_probes(root: Path, c: "S.Case", held: list, q_series: list, q0, window
     pp = (root / "constant" / "phaseClotProperties").read_text(errors="replace")
     mc = re.search(r"^\s*networkCriticalStretch\s+(\S+?);", pp, re.M)
     lam_c = float(mc.group(1)) if mc else None
-    if lam_c is not None and not math.isclose(lam_c, LAMBDA_C, rel_tol=1e-9):
-        raise Refused(f"{root}: networkCriticalStretch {lam_c} is not the design's {LAMBDA_C} (design L40)")
     line = G.PINS["clog_q"] if sealed_line is None else sealed_line               # sealed_line is for a demonstration on a real run that never sealed; the scoring path never passes it
     bef = [(t, nm, th) for t, nm, th in held if (root / nm / "be").is_file()]
     pf = [be_probe(c, nm, th, lam_c, apex) for t, nm, th in bef]
@@ -514,6 +537,11 @@ def measures(root: Path, window_s: float = None, q0: float = None, sealed_line: 
         ymca_measures(root, c, m, why, frames, held, window_s)
     if mcu:
         ymcu_measures(root, c, m, why, held, geo)                              # sealed Lambda stays on every sealed log row, unscoped, as y_mca (Amendment 3.5)
+    if geo["series"] != "y_mm":                                                # S33: the body's speed in a daughter (y_mca and y_mcu; the y_mm measures keep their keys)
+        m["plug_speed_ratio"], why_p, rows_p = plug_speed_ratio(root, c, held, geo, q0)
+        if why_p:
+            why["plug_speed_ratio"] = why_p
+        m["probe_detail"]["plug_speed_pairs"] = rows_p
     dom = [S._num(r.get("lambdaDom")) for r in c.log["lambda"] if S._num(r.get("time")) is not None and win and S._num(r.get("time")) >= win[0][0]]
     dom = [v for v in dom if v is not None]
     m["probe_detail"]["lambda_window"] = {"lambdaClot_mean": statistics.fmean(v for t, v in win) if win else None, "lambdaDom_mean": statistics.fmean(dom) if dom else None, "sealed_rows": len(sl), "rows": len(win)}
@@ -636,6 +664,52 @@ def ymcu_measures(root: Path, c: "S.Case", m: dict, why: dict, held: list, geo: 
         why["daughter_core_rupt_new"] = f"{len(fw)} scored full writes hold `ruptured` (two are needed)"
     elif m["daughter_core_rupt_new"] is None:
         why["daughter_core_rupt_new"] = f"no cell of the straight larger daughter is core at both writes of any of the {len(pairs)} pairs of full writes (Amendment 3.8: NOT_MEASURED, not 0)"
+
+
+PLUG_FLUX_MIN_Q0 = 0.02            # S33 case design section 4 item 4: a daughter whose outflow is under this share of Q0 has no mean speed worth dividing by (NOT_MEASURED, no floor on the divisor)
+
+
+def plug_speed_ratio(root: Path, c: "S.Case", held: list, geo: dict, q0) -> tuple:
+    """S31 section 7 / S32 section 7.2 / OI-128: the body's speed in a daughter over that daughter's mean flow speed, on the scored frames (held), per daughter d:
+       the content-weighted mean of Vs . axis_d over the body cells (theta/phi0 >= BODY_LINE) lying in daughter d's straight outlet blocks, over the outlet's flux Q_d (postProcessing/outletFluxd,
+       orientedSum(phi), the row at or before the frame) divided by its cross-section (the Oo-Oi width from the blockMeshDict times the mesh depth). Judged on a (frame, daughter) only when those
+       cells hold at least DAUGHTER_SHARE_MIN of the frame's body cells AND Q_d >= PLUG_FLUX_MIN_Q0 Q0; otherwise NOT_MEASURED for it (no divisor is floored). -> (the maximum over the judged
+       (frame, daughter) pairs or None, the reason when None, the per-pair records [{t, daughter, share, q_over_q0, ratio}])"""
+    pg = geo.get("plug_geometry")
+    if not pg or "why" in pg:
+        return None, "the daughters' outlet geometry could not be read off the blockMeshDict" + (f" ({pg['why']})" if pg else ""), []
+    if not q0:
+        return None, "no Q0 (give --card: drive.Q0_m3_s), so no daughter flux can be compared with 0.02 Q0", []
+    try:
+        fl = {d: G.read_dat(root, G.FLUX_NAMES[f"q_d{d}"], "orientedSum(phi)") for d in (1, 2)}
+    except (FileNotFoundError, ValueError) as e:
+        return None, f"{e}", []
+    ins = {d: [in_quads(p, pg[d]["quads"]) for p in c.C] for d in (1, 2)}
+    rows = []
+    for t, nm, th in held:
+        if not (root / nm / "Vs").is_file():
+            continue
+        body = [i for i, x in enumerate(th) if x / c.phi0 >= S.BODY_LINE]
+        if not body:
+            continue
+        vs = S._read_tuples(root / nm / "Vs", "vector", c.n)
+        for d in (1, 2):
+            inn = [i for i in body if ins[d][i]]
+            q_d = next((v for tt, v in reversed(fl[d]) if tt <= t + 1e-12), None)
+            rec = {"t": t, "daughter": d, "share": len(inn) / len(body), "q_over_q0": None if q_d is None else q_d / abs(q0), "ratio": None}
+            if rec["share"] >= DAUGHTER_SHARE_MIN and q_d is not None and q_d >= PLUG_FLUX_MIN_Q0 * abs(q0):
+                w = sum(th[i] * c.V[i] for i in inn)
+                ax = pg[d]["axis"]
+                v_ax = sum(th[i] * c.V[i] * (vs[i][0] * ax[0] + vs[i][1] * ax[1]) for i in inn) / w if w > 0 else math.nan
+                rec["ratio"] = v_ax / (q_d / (pg[d]["width_m"] * pg[d]["depth_m"]))
+            rows.append(rec)
+    judged = [r["ratio"] for r in rows if r["ratio"] is not None]
+    if judged:
+        return agg(max, judged), None, rows
+    if not rows:
+        return None, "no scored frame holds Vs over a clot body", rows
+    return None, (f"no (frame, daughter) with at least {DAUGHTER_SHARE_MIN:g} of the body's cells in the daughter's outlet blocks and an outflow of at least {PLUG_FLUX_MIN_Q0:g} Q0 "
+                  f"({len(rows) // 2} frames with a body)"), rows
 
 
 def report(m: dict, why: dict) -> str:
@@ -877,13 +951,15 @@ def self_test() -> int:
     mm, wm = measures(pchild("p_mix", qfn=lambda t: 1.0 if t < 0.025 else 0.02, diag=mix_d), window_s=0.02, q0=Q0)
     check(math.isclose(mm["core_median_dlam_sealed"], lat2 - 1.0, rel_tol=1e-9), f"sealed frames only, max over them: {mm['core_median_dlam_sealed']:.6g} = 0.17 (the open frames' 0.25 and the last frame's 0.1344 are not the answer)")
     check(math.isclose(mm["distal_strain"], 0.223, rel_tol=1e-9), f"distal_strain: the mean over the sealed frames of the final 0.02 s: {mm['distal_strain']:.6g} = 0.223 (all sealed frames would give {(1 - 1 / lat2 ** 2 + 3 * 0.223) / 4:.4g})")
-    try:
-        bad_l = pchild("p_badlc")
-        (bad_l / "constant" / "phaseClotProperties").write_text((bad_l / "constant" / "phaseClotProperties").read_text().replace("1.55", "2.8"))
-        measures(bad_l, window_s=ws, q0=Q0)
-        check(False, "a case with networkCriticalStretch 2.8 is refused")
-    except Refused:
-        check(True, "a case with networkCriticalStretch 2.8 (S261's value, not the design's 1.55) is refused")
+    # S33 / OI-123: a case with another networkCriticalStretch is scored against ITS value: the same three core cells at lambda1 1.6 count 3 against 1.55 and 0 against 2.0
+    for nm_l, lc_txt, want_n in (("p_lc155", "1.55", 3), ("p_lc200", "2.0", 0)):
+        ch_l = pchild(nm_l, rupt=(1.6, 1.6, 1.6, 1.54), flag=5, rupt_from=0.04)
+        if lc_txt != "1.55":
+            (ch_l / "constant" / "phaseClotProperties").write_text((ch_l / "constant" / "phaseClotProperties").read_text().replace("1.55", lc_txt))
+        ml_, _wl = measures(ch_l, window_s=ws, q0=Q0)
+        dl_ = ml_["probe_detail"]
+        check(dl_["lambda_c"] == float(lc_txt) and dl_["be_frames"][-1]["core_lam1_cells"] == want_n,
+              f"a case with networkCriticalStretch {lc_txt} is scored against {lc_txt}: lambda_c {dl_['lambda_c']}, core cells at lambda1 >= it {dl_['be_frames'][-1]['core_lam1_cells']} (wanted {want_n}; the 1.55 pin is gone)")
     check(abs(eig_min((2.0, 0.3, 0.0, 1.0, 0.0, 1.5)) - ((3.0 - math.hypot(1.0, 0.6)) / 2)) < 1e-12 and abs(det3((2.0 - eig_min((2.0, 0.3, 0.1, 1.0, 0.2, 0.5)), 0.3, 0.1, 1.0 - eig_min((2.0, 0.3, 0.1, 1.0, 0.2, 0.5)), 0.2, 0.5 - eig_min((2.0, 0.3, 0.1, 1.0, 0.2, 0.5))))) < 1e-12 and math.isclose(det3((2.0, 0.3, 0.1, 1.0, 0.2, 0.5)), 2.0 * (0.5 - 0.04) - 0.3 * (0.15 - 0.02) + 0.1 * (0.06 - 0.1), rel_tol=1e-12),
           "eig_min and det3 on hand-computed tensors")
     ymca_self_test(tmp, check, child, Q0)
@@ -901,7 +977,7 @@ def be_frame_check(root: Path, t: float, card) -> int:
     nm = next((n for tt, n in c.times if math.isclose(tt, t, rel_tol=1e-9)), None)
     if nm is None or not (root / nm / "be").is_file():
         raise Refused(f"{root}: no written be frame at {t}")
-    o = be_probe(c, nm, c.theta(nm), LAMBDA_C)
+    o = be_probe(c, nm, c.theta(nm))        # lam_c only feeds core_lam1_cells, which this check does not read (S33: no pinned stretch)
     m = {"core_median_dlam_sealed": o["core_median_dlam"], "distal_strain": o["distal_strain"]}
     fails = []
     for key, bad, why in G.probe_items(G.limits(card)):
@@ -1196,6 +1272,74 @@ def ymcu_self_test(tmp: Path, check, child, Q0: float) -> None:
             check(False, f"lt_verdict refuses {what}")
         except G.Refused as e:
             check(True, f"lt_verdict refuses {what}: {str(e)[:80]}")
+
+    plug_self_test(tmp, check, child, Q0, card, geo, sgd, gmca)
+
+
+def plug_self_test(tmp: Path, check, child, Q0: float, card: dict, geo: dict, sgd, gmca: dict) -> None:
+    """S33 plug_speed_ratio (S31 section 7; case design 2026-11-18 section 4 item 4): the geometry read off the real dictionaries (widths against y_mca_mesh.WIDTHS_D0), the ratio on synthetic
+    frames at 1.04 (passes the 1.05 line) and 1.06 (FAILS), each NOT_MEASURED rule with its reason, a NaN, a frame whose body is in the other daughter, and y_mm / unreadable geometry."""
+    import y_mca_mesh as MC
+    D0, ub = S.PINNED["D0_m"], S.ST_UBAR["281"]
+    for what, g_, ser in (("y_mcu", geo, "y_mcu"), ("y_mca", gmca, "y_mca")):
+        pgr = g_["plug_geometry"]
+        check("why" not in pgr and all(math.isclose(pgr[d]["width_m"], MC.WIDTHS_D0[ser][d] * D0, rel_tol=1e-9) and len(pgr[d]["quads"]) == 2 and math.isclose(math.hypot(*pgr[d]["axis"]), 1.0, rel_tol=1e-12) and pgr[d]["depth_m"] > 0 for d in (1, 2)),
+              f"plug geometry ({what}): daughter widths {pgr[1]['width_m'] / D0:.4f} / {pgr[2]['width_m'] / D0:.4f} D0 = y_mca_mesh.WIDTHS_D0, two straight quads and a unit axis each, depth {pgr[1]['depth_m']:g} m")
+    quad = [[(45e-6, -50e-6), (115e-6, -50e-6), (115e-6, 50e-6), (45e-6, 50e-6)]]
+    far = [[(300e-6, 0.0), (310e-6, 0.0), (310e-6, 10e-6), (300e-6, 10e-6)]]
+    W, DEP = 100e-6, 1e-6
+    pg = {1: {"quads": quad, "axis": (1.0, 0.0), "width_m": W, "depth_m": DEP}, 2: {"quads": far, "axis": (1.0, 0.0), "width_m": W, "depth_m": DEP}}
+
+    def pc(name, ratio, q1=0.5, q2=0.0, disks=((80e-6, 0.0, 12e-6),), vs_nan=False, pgx=None, t_end=0.02):
+        """a clot whose Vs along daughter 1's axis is `ratio` times the mean speed (Q_1 / (W depth)); the outflows are q1 Q0 and q2 Q0 on both frames"""
+        root = child(name, lambda t: list(disks), t_end=t_end)
+        cs = S.Case(root)
+        vm = q1 * Q0 / (W * DEP) if q1 > 0 else ub
+        for t_, nm_ in cs.times:
+            if (root / nm_ / "Vs").is_file():
+                S._foam(root / nm_ / "Vs", "volVectorField", "vector", [(math.nan if vs_nan else ratio * vm, 0.0, 0.0) for i in range(cs.n)])
+        S._dat(root, "outletFlux1", "orientedSum(phi)", [(0.0, q1 * Q0), (0.01, q1 * Q0), (0.02, q1 * Q0)])
+        S._dat(root, "outletFlux2", "orientedSum(phi)", [(0.0, q2 * Q0), (0.01, q2 * Q0), (0.02, q2 * Q0)])
+        mm, ww = measures(root, window_s=0.04, q0=Q0, outlet_d0=1.0, geo={**sgd(root), "plug_geometry": pg if pgx is None else pgx})
+        return mm, ww, G.lt_verdict(card, mm, "")
+    plug_fail = lambda rr: next((x for x in rr["fails"] if x.startswith("plug_speed_ratio")), None)
+    m1, w1, r1 = pc("plug_104", 1.04)
+    check(m1["plug_speed_ratio"] is not None and math.isclose(m1["plug_speed_ratio"], 1.04, rel_tol=1e-9) and plug_fail(r1) is None and r1["logged"]["plug_speed_ratio"] == m1["plug_speed_ratio"]
+          and all(p["daughter"] == 1 for p in m1["probe_detail"]["plug_speed_pairs"] if p["ratio"] is not None),
+          f"plug_speed_ratio 1.04 of daughter 1's mean speed: {m1['plug_speed_ratio']:.6g}, under 1.05: not a FAIL (the two frames, daughter 2 carries no body: not judged)")
+    m2, w2, r2 = pc("plug_106", 1.06)
+    check(math.isclose(m2["plug_speed_ratio"], 1.06, rel_tol=1e-9) and plug_fail(r2) is not None and r2["verdict"] == "FAIL", f"plug_speed_ratio negative: 1.06 > 1.05 FAILS ({plug_fail(r2)})")
+    m2a, _w2a, r2a = pc("plug_1049", 1.049)       # S33 fix round 16: both sides of the 1.05 line, so a pin of 1.04 (1.049 would FAIL) or of 1.06 (1.051 would pass) fails here
+    check(math.isclose(m2a["plug_speed_ratio"], 1.049, rel_tol=1e-9) and plug_fail(r2a) is None, f"plug_speed_ratio 1.049 (between 1.04 and 1.05): not a FAIL ({plug_fail(r2a)})")
+    m2b, _w2b, r2b = pc("plug_1051", 1.051)
+    check(math.isclose(m2b["plug_speed_ratio"], 1.051, rel_tol=1e-9) and plug_fail(r2b) is not None and r2b["verdict"] == "FAIL", f"plug_speed_ratio 1.051 (just above 1.05) FAILS ({plug_fail(r2b)})")
+    m3, w3, r3 = pc("plug_flux", 1.06, q1=0.019)
+    check(m3["plug_speed_ratio"] is None and "0.02 Q0" in w3["plug_speed_ratio"] and plug_fail(r3) is None and "plug_speed_ratio" not in r3["not_measured"],
+          f"a daughter whose outflow is 0.019 Q0 (under 0.02): NOT_MEASURED with its reason, not judged, not INCOMPLETE ({w3['plug_speed_ratio'][:70]})")
+    m3b = pc("plug_flux_ok", 1.06, q1=0.021)[0]
+    check(m3b["plug_speed_ratio"] is not None and math.isclose(m3b["plug_speed_ratio"], 1.06, rel_tol=1e-9), f"the flux line brackets: 0.021 Q0 is judged ({m3b['plug_speed_ratio']})")
+    m3c, w3c, _ = pc("plug_back", 1.06, q1=-0.3)
+    check(m3c["plug_speed_ratio"] is None, "a daughter with a negative (inflow) flux is not judged: no divisor of the wrong sign")
+    m4, w4, r4 = pc("plug_share", 1.06, disks=((80e-6, 0.0, 4e-6), (-30e-6, 0.0, 12e-6)))
+    check(m4["plug_speed_ratio"] is None and "0.2" in w4["plug_speed_ratio"] and plug_fail(r4) is None, f"under 20% of the body in the daughter's blocks: NOT_MEASURED ({w4['plug_speed_ratio'][:60]})")
+    m5, w5, r5 = pc("plug_swap", 1.06, q1=0.5, q2=0.5, disks=((80e-6, 0.0, 12e-6),), pgx={1: pg[2], 2: pg[1]})
+    check(math.isclose(m5["plug_speed_ratio"], 1.06, rel_tol=1e-9) and all(p["daughter"] == 2 for p in m5["probe_detail"]["plug_speed_pairs"] if p["ratio"] is not None),
+          "the daughters are not interchangeable: with the quads swapped the body is judged against daughter 2's flux")
+    m5b = pc("plug_swapflux", 1.06, q1=0.5, q2=0.0, pgx={1: pg[2], 2: pg[1]})[0]
+    check(m5b["plug_speed_ratio"] is None, "swapped daughters, daughter 2's outflow 0: the body (in daughter 2's blocks) has no flux to be compared with: NOT_MEASURED")
+    m6, w6, r6 = pc("plug_nan", 1.0, vs_nan=True)
+    check(m6["plug_speed_ratio"] is not None and not math.isfinite(m6["plug_speed_ratio"]) and plug_fail(r6) is not None and "not finite" in plug_fail(r6),
+          f"a NaN Vs in the daughter's body cells reaches the verdict as not finite and FAILS, never dropped ({plug_fail(r6)})")
+    mr, wr, rr = pc("plug_nogeo", 1.06, pgx={"why": "ValueError: test"})
+    check(mr["plug_speed_ratio"] is None and "could not be read" in wr["plug_speed_ratio"] and plug_fail(rr) is None, "an unreadable daughter geometry: NOT_MEASURED with the reason, the case is still scored")
+    mnq = measures(tmp / "plug_104", window_s=0.04, q0=None, outlet_d0=1.0, geo={**sgd(tmp / "plug_104"), "plug_geometry": pg})[0]
+    check(mnq["plug_speed_ratio"] is None, "no Q0 (no card): NOT_MEASURED")
+    mm_ = measures(tmp / "mcu_s_dn", window_s=0.04, q0=Q0, outlet_d0=1.0, geo={**gmca, "n_cells": S.Case(tmp / "mcu_s_dn").n})[0]
+    check(mm_["plug_speed_ratio"] is None and "plug_speed_ratio" not in G.lt_verdict(G._mca_card(), mm_, "")["fails"], "a case with no outletFlux tables: NOT_MEASURED, no crash")
+    ymm = G.lt_verdict(G._card(), {"q_series": [[0.0, -Q0], [0.01, -Q0]], "t_end": 0.01}, "")
+    check("plug_speed_ratio" not in ymm["logged"], "a y_mm verdict carries no plug_speed_ratio key (unchanged key for key)")
+    nan_v = G.lt_verdict(card, {**m1, "plug_speed_ratio": math.nan}, "")
+    check(plug_fail(nan_v) is not None and "not finite" in plug_fail(nan_v), f"plug_speed_ratio NaN FAILS ({plug_fail(nan_v)})")
 
 
 def main() -> int:

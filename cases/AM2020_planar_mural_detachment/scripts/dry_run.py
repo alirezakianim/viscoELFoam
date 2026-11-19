@@ -865,7 +865,19 @@ def synthesise_child(
     make_theta_native()
 
 
-def build_case(tmp: Path) -> Path:
+def generate_whole(root: Path):
+    """The case's WHOLE matrix, as the old unfiltered generation wrote it: the 8 GiB output cap of a wide series is per launch set (S33 case design 2026-11-18 section 4 item 6) and an unfiltered
+    generation of the real controls is refused (y_mca, 11.7 GiB), so scripts/generate_whole_matrix.py generates it in launch sets and merges runs/. Returns a CompletedProcess-like (returncode, stdout, stderr)."""
+    import importlib.util
+    import types
+    sp = importlib.util.spec_from_file_location("generate_whole_matrix", Path(__file__).resolve().parents[3] / "scripts" / "generate_whole_matrix.py")
+    mod = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(mod)
+    rc, text, _sets = mod.generate_whole(root)
+    return types.SimpleNamespace(returncode=rc, stdout=text, stderr="")
+
+
+def build_case(tmp: Path, generate: bool = True) -> Path:
     cases = tmp / "cases"
     cases.mkdir()
     root = cases / CASE.name
@@ -876,10 +888,10 @@ def build_case(tmp: Path) -> Path:
     for name in ("AM2020_straight_tube_growth_mechanics_smoke",
                  "AM2020_mural_geometry_gate"):
         shutil.copytree(CASE.parent / name, cases / name, ignore=ignore)
-    subprocess.run(
-        [sys.executable, str(root / "scripts" / "create_cases.py")],
-        check=True, stdout=subprocess.DEVNULL,
-    )
+    if generate:
+        done = generate_whole(root)
+        if done.returncode != 0:
+            raise subprocess.CalledProcessError(done.returncode, "create_cases.py", done.stdout, done.stderr)
     return root
 
 
@@ -1130,9 +1142,7 @@ def s22_generator_negatives(only: str | None = None) -> None:
             broken = copy.deepcopy(json.loads(pristine))
             mutate(broken)
             controls_path.write_text(json.dumps(broken, indent=1))
-            done = subprocess.run(
-                [sys.executable, "-B", str(root / "scripts" / "create_cases.py")],
-                capture_output=True, text=True)
+            done = generate_whole(root)        # S33: the whole matrix, in launch sets (an unfiltered launch is over the per-launch-set cap before it reaches a per-child refusal); the refusal returned is the first that is not the cap
             said = (done.stdout + done.stderr).strip().splitlines()
             last = said[-1] if said else ""
             if done.returncode == 0:
@@ -1144,8 +1154,7 @@ def s22_generator_negatives(only: str | None = None) -> None:
             ran += 1
         controls_path.write_text(pristine)
         # the pristine controls still generate (a negative that always fails proves nothing)
-        done = subprocess.run([sys.executable, "-B", str(root / "scripts" / "create_cases.py")],
-                              capture_output=True, text=True)
+        done = generate_whole(root)
         assert done.returncode == 0, f"the pristine controls were refused: {(done.stdout + done.stderr)[-300:]}"
         # S22 keys are written to the dictionary only for a child that names them, with the exact words
         # the solver reads (S22 sections 2.4-2.6), and never to any of the 18 earlier children.
@@ -1466,7 +1475,7 @@ def y_gate_generator_negatives(only: str | None = None) -> None:
             mutate(broken)
             assert broken != json.loads(pristine), f"{label}: the mutation changed nothing"
             controls_path.write_text(json.dumps(broken, indent=1))
-            done = subprocess.run([sys.executable, "-B", str(root / "scripts" / "create_cases.py")], capture_output=True, text=True)
+            done = generate_whole(root)        # S33: see s22_generator_negatives
             said = (done.stdout + done.stderr).strip().splitlines()
             last = said[-1] if said else ""
             if done.returncode == 0:
@@ -1477,7 +1486,7 @@ def y_gate_generator_negatives(only: str | None = None) -> None:
             shutil.rmtree(root / "runs", ignore_errors=True)
             ran += 1
         controls_path.write_text(pristine)
-        done = subprocess.run([sys.executable, "-B", str(root / "scripts" / "create_cases.py")], capture_output=True, text=True)
+        done = generate_whole(root)
         assert done.returncode == 0, f"the pristine controls were refused: {(done.stdout + done.stderr)[-300:]}"
         y = root / "runs" / "B79_Y_GATE"
         cd = (y / "system" / "controlDict").read_text()
@@ -1826,13 +1835,16 @@ def _s25_dbound_section(src: str, root: Path = None) -> None:
                 m = re.search(rf"(?m)^\s*{key}\s+(?:\[[^\]]*\]\s*)?([^;\s]+)\s*;", text)
                 if m is not None:
                     assert float(m.group(1)) > 0, (props.parent.parent.name, key, m.group(1))
+            # S33 F4: nuPore is REQUIRED by the solver (no default) and is the drag's viscosity: present in every dictionary, positive (an absent key is not a positive one)
+            m = re.search(r"(?m)^\s*nuPore\s+(?:\[[^\]]*\]\s*)?([^;\s]+)\s*;", text)
+            assert m is not None and float(m.group(1)) > 0, (props.parent.parent.name, "nuPore", m and m.group(1))
             n += 1
         assert n == KEPT_CHILDREN - len(YMM_STOCK_CHILDREN), n       # the stock-solver MM_STEADY has no phaseClotProperties
     finally:
         if tmp is not None:
             tmp.cleanup()
     print(f"   dbound: {pos} positive-drag cells all have det > 0 and rA > 0 (closed forms agree to the cancellation of A*D - B*C); {fired} of {neg} "
-          f"negative-drag cells reach det <= 0 (the guard fires); nu/k0p/etaRes > 0 in all {n} generated dictionaries, so a "
+          f"negative-drag cells reach det <= 0 (the guard fires); nu/k0p/etaRes > 0 and nuPore present and > 0 in all {n} generated dictionaries, so a "
           f"generated dictionary cannot reach it")
 
 
@@ -2674,7 +2686,7 @@ def _s25_5a_gen_section() -> None:
             ("elastic_courant a string", edit(elastic_courant="0.5"), S25_5A_CHILD, "must be a number in (0, 1]", ((refusal_call, "        pass\n"),)),
             ("a 5a child on the shipped law", edit(skeleton_law=None, skeleton_law_coeffs=None, elastic_courant_modulus=None, G_pa=4.68),
              S25_5A_CHILD, "is the LT series", ((refusal_call, "        pass\n"),)),
-            ("the 5a series without its plasma", both(drop_series("rho_kg_m3"), drop_series("nu_m2_s")), S25_5A_CHILD,
+            ("the 5a series without its plasma", both(drop_series("rho_kg_m3"), drop_series("nu_m2_s"), drop_series("nu_pore_m2_s")), S25_5A_CHILD,
              "must declare rho_kg_m3 and nu_m2_s", ((refusal_call, "        pass\n"),)),
             ("end_time_s not a whole number of write intervals (no frames)", edit(end_time_s=0.0021, frame_interval_s=None, frame_fields=None),
              S25_5A_CHILD, "OpenFOAM-13 would end the run without a full write", ((refusal_call, "        pass\n"),)),
@@ -4172,15 +4184,38 @@ def s261_checks(only: str | None = None) -> None:
 #   batch86      the newest batch is 86; the five W children carry their pre-registration (design section 8, amendment 2.1, ruling R1) and the failing-run and source keys, with negatives.
 #   launch       the notebook's own filter of launches 1, 3, 4 and 6 generates by itself in the notebook's order; each launch's exact argv (the notebook's launch_plan) is pinned.
 #   probe        S28 R5 (launch 4, W_RS_281), on the REAL S27 tarball (preflight/20261020-190936; -190942, W_35's, is the wrong tarball of a negative): the probe equals its source in every generated file but the controlDict's step stop and wall
-#                budget (and child.json); restart_driver.extract_from_tarball stages the source child under the probe's name; the restart's chosen write is at restart_source_index = the source log's last step; the dictionaries
-#                compare equal but for the documented libm ulp (OI-93); the restart applies on a copy and the step watcher reads stop_after_step = index + 50; and each planted defect (a physics key, a physics function
-#                object, the index, the wrong tarball) is refused with its own exit code.
+#                budget (and child.json); restart_driver.extract_from_tarball stages the source child under the probe's name; the restart's chosen write is at restart_source_index = the source log's last step. The S27 tarball is the
+#                OLD release's: restart probes of the old release belong to tag digest-bef320a93a61 and are not launchable on this one, so the dictionary comparison is a NEGATIVE: the driver refuses W_RS_281 on EXACTLY
+#                ['constant/phaseClotProperties', 'system/fvSolution'] (S33's nuPore line and H/HFinal solver entries) and on nothing else (any other differing file fails the section); with those two ACCEPTED explicitly the restart applies on a
+#                copy and the step watcher reads stop_after_step = index + 50; each planted defect (a physics key, a physics function object, the index, the wrong tarball) is refused with its own exit code, a dictionary defect ADDING its file to the two.
+#                The parts that read the returned runs print "SKIPPED (returned run absent): <name>" when the run is absent (counted; main() prints the count and the names).
 #   soft         design 2026-10-21-case-w281-soft.md (rev. 2 + 2.1), the 10x softer W_281_SOFT (launch 6): it equals W_281 in every generated file but child.json and phaseClotProperties, which differ in exactly G, E1, E2
 #                (4.16, 8.32, 8.32 against 41.6, 83.2, 83.2); the series prices at 6.436 GiB (cap 8.0) and the child at 2.726 GiB (cap 3.0); its expectation holds section 4 and amendment 2.1 VERBATIM from the
 #                design; each wide_soft_parent_check refusal fires on its own reason (a drive, a rupture key, a missing key, E1 alone, E1 = E2 not a tenth, a price_basis below the parent's, a copy that breaks the 8.0 GiB cap),
 #                and each guard is shown to fail when disabled in a patched generator copy.
-B85_RUNS_REL = "preflight/20261018-194830-am2020-main-case/case-after-run-AM2020_planar_mural_detachment/runs"
+B85_RUNS_REL = "20261018-194830-am2020-main-case/case-after-run-AM2020_planar_mural_detachment/runs"      # under PREFLIGHT_ROOT
 S262_REPO = ROOT_SCRIPTS_S26.parent
+# Returned runs (read-only evidence) live under PREFLIGHT_ROOT. A sub-section that needs a REAL returned run which is absent does not fail: it prints one
+# `SKIPPED (returned run absent): <name>` line and is counted in RETURNED_RUN_SKIPPED (main() prints the count and the names at its end); what it can check
+# without the run still runs. The convention of scripts/check_restart_driver.py (its D75 tarball). A run that IS present is checked exactly as before.
+PREFLIGHT_ROOT = S262_REPO / "preflight"
+RETURNED_RUN_SKIPPED: list = []
+
+
+def returned_run_absent(name: str, *paths: Path) -> bool:
+    """True, with the one SKIPPED line printed and `name` counted, when any of the returned-run `paths` a sub-section reads is absent."""
+    if all(p.exists() for p in paths):
+        return False
+    RETURNED_RUN_SKIPPED.append(name)
+    print(f"SKIPPED (returned run absent): {name}")
+    return True
+
+
+# The restart probes of the OLD release (S27 W_RS_281, S29 MCA_RS_A/B) belong to tag digest-bef320a93a61 and are NOT launchable on this one: release S33 added the nuPore line to
+# constant/phaseClotProperties and the H and HFinal solver entries to system/fvSolution, and restart_driver.compare_dictionaries refuses a regenerated case that differs from the
+# session that wrote the source. Their comparison with the REAL pre-S33 tarball is therefore a NEGATIVE: exactly these two files differ, and no other.
+OLD_RELEASE_PROBE_DIFF = ["constant/phaseClotProperties", "system/fvSolution"]
+OLD_RELEASE_NOTE = "restart probes of the old release belong to tag digest-bef320a93a61 and are not launchable on this one"
 S262_CHILDREN = ["W_GATE_35", "W_GATE_281", "W_DRY_35", "W_DRY_281", "W_281"]      # W_35 (launch 2) was removed from the controls 2026-10-21 (design 2026-10-21-case-w281-soft.md C1)
 S262_PROBES = ["W_RS_281"]           # S28 R5: the restart probe (BATCH 86 launch 4), after the five; its pre-registration is the S28 design's, checked by _s262_probe_section (W_RS_35, launch 5, was removed 2026-10-21)
 S262_SOFT = ["W_281_SOFT"]           # design 2026-10-21-case-w281-soft.md: the 10x softer W_281 (launch 6), last in the matrix; its pre-registration is that design's section 4 + amendment 2.1, checked by _s262_soft_section
@@ -4222,17 +4257,18 @@ def r5_pin_defects(generator_text: str) -> list:
 
 
 def _s262_compare_section() -> None:
-    b85 = S262_REPO / B85_RUNS_REL
-    assert (b85 / "S261_S1").is_dir(), f"the returned B85 runs are absent: {b85}"
-    r = _s261_sub("s262_wideclot_compare.py", "--self-test", "--b85", str(b85))
-    assert r.returncode == 0, f"s262_wideclot_compare.py --self-test exit {r.returncode}: {(r.stdout + r.stderr)[-400:]}"
-    last = (r.stdout.strip().splitlines() or [""])[-1]
-    assert last == "SELF-TEST: PASS", f"s262_wideclot_compare.py --self-test did not end PASS: {last!r}"
+    b85 = PREFLIGHT_ROOT / B85_RUNS_REL
+    last = "not run: the B85 runs are absent"
+    if not returned_run_absent("s262 compare: scorer self-test on the returned B85 runs (run 20261018-194830)", b85 / "S261_S1"):
+        r = _s261_sub("s262_wideclot_compare.py", "--self-test", "--b85", str(b85))
+        assert r.returncode == 0, f"s262_wideclot_compare.py --self-test exit {r.returncode}: {(r.stdout + r.stderr)[-400:]}"
+        last = (r.stdout.strip().splitlines() or [""])[-1]
+        assert last == "SELF-TEST: PASS", f"s262_wideclot_compare.py --self-test did not end PASS: {last!r}"
     # the --b85 input is read: a directory that holds no B85 runs must not pass
     with tempfile.TemporaryDirectory(prefix="am2020-s262-b85-") as tmp:
         bad = _s261_sub("s262_wideclot_compare.py", "--self-test", "--b85", tmp)
     assert bad.returncode != 0 and "pass --b85 RUNS" in bad.stdout, f"s262_wideclot_compare.py --self-test did not fail on the missing B85 logs with an empty --b85 directory: {bad.stdout[-200:]}"
-    print(f"   s262 compare: s262_wideclot_compare.py --self-test --b85 <B85 runs> exit 0 ({last}); an empty --b85 directory exits {bad.returncode}")
+    print(f"   s262 compare: s262_wideclot_compare.py --self-test --b85 <B85 runs> {'exit 0 (' + last + ')' if last == 'SELF-TEST: PASS' else last}; an empty --b85 directory exits {bad.returncode}")
 
 
 def _s262_mesh_section() -> None:
@@ -4633,7 +4669,9 @@ S262_RETIRED_PROBE = {"run": "20261020-190942", "index": 2787}
 
 
 def _s262_probe_section(driver: Path | None = None) -> None:
-    """S28 R5, on the REAL S27 tarballs (preflight/<run>-am2020-main-case/case-after-run-*.tar.gz; their absence is a FAILURE, not a skip): see the `probe` entry of the BATCH 86 header for what is asserted."""
+    """S28 R5, on the REAL S27 tarballs (preflight/<run>-am2020-main-case/case-after-run-*.tar.gz; their absence is a counted SKIP of the parts that read them, the rest runs): see the `probe` entry of the BATCH 86 header.
+    The S27 run is of the OLD release: its probe W_RS_281 is a NEGATIVE here, refused on exactly OLD_RELEASE_PROBE_DIFF
+    (constant/phaseClotProperties and system/fvSolution): restart probes of the old release belong to tag digest-bef320a93a61 and are not launchable on this one."""
     import difflib
     import importlib.util
     import math
@@ -4648,9 +4686,7 @@ def _s262_probe_section(driver: Path | None = None) -> None:
     kids = {c["child_id"]: c for c in json.loads(controls_path.read_text())["children"]}
 
     def tarball(run: str) -> Path:
-        t = S262_REPO / "preflight" / f"{run}-am2020-main-case" / "case-after-run-AM2020_planar_mural_detachment.tar.gz"
-        assert t.is_file(), f"the S27 tarball {t} is absent: the probes are checked against the REAL returned state (preflight/ is evidence; restore it)"
-        return t
+        return PREFLIGHT_ROOT / f"{run}-am2020-main-case" / "case-after-run-AM2020_planar_mural_detachment.tar.gz"
 
     with tempfile.TemporaryDirectory(prefix="am2020-s262-probe-") as tmp_:
         tmp = Path(tmp_)
@@ -4660,12 +4696,13 @@ def _s262_probe_section(driver: Path | None = None) -> None:
             k = kids[pid]
             assert (k["restart_source_child"], k["restart_source_index"], k["stop_after_step"], k["restart_probe_steps"]) == (src, idx, idx + 50, 50), (pid, k["restart_source_child"], k["restart_source_index"], k["stop_after_step"])
             # (1) the source run's own log: its last logged step IS restart_source_index (the stop step is derived from it)
-            log = S262_REPO / "preflight" / f"{run}-am2020-main-case" / "case-after-run-AM2020_planar_mural_detachment" / "runs" / src / "log.phaseClotAxisymmetricFluid"
-            assert log.is_file(), f"{log} is absent"
-            with open(log, "rb") as fh:
-                fh.seek(max(0, log.stat().st_size - 600000))
-                steps = re.findall(rb"(?m)^PHASE_CLOT_DT step=(\d+) ", fh.read())
-            assert steps and int(steps[-1]) == idx, (pid, steps[-1:] if steps else None, idx)
+            log = PREFLIGHT_ROOT / f"{run}-am2020-main-case" / "case-after-run-AM2020_planar_mural_detachment" / "runs" / src / "log.phaseClotAxisymmetricFluid"
+            have_run = not returned_run_absent(f"s262 probe {pid}: log, staging and restart negative on the REAL S27 run {run}", tarball(run), log)
+            if have_run:
+                with open(log, "rb") as fh:
+                    fh.seek(max(0, log.stat().st_size - 600000))
+                    steps = re.findall(rb"(?m)^PHASE_CLOT_DT step=(\d+) ", fh.read())
+                assert steps and int(steps[-1]) == idx, (pid, steps[-1:] if steps else None, idx)
             # (2) the generated probe equals its source in every file but the controlDict and child.json, and the controlDict differs by exactly the wall budget and the step stop
             a, b = pristine / "runs" / src, pristine / "runs" / pid
             fa = sorted(p.relative_to(a).as_posix() for p in a.rglob("*") if p.is_file())
@@ -4679,44 +4716,47 @@ def _s262_probe_section(driver: Path | None = None) -> None:
                     "+    stopAfterStep", "+    {", "+        type            stopAtFile;", '+        libs            ("libutilityFunctionObjects.so");', "+        action          writeNow;", "+    }"]
             import collections
             assert collections.Counter(changes) == collections.Counter(want) and len(changes) == len(want), (pid, changes)      # a multiset: the order difflib lists added lines in is not the file's, but a duplicated or missing line fails
+            if not have_run:
+                print(f"   s262 probe: {pid} = {src} but for the step stop and the wall budget; the part on the REAL tarball of {run} was skipped")
+                continue
             # (3) the REAL tarball: the source child is staged under the probe's name; the restart point is the source's last full write at the derived index
             dest = tmp / f"dest_{pid}"
             ex = rd.extract_from_tarball(tarball(run), [pid], dest, controls_path)
             assert ex["restart_sources"] == {pid: src} and ex["children"][pid][-1] == wdir and not (dest / src).exists(), (pid, ex)
             chosen, _v = rd.choose(dest / pid)
             assert chosen.name == wdir and int(rd._read_uniform_time(chosen / "uniform" / "time")["index"]) == idx, (pid, chosen.name)
-            # (4) the dictionaries: equal but for run control; what remains is the libm ulp of the daughter-plane normals (OI-93: this Mac's cos(41.5 deg) is one ulp below glibc's), or nothing
+            # (4) NEGATIVE: the S27 tarball is the OLD release's. The driver's comparison must refuse the probe on EXACTLY OLD_RELEASE_PROBE_DIFF (S33's nuPore line and H/HFinal entries) and on nothing else:
+            # any other differing file (system/controlDict included) fails the section.
             def fresh(pid=pid, b=b) -> Path:       # bound now: the planted defects below call it after the loop
                 c = tmp / f"case_{pid}_{len(list(tmp.glob(f'case_{pid}_*')))}"
                 shutil.copytree(b, c)
                 return c
             case = fresh()
             differing = rd.compare_dictionaries(case, dest / pid)
-            ctl = (case / "system/controlDict").read_text()
-            if differing:
-                assert differing == ["system/controlDict"], (pid, differing)
-                na, nb = rd._normalised_controldict(ctl).splitlines(), rd._normalised_controldict((dest / pid / "system/controlDict").read_text()).splitlines()
-                assert len(na) == len(nb), (pid, len(na), len(nb))
-                lines = [(x, y) for x, y in zip(na, nb) if x != y]
-                num = lambda t: [float(v) for v in re.search(r"\(([^)]*)\)", t).group(1).split()]
-                assert lines and all("normal" in x and len(num(x)) == len(num(y)) == 3 and all(abs(p - q) <= math.ulp(p) for p, q in zip(num(x), num(y))) for x, y in lines), (pid, lines)
-                for x, y in lines:
-                    ctl = ctl.replace(x, y)                       # the session-1 (Colab) digits, as OI-93 did
-                (case / "system/controlDict").write_text(ctl)
-            assert rd.compare_dictionaries(case, dest / pid) == [], (pid, rd.compare_dictionaries(case, dest / pid))
-            fixed_ctl = ctl
-            # (5) the restart applies on the copy; the watcher reads the derived stop step
-            rec = rd.restart(case, dest / pid, apply=True)
+            assert differing == OLD_RELEASE_PROBE_DIFF, (pid, differing, OLD_RELEASE_NOTE)
+            try:
+                rd.restart(case, dest / pid, apply=False)
+            except rd.RestartError as error:
+                assert error.code == 3 and f"in {', '.join(OLD_RELEASE_PROBE_DIFF)}; a restart under other dictionaries is another experiment" in str(error), (pid, error.code, str(error)[:300])
+            else:
+                raise AssertionError(f"{pid}: the restart driver ACCEPTED a probe of the new release against the old release's tarball")
+            fixed_ctl = (case / "system/controlDict").read_text()
+            # (5) the apply path on the real data, with the two known differences ACCEPTED explicitly (the driver's own flag, which records them): the write, the uniform/time index, the restart's controlDict and the watcher's stop step
+            rec = rd.restart(case, dest / pid, apply=True, accept_differences=True)
             assert rec["chosen"] == wdir and rec["chosen_index"] == idx and rec["in_place"] is False and rec["sha256"], (pid, rec["chosen"], rec["chosen_index"])
+            assert rec["dictionaries_differ_and_were_accepted"] == OLD_RELEASE_PROBE_DIFF, (pid, rec["dictionaries_differ_and_were_accepted"])
             text = (case / "system/controlDict").read_text()
             assert re.search(r"(?m)^startFrom\s+startTime;", text) and re.search(rf"(?m)^startTime\s+{re.escape(wdir)};", text) and (case / wdir / "w").is_file() and (case / "restart.json").is_file(), pid
             assert sw.stop_step_of(case) == k["stop_after_step"] == idx + 50, (pid, sw.stop_step_of(case))
             staged[pid] = (dest, fixed_ctl, fresh)
             print(f"   s262 probe: {pid} = {src} but for the step stop and the wall budget ({k['wall_budget_h']} h) - every other generated file byte-equal; the REAL tarball of {run} stages {src} as {pid}, "
-                  f"the restart point {wdir} is at uniform/time index {idx} = the log's last step, the dictionaries compare equal (the libm ulp of OI-93 aside), the watcher stops at step {idx + 50}")
+                  f"the restart point {wdir} is at uniform/time index {idx} = the log's last step; the dictionaries differ in EXACTLY {OLD_RELEASE_PROBE_DIFF} and the driver refuses (exit 3): {OLD_RELEASE_NOTE}; "
+                  f"accepted explicitly, the watcher stops at step {idx + 50}")
 
-        # (6) planted defects on the real data, each refused with its own code and reason
+        # (6) planted defects on the real data, each refused with its own code and reason. The old release's two differences are the BASE state, so a dictionary defect (code 3) must ADD its file to them.
         def refused(label: str, pid: str, code: int, why: str, edit=None, spec_edit=None) -> None:
+            if pid not in staged:
+                return
             dest, fixed_ctl, fresh = staged[pid]
             case = fresh()
             (case / "system/controlDict").write_text(fixed_ctl)
@@ -4726,6 +4766,8 @@ def _s262_probe_section(driver: Path | None = None) -> None:
                 cj = json.loads((case / "child.json").read_text())
                 spec_edit(cj)
                 (case / "child.json").write_text(json.dumps(cj))
+            if code == 3:
+                assert sorted(rd.compare_dictionaries(case, dest / pid)) == sorted(set(OLD_RELEASE_PROBE_DIFF) | {why}), (label, rd.compare_dictionaries(case, dest / pid))
             try:
                 rd.restart(case, dest / pid, apply=False)
             except rd.RestartError as error:
@@ -4738,16 +4780,17 @@ def _s262_probe_section(driver: Path | None = None) -> None:
         refused("the top-level endTime differs", "W_RS_281", 3, "system/controlDict", edit=sub("system/controlDict", "endTime 0.12005;", "endTime 0.2;"))
         refused("a physics function object differs (inletFlux writeInterval)", "W_RS_281", 3, "system/controlDict", edit=sub("system/controlDict", "writeInterval   1;", "writeInterval   2;"))
         refused("the wall budget's action differs", "W_RS_281", 3, "system/controlDict", edit=sub("system/controlDict", "action          writeNow;", "action          noWriteNow;"))
-        refused("the phase-clot dictionary differs", "W_RS_281", 3, "constant/phaseClotProperties", edit=lambda c: (c / "constant/phaseClotProperties").write_text((c / "constant/phaseClotProperties").read_text() + "\n// edited\nsessionEdited 1;\n"))
+        # (the phase-clot dictionary planted defect is now the base state of (4): constant/phaseClotProperties differs by S33's nuPore line)
         refused("restart_source_index one below the real write's index", "W_RS_281", 4, "restart_source_index 2770", spec_edit=lambda cj: cj.update(restart_source_index=S262_PROBE_RUNS["W_RS_281"][3] - 1))
         refused("restart_source_index of the REMOVED probe of W_35", "W_RS_281", 4, "restart_source_index 2787", spec_edit=lambda cj: cj.update(restart_source_index=S262_RETIRED_PROBE["index"]))
-        try:
-            rd.extract_from_tarball(tarball(S262_RETIRED_PROBE["run"]), ["W_RS_281"], tmp / "wrong_tar", controls_path)
-        except rd.RestartError as error:
-            assert error.code == 2 and "W_RS_281 (as W_281)" in str(error), str(error)[:200]
-            print(f"   s262 probe: refused (exit {error.code}), W_RS_281 staged from W_35's tarball (the S27 run of the other child): ...{str(error)[-60:]}")
-        else:
-            raise AssertionError("W_RS_281 was staged from the W_35 tarball")
+        if not returned_run_absent(f"s262 probe: W_RS_281 staged from W_35's REAL tarball (run {S262_RETIRED_PROBE['run']})", tarball(S262_RETIRED_PROBE["run"])):
+            try:
+                rd.extract_from_tarball(tarball(S262_RETIRED_PROBE["run"]), ["W_RS_281"], tmp / "wrong_tar", controls_path)
+            except rd.RestartError as error:
+                assert error.code == 2 and "W_RS_281 (as W_281)" in str(error), str(error)[:200]
+                print(f"   s262 probe: refused (exit {error.code}), W_RS_281 staged from W_35's tarball (the S27 run of the other child): ...{str(error)[-60:]}")
+            else:
+                raise AssertionError("W_RS_281 was staged from the W_35 tarball")
 
     # (7) the generator's refusals, each on its own reason, and the one that proves the equality test can fail
     def edit(pid, **kw):
@@ -4907,7 +4950,8 @@ def _s262_soft_section() -> None:
             ("price_basis clock_stop_sets below the parent's", basis(clock_stop_sets=1), "price_basis"),
             ("price_basis steps_upper below the parent's", basis(steps_upper=6000), "price_basis"),
             ("a second soft-sized child breaks the series cap of 8.0 GiB (C1: why W_35 and W_RS_35 had to leave)", second_soft, "over the 8.0 GiB batch cap")):
-        rc, _b, last = filtered_generation(["W_281_SOFT"], mutate_controls=fn)
+        whole = fn is second_soft            # the cap is per launch set (S33): the row's launch set is the whole series (its filter word), which the copy brings to 9.16 GiB
+        rc, _b, last = filtered_generation(["s262_wideclot"] if whole else ["W_281_SOFT"], mutate_controls=fn)
         assert rc != 0 and why in last, (label, rc, last[:300])
         print(f"   s262 soft: generator refuses {label}: ...{last[-90:]}")
     rc, built, last = filtered_generation(["W_281_SOFT"], mutate_controls=edit("W_281_SOFT", inlet_pressure_m2_s2=p_in * 1.0001),
@@ -4924,10 +4968,13 @@ def _s262_soft_section() -> None:
                                                            "        if False:"))
     assert rc == 0 and built == ["W_281_SOFT"], ("with the price_basis refusal disabled a clock_stop_sets of 1 must be ACCEPTED", rc, last)
     print("   s262 soft: can fail: with the price_basis refusal disabled in a patched generator copy, a chain priced at 1 restart set is ACCEPTED")
-    rc, built, last = filtered_generation(["W_281_SOFT"], mutate_controls=second_soft,
+    rc, built, last = filtered_generation(["s262_wideclot"], mutate_controls=second_soft,
                                           patch_generator=("        if total > o[\"batch_cap_gib\"] * GIB:", "        if False:"))
-    assert rc == 0 and built == ["W_281_SOFT"], ("with the batch cap disabled the second soft child must be ACCEPTED", rc, last)
-    print("   s262 soft: can fail: with the series cap disabled in a patched generator copy, a second soft-sized child is ACCEPTED")
+    assert rc == 0 and "W_281_SOFT2" in built, ("with the batch cap disabled the second soft child must be ACCEPTED", rc, last)
+    print("   s262 soft: can fail: with the launch cap disabled in a patched generator copy, the series with a second soft-sized child is ACCEPTED")
+    rc, built, last = filtered_generation(["W_281_SOFT"], mutate_controls=second_soft)
+    assert rc == 0 and built == ["W_281_SOFT"], ("the second soft child in the series but not in the launch set: the cap is per launch set, so it is ACCEPTED", rc, last)
+    print("   s262 soft: the cap is per launch set: the same controls with W_281_SOFT2 in the series and NOT in the filter are accepted")
 
 
 def s262_checks(only: str | None = None) -> None:
@@ -4949,9 +4996,10 @@ def s262_checks(only: str | None = None) -> None:
 #   gen    the two probes MCA_RS_A (index 1380, stop 1455) and MCA_RS_B (index 2222, stop 2297) of MCA_S29 generate by the notebook's BATCH 90 filters; each equals MCA_S29 in every generated file but child.json and the
 #          controlDict, which differs by exactly the 1.0 h stopTime and the stopAfterStep object; each generator refusal fires on its own reason (a backstop above the probe cap 1.0 h, a non-probe dry-run child at 1.0 h, a stop step
 #          that is not index + 75, a physics key, the source (with its gate) edited and the probe not, a second lt child of the series, a third probe over the series' 8.0 GiB cap), and two guards are shown to fail when disabled in a patched generator copy.
-#   real   on the REAL session-1 tarball of the old run (preflight/20261112-220330; its absence is a FAILURE): restart_driver.extract_from_tarball stages MCA_S29 under both probe names; the driver's restart picks the write
-#          0.0242 (index 1380) for A and 0.04196454448 (index 2222) for B although the latest is the second, the dictionaries compare equal (the libm ulp of OI-93 aside), the watcher stops at 1455 / 2297; an index the source lacks
-#          and a probe pinned to the other probe's write... are refused (exit 4).
+#   real   on the REAL session-1 tarball of the old run (preflight/20261112-220330; its absence is a counted SKIP, "SKIPPED (returned run absent)"): restart_driver.extract_from_tarball stages MCA_S29 under both probe names; the driver's restart
+#          picks the write 0.0242 (index 1380) for A and 0.04196454448 (index 2222) for B although the latest is the second; the watcher stops at 1455 / 2297; an index the source lacks and a probe pinned to the other probe's write...
+#          are refused (exit 4). That tarball is the OLD release's (S29, before S33): restart probes of the old release belong to tag digest-bef320a93a61 and are not launchable on this one, so the dictionary comparison is a NEGATIVE:
+#          the driver refuses MCA_RS_A and MCA_RS_B on EXACTLY ['constant/phaseClotProperties', 'system/fvSolution'] (S33's nuPore line and H/HFinal solver entries) and on nothing else; any other differing file fails the section.
 S32_PROBES = ["MCA_RS_A", "MCA_RS_B"]
 # per probe: (its source child, the old run whose case-after-run tarball is RESTART_FROM, the write's directory, its uniform/time index)
 S32_PROBE_RUNS = {"MCA_RS_A": ("MCA_S29", "20261112-220330", "0.0242", 1380), "MCA_RS_B": ("MCA_S29", "20261112-220330", "0.04196454448", 2222)}
@@ -4976,7 +5024,7 @@ def _s32_gen_section() -> None:
         k = kids[pid]
         assert (k["restart_source_child"], k["restart_source_index"], k["restart_probe_steps"], k["stop_after_step"], k["wall_budget_h"]) == (src, idx, 75, idx + 75, 1.0), pid
     series = controls["series"]["y_mca"]
-    assert series["children"] == 5 == sum(1 for c in controls["children"] if c["series"] == "y_mca") and "_why_children_5" in series and "_why_children_3" not in series
+    assert series["children"] == 6 == sum(1 for c in controls["children"] if c["series"] == "y_mca") and "_why_children_6" in series and "_why_children_5" not in series
 
     def equal_to_source(root: Path) -> None:
         for pid in S32_PROBES:
@@ -5015,18 +5063,19 @@ def _s32_gen_section() -> None:
             ("a NON-probe dry-run child at 1.0 h (the dry-run cap stays 0.5 h)", ["W_DRY_281"], edit("W_DRY_281", wall_budget_h=1.0), "a dry-run wide child needs wall_budget_h in (0, 0.5]"),
             ("probe A's stop step one above index + 75", ["MCA_RS_A"], edit("MCA_RS_A", stop_after_step=1456), "is not restart_source_index 1380 + restart_probe_steps 75"),
             ("a physics key of probe B (n_correctors)", ["MCA_RS_B"], edit("MCA_RS_B", n_correctors=5), "differs from its source MCA_S29 in ['n_correctors']"),
-            ("the source edited, the probe not (n_correctors on MCA_S29 and on its gate MCA_GATE, which the clot-child rule holds equal to it)", ["MCA_RS_A"], edit(("MCA_S29", "MCA_GATE"), n_correctors=5), "differs from its source MCA_S29 in ['n_correctors']"),
+            ("the source edited, the probe not (n_correctors on MCA_S29, on its gate MCA_GATE and on the second clot child MCA_NT, which the clot-child rule holds equal to the gate)", ["MCA_RS_A"], edit(("MCA_S29", "MCA_GATE", "MCA_NT"), n_correctors=5), "differs from its source MCA_S29 in ['n_correctors']"),
             ("a probe that names price_basis (a step-stop child is priced from its steps)", ["MCA_RS_A"], edit("MCA_RS_A", price_basis={"steps_upper": 75, "clock_stop_sets": 0}), "price_basis is not a dry-run key"),
             ("a probe whose child cap differs from MCA_S29's (4.4 GiB)", ["MCA_RS_A"], edit("MCA_RS_A", child_cap_gib=3.5), "differs from its source MCA_S29 in ['child_cap_gib']"),
-            ("a SECOND lt child that is not a probe (the pairs rule, checked before the batch cap, is still in force)", ["MCA_S29X"], add("MCA_S29", "MCA_S29X"), "once per series"),
-            ("a THIRD probe: the series' 8.0 GiB batch cap (7.403 + 0.935 GiB)", ["MCA_RS_C"], add("MCA_RS_A", "MCA_RS_C"), "over the 8.0 GiB batch cap")):
+            ("a SECOND lt child that differs from its gate in a physics key (S33: a second clot child is allowed, but only in the rupture stretches and the toughness)", ["MCA_S29X"],
+             lambda c: (add("MCA_S29", "MCA_S29X")(c), edit("MCA_S29X", n_correctors=5)(c)), "differs from its gate MCA_GATE in ['n_correctors']"),
+            ("a THIRD probe: the launch set of the whole series y_mca is over the 8.0 GiB batch cap (11.725 + 0.935 GiB; S33: the cap is per launch set, so the filter is the series)", ["y_mca"], add("MCA_RS_A", "MCA_RS_C"), "over the 8.0 GiB batch cap")):
         rc, _built, last = filtered_generation(filt, mutate_controls=fn)
         assert rc != 0 and why in last, (label, rc, last[:400])
         print(f"   s32 gen: generator refuses {label}: ...{last[-90:]}")
     # the two rules that let the probes through, each shown to be what lets them through
     rc, built, last = filtered_generation(["MCA_RS_A"], patch_generator=('if c["series"] == name and "restart_source_child" not in c]', 'if c["series"] == name]'))
-    assert rc != 0 and "once per series" in last, ("with the probe skip of y_mm_pairs_refusal disabled the probe must be refused as a second lt child", rc, last[:300])
-    print("   s32 gen: can fail: with the restart-probe skip of y_mm_pairs_refusal disabled in a patched generator copy, MCA_RS_A is refused as a second lt child")
+    assert rc != 0 and "differs from its gate MCA_GATE in" in last and "restart_source_child" in last, ("with the probe skip of y_mm_pairs_refusal disabled the probe must be refused as a second lt child that differs from its gate", rc, last[:300])
+    print("   s32 gen: can fail: with the restart-probe skip of y_mm_pairs_refusal disabled in a patched generator copy, MCA_RS_A is refused as a second lt child that differs from its gate (its restart keys)")
     rc, built, last = filtered_generation(["MCA_RS_A"], patch_generator=("RESTART_PROBE_WALL_BUDGET_MAX_H = 1.0  #", "RESTART_PROBE_WALL_BUDGET_MAX_H = 0.5  #"))
     assert rc != 0 and "wall_budget_h in (0, 0.5]" in last, ("with the probe cap at 0.5 h MCA_RS_A (1.0 h) must be refused", rc, last[:300])
     print("   s32 gen: can fail: with the probe cap held at the dry-run 0.5 h in a patched generator copy, MCA_RS_A at 1.0 h is refused")
@@ -5045,8 +5094,10 @@ def _s32_real_section() -> None:
     controls_path = CASE / "constant" / "mainCaseControls.json"
     kids = {c["child_id"]: c for c in json.loads(controls_path.read_text())["children"]}
     run = S32_PROBE_RUNS["MCA_RS_A"][1]
-    tar = S262_REPO / "preflight" / f"{run}-am2020-main-case" / "case-after-run-AM2020_planar_mural_detachment.tar.gz"
-    assert tar.is_file(), f"the old run's session-1 tarball {tar} is absent: the probes are checked against the REAL returned states (preflight/ is evidence; restore it)"
+    tar = PREFLIGHT_ROOT / f"{run}-am2020-main-case" / "case-after-run-AM2020_planar_mural_detachment.tar.gz"
+    # the old release's tarball: restart probes of the old release belong to tag digest-bef320a93a61 and are not launchable on this one (a NEGATIVE below)
+    if returned_run_absent(f"s32 real: MCA_RS_A/B restart negative on the REAL S29 tarball (run {run})", tar):
+        return
     with tempfile.TemporaryDirectory(prefix="am2020-s32-real-") as tmp_:
         tmp = Path(tmp_)
         dest = tmp / "dest"
@@ -5062,26 +5113,25 @@ def _s32_real_section() -> None:
                 shutil.copytree(pristine / "runs" / pid, c)
                 return c
             case = fresh()
+            # NEGATIVE: the S29 tarball is the OLD release's (tag digest-bef320a93a61). The driver's comparison must refuse the probe on EXACTLY OLD_RELEASE_PROBE_DIFF and on nothing else.
             differing = rd.compare_dictionaries(case, dest / pid)
+            assert differing == OLD_RELEASE_PROBE_DIFF, (pid, differing, OLD_RELEASE_NOTE)
+            try:
+                rd.restart(case, dest / pid, apply=False)
+            except rd.RestartError as error:
+                assert error.code == 3 and f"in {', '.join(OLD_RELEASE_PROBE_DIFF)}; a restart under other dictionaries is another experiment" in str(error), (pid, error.code, str(error)[:300])
+            else:
+                raise AssertionError(f"{pid}: the restart driver ACCEPTED a probe of the new release against the old release's tarball")
             ctl = (case / "system/controlDict").read_text()
-            if differing:                    # the libm ulp of the daughter-plane normals (OI-93), or nothing
-                assert differing == ["system/controlDict"], (pid, differing)
-                na, nb = rd._normalised_controldict(ctl).splitlines(), rd._normalised_controldict((dest / pid / "system/controlDict").read_text()).splitlines()
-                assert len(na) == len(nb), (pid, len(na), len(nb))
-                lines = [(x, y) for x, y in zip(na, nb) if x != y]
-                num = lambda s: [float(v) for v in re.search(r"\(([^)]*)\)", s).group(1).split()]
-                assert lines and all("normal" in x and len(num(x)) == len(num(y)) == 3 and all(abs(p - q) <= math.ulp(p) for p, q in zip(num(x), num(y))) for x, y in lines), (pid, lines)
-                for x, y in lines:
-                    ctl = ctl.replace(x, y)
-                (case / "system/controlDict").write_text(ctl)
-            assert rd.compare_dictionaries(case, dest / pid) == [], (pid, rd.compare_dictionaries(case, dest / pid))
             fixed = ctl
-            rec = rd.restart(case, dest / pid, apply=True)       # no --index: the child's own restart_source_index picks the write
+            rec = rd.restart(case, dest / pid, apply=True, accept_differences=True)       # no --index: the child's own restart_source_index picks the write; the two known differences ACCEPTED explicitly (recorded)
             assert rec["chosen"] == wdir and rec["chosen_index"] == idx and rec["in_place"] is False and rec["requested_index"] is None, (pid, rec["chosen"], rec["chosen_index"])
+            assert rec["dictionaries_differ_and_were_accepted"] == OLD_RELEASE_PROBE_DIFF, (pid, rec["dictionaries_differ_and_were_accepted"])
             text = (case / "system/controlDict").read_text()
             assert re.search(r"(?m)^startFrom\s+startTime;", text) and re.search(rf"(?m)^startTime\s+{re.escape(wdir)};", text) and (case / wdir / "w").is_file() and (case / wdir / "uniform" / "phaseClotState").is_file(), pid
             assert sw.stop_step_of(case) == kids[pid]["stop_after_step"] == idx + 75, (pid, sw.stop_step_of(case))
-            print(f"   s32 real: {pid} restarts MCA_S29 from {wdir} (uniform/time index {idx}; the latest full write is {latest.name}), the dictionaries compare equal (the libm ulp of OI-93 aside), the watcher stops at step {idx + 75}")
+            print(f"   s32 real: {pid} on the REAL tarball of {run}: the dictionaries differ in EXACTLY {OLD_RELEASE_PROBE_DIFF} and the driver refuses (exit 3): {OLD_RELEASE_NOTE}; accepted explicitly it restarts MCA_S29 from {wdir} "
+                  f"(uniform/time index {idx}; the latest full write is {latest.name}), the watcher stops at step {idx + 75}")
             for label, edit_, code, why in (
                     ("restart_source_index one above the write's index", lambda cj, idx=idx: cj.update(restart_source_index=idx + 1), 4, f"restart_source_index {idx + 1}"),
                     ("restart_source_index of the OTHER probe's write", lambda cj, pid=pid: cj.update(restart_source_index=2222 if pid == "MCA_RS_A" else 1380), None, None)):
@@ -5091,7 +5141,7 @@ def _s32_real_section() -> None:
                 edit_(cj)
                 (c2 / "child.json").write_text(json.dumps(cj))
                 if code is None:       # the other probe's index is a real write of the source: the driver restarts from IT (the pin is the child's) and the stop step is then the child's problem, which the generator holds (stop = index + 75)
-                    other = rd.restart(c2, dest / pid, apply=False)
+                    other = rd.restart(c2, dest / pid, apply=False, accept_differences=True)
                     assert other["chosen_index"] == cj["restart_source_index"] and other["chosen"] != wdir, (pid, other["chosen"])
                     print(f"   s32 real: {pid} with child.json pinned to the other probe's index {cj['restart_source_index']} restarts from {other['chosen']} (the generator's stop = index + 75 rule is what ties the stop step to the pin)")
                     continue
@@ -5115,11 +5165,365 @@ def s32_probe_checks(only: str | None = None) -> None:
     assert ran, f"no S32 probe section named {only!r}"
 
 
+# ---- S33 tooling A (case design 2026-11-18-case-mca-no-tearing section 4 item 1, S33 design 2.2; docket 20261118-0535-S33-rupture-total-stretch report 10) ----
+# Run alone: python3 -B -c "import dry_run; dry_run.s33_tooling_checks('<section>')"   (sections: hentry, oi123, nt, cap; about 30 s per generation, a few minutes in all)
+#   hentry  the template's fvSolution without `H`, and without `HFinal`, is refused by verify_linear_solvers_exist, each naming only the missing entry; the unmutated template names neither.
+#   oi123   the rupture stretches follow the solver's own rule (1 < onset < critical, finite): onset at or above critical, a stretch at or below 1, a 1e300 stretch are each refused; a lt child's own
+#           Gc_phys_j_m2: below the series' refused, a Gc_j_m2 that is not its derivation refused (with or without the key), on the gate refused, the WRITTEN Gc read back against it; each rule shown to be what
+#           refuses (a patched generator copy without it accepts the same child); a second lt child (MCA_NT) that differs from its gate in platelet_bind_rate is refused here, and generates when Y_MM_LT_CLOT_KEYS is widened by that key (the s32 gen section tests only n_correctors).
+#   cap     the 8 GiB output cap is per LAUNCH SET: no filter / y_mca / MCA_S29 + MCA_NT refused, every launch of BATCH 88 and 90 generates, each shown to be what decides it, the per-child cap kept.
+#   nt      MCA_NT alone generates; its dictionaries carry stretches 100 / 100.25 and Gc 100 times MCA_S29's, and every other generated file equals MCA_S29's but child.json, phaseClotProperties and the controlDict.
+def _s33_generate(filt, mutate_controls=None, patch_generator=None, inspect=None, drop=("MCA_NT",)):
+    """filtered_generation's contract (rc, built, last line), on a copy whose y_mca series holds only the children it is not told to drop (the series' child count follows): the rule under test is then the only
+    one that can fire. Written before the 8 GiB cap became a cap per launch set (case design 2026-11-18 section 4 item 6; `cap` section); the sections that use it still name the sets they mean."""
+    with tempfile.TemporaryDirectory(prefix="am2020-s33-") as tmp:
+        cases = Path(tmp) / "cases"
+        cases.mkdir()
+        root = cases / CASE.name
+        ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "runs", "postProcessing", "log.*")
+        shutil.copytree(CASE, root, ignore=ignore)
+        for name in ("AM2020_straight_tube_growth_mechanics_smoke", "AM2020_mural_geometry_gate"):
+            shutil.copytree(CASE.parent / name, cases / name, ignore=ignore)
+        cp = root / "constant" / "mainCaseControls.json"
+        c = json.loads(cp.read_text())
+        n0 = len(c["children"])
+        c["children"] = [k for k in c["children"] if k["child_id"] not in drop]
+        c["series"]["y_mca"]["children"] -= n0 - len(c["children"])
+        if mutate_controls:
+            mutate_controls(c)
+        cp.write_text(json.dumps(c, indent=1, ensure_ascii=False) + "\n")
+        if patch_generator:
+            gp = root / "scripts" / "create_cases.py"
+            old, rep = patch_generator
+            g = gp.read_text()
+            assert g.count(old) == 1, f"generator patch anchor {old!r} found {g.count(old)} times"
+            gp.write_text(g.replace(old, rep))
+        done = subprocess.run([sys.executable, "-B", str(root / "scripts" / "create_cases.py")] + list(filt), capture_output=True, text=True)
+        built = [e["child_id"] for e in json.loads((root / "runs" / "matrix.json").read_text())] if done.returncode == 0 else None
+        lines = (done.stdout + done.stderr).strip().splitlines()
+        if inspect is not None and done.returncode == 0:
+            inspect(root)
+        return done.returncode, built, (lines[-1] if lines else "")
+
+
+def _s33_hentry_section() -> None:
+    import importlib.util
+    sp = importlib.util.spec_from_file_location("create_cases_s33_h", CASE / "scripts" / "create_cases.py")
+    cc = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(cc)
+    real = (CASE / "template" / "system" / "fvSolution").read_text()
+
+    def missing(text: str) -> list:
+        with tempfile.TemporaryDirectory(prefix="am2020-s33-h-") as tmp:
+            sol = Path(tmp) / "fvSolution"
+            sol.write_text(text)
+            try:
+                cc.verify_linear_solvers_exist(sol, False, True, rupture=True, partition=True, fibre=True, implicit_tangent=True)
+            except (SystemExit, ValueError) as error:
+                return re.search(r"declared for (.*?)\. The solver", str(error)).group(1).split(", ")
+            return []
+    base = missing(real)
+    assert "H" not in base and "HFinal" not in base, base      # the template carries both (the other names are the generator's own additions for the flags)
+    no_h, no_hf = real.replace("    H { $c; }\n", ""), real.replace("    HFinal { $c; relTol 0; }\n", "")
+    assert no_h != real and no_hf != real and no_h != no_hf, "the template's H / HFinal lines were not found: the negative would test nothing"
+    m1, m2 = missing(no_h), missing(no_hf)
+    assert "H" in m1 and "HFinal" not in m1 and "HFinal" in m2 and "H" not in m2, (m1, m2)
+    print("   s33 hentry: the template names H and HFinal; without H the generator's check refuses (naming H only), without HFinal it refuses (naming HFinal only)")
+
+
+def _s33_oi123_section() -> None:
+    controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
+    s29 = next(c for c in controls["children"] if c["child_id"] == "MCA_S29")
+    ratio = s29["Gc_j_m2"] / 5.547      # the series' Gc_phys_j_m2 5.547 J/m2 times its stress and length ratios
+
+    def edit(pid, **kw):
+        def m(c):
+            for x in c["children"]:
+                if x["child_id"] == pid:
+                    x.update(kw)
+        return m
+    own = lambda phys: dict(Gc_phys_j_m2=phys, Gc_j_m2=phys * ratio)
+    for label, fn, why in (
+            ("a Gc_phys_j_m2 below the series' 5.547 (5.0, its own derivation given)", edit("MCA_S29", **own(5.0)), "not below the series' 5.547"),
+            ("a Gc_phys_j_m2 of 0", edit("MCA_S29", **own(0.0)), "not below the series' 5.547"),
+            ("a Gc_phys_j_m2 that is not a number", edit("MCA_S29", Gc_phys_j_m2="554.7", Gc_j_m2=554.7 * ratio), "not below the series' 5.547"),
+            ("a Gc_j_m2 100 times the series' with no Gc_phys_j_m2", edit("MCA_S29", Gc_j_m2=100 * s29["Gc_j_m2"]), "the derivation says"),
+            ("a Gc_phys_j_m2 of 554.7 with the series' Gc_j_m2 left (the written Gc would not be the child's own)", edit("MCA_S29", Gc_phys_j_m2=554.7), "the derivation says"),
+            ("a Gc_phys_j_m2 of 554.7 with a Gc_j_m2 one percent off its derivation", edit("MCA_S29", Gc_phys_j_m2=554.7, Gc_j_m2=554.7 * ratio * 1.01), "the derivation says"),
+            ("Gc_phys_j_m2 on the gate (it has no clot)", edit("MCA_GATE", **own(554.7)), "read only for an lt (clot) child"),
+            ("an onset above the critical stretch (1.6 / 1.55)", edit("MCA_S29", network_damage_onset_stretch=1.6), "must exceed network_damage_onset_stretch"),
+            ("an onset equal to the critical stretch (1.55 / 1.55)", edit("MCA_S29", network_damage_onset_stretch=1.55), "must exceed network_damage_onset_stretch"),
+            ("an onset at 1.0 (the solver refuses lf <= 1)", edit("MCA_S29", network_damage_onset_stretch=1.0), "must be a finite number above 1"),
+            ("an onset below 1 (0.9)", edit("MCA_S29", network_damage_onset_stretch=0.9), "must be a finite number above 1"),
+            ("a critical stretch of 1e300 (its cube overflows)", edit("MCA_S29", network_damage_onset_stretch=100.0, network_critical_stretch=1e300), "is not representable"),
+            ("a critical stretch that is a string", edit("MCA_S29", network_critical_stretch="1.55"), "must be a finite number above 1"),
+            ("the GATE at an onset above its critical stretch (the rule holds for the gate too)", edit("MCA_GATE", network_damage_onset_stretch=1.6), "must exceed network_damage_onset_stretch")):
+        rc, _built, last = _s33_generate(["MCA_S29"], mutate_controls=fn)
+        assert rc != 0 and why in last, (label, rc, last[:400])
+        print(f"   s33 oi123: refused {label}: ...{last[-100:]}")
+    # the same child is ACCEPTED when its rule is removed from a patched generator copy: each refusal above is that rule's, not another's
+    for label, fn, anchor in (
+            ("the Gc floor", edit("MCA_S29", **own(5.0)), ("or g < base:", "or False:")),
+            ("onset below critical", edit("MCA_S29", network_damage_onset_stretch=1.6), ("if not critical > onset:", "if False:")),
+            ("the stretch above 1", edit("MCA_S29", network_damage_onset_stretch=1.0), ("or not v > 1:", "or False:")),
+            ("the cube's representability", edit("MCA_S29", network_damage_onset_stretch=100.0, network_critical_stretch=1e300), ("        critical ** 3\n", "        critical * 1\n"))):
+        rc, built, last = _s33_generate(["MCA_S29"], mutate_controls=fn, patch_generator=anchor, drop=("MCA_NT", "MCA_RS_A", "MCA_RS_B"))
+        assert rc == 0 and built == ["MCA_S29"], (label, rc, last[:300])
+        print(f"   s33 oi123: can fail: with {label} removed from a patched generator copy the refused child generates")
+    # the readback: a generator that writes the series' Gc for a child that derived its own is refused when it reads the file back
+    rc, built, last = _s33_generate(["MCA_S29"], mutate_controls=edit("MCA_S29", **own(554.7)), patch_generator=('"Gc": child.get("Gc_j_m2") or fixed["Gc_j_m2"],', '"Gc": fixed["Gc_j_m2"],'), drop=("MCA_NT", "MCA_RS_A", "MCA_RS_B"))
+    assert rc != 0 and "phaseClotProperties Gc is" in last, (rc, last[:400])
+    print(f"   s33 oi123: the written Gc is read back against the child's own derivation: a writer that keeps the series' value is refused: ...{last[-100:]}")
+    # a SECOND clot child (MCA_NT) that differs from its gate in a physics key that is NOT one of the free or the three clot keys (platelet_bind_rate, x1.1) is refused for the clot-child rule's own words,
+    # and the same child generates when Y_MM_LT_CLOT_KEYS is widened by that key in a patched generator copy (S33 verification 15: that widening survived every section)
+    nt_bind = lambda c: next(x for x in c["children"] if x["child_id"] == "MCA_NT").update(platelet_bind_rate=1.1 * next(x for x in c["children"] if x["child_id"] == "MCA_NT")["platelet_bind_rate"])
+    rc, _built, last = _s33_generate(["MCA_NT"], mutate_controls=nt_bind, drop=("MCA_RS_A", "MCA_RS_B"))
+    assert rc != 0 and "MCA_NT differs from its gate MCA_GATE in ['platelet_bind_rate']" in last, (rc, last[:400])
+    print(f"   s33 oi123: refused a second clot child (MCA_NT) that differs from its gate in platelet_bind_rate: ...{last[-100:]}")
+    rc, built, last = _s33_generate(["MCA_NT"], mutate_controls=nt_bind, drop=("MCA_RS_A", "MCA_RS_B"),
+                                    patch_generator=('Y_MM_LT_CLOT_KEYS = frozenset({"network_critical_stretch",', 'Y_MM_LT_CLOT_KEYS = frozenset({"platelet_bind_rate", "network_critical_stretch",'))
+    assert rc == 0 and built == ["MCA_NT"], (rc, built, last[:300])
+    print("   s33 oi123: can fail: with Y_MM_LT_CLOT_KEYS widened by platelet_bind_rate in a patched generator copy the same child generates")
+
+
+def _s33_nt_section() -> None:
+    import difflib
+    controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
+    kids = {c["child_id"]: c for c in controls["children"]}
+    assert "MCA_NT" in kids, "MCA_NT is not in the controls"
+    nt, s29 = kids["MCA_NT"], kids["MCA_S29"]
+    assert nt["series"] == "y_mca" and nt["mm_role"] == "lt" and nt["mm_seed_child"] == "MCA_GATE" and nt["end_time_s"] == s29["end_time_s"], nt["child_id"]
+    assert (nt["network_damage_onset_stretch"], nt["network_critical_stretch"], nt["Gc_phys_j_m2"]) == (100, 100.25, 554.7), nt
+    assert abs(nt["Gc_j_m2"] / (100 * s29["Gc_j_m2"]) - 1) < 1e-12, (nt["Gc_j_m2"], s29["Gc_j_m2"])
+    only_keys = {k for k in set(nt) | set(s29) if nt.get(k) != s29.get(k)}
+    assert only_keys == {"child_id", "network_damage_onset_stretch", "network_critical_stretch", "Gc_j_m2", "Gc_phys_j_m2", "role", "expectation", "_what_a_failing_run_looks_like", "_every_number_and_its_source"}, only_keys
+    tree = {}
+
+    def keep(root: Path) -> None:
+        for p in (root / "runs" / "MCA_NT").rglob("*"):
+            if p.is_file():
+                tree[p.relative_to(root / "runs" / "MCA_NT").as_posix()] = p.read_bytes()
+    rc, built, last = _s33_generate(["MCA_NT"], inspect=keep, drop=("MCA_S29", "MCA_RS_A", "MCA_RS_B"))
+    assert rc == 0 and built == ["MCA_NT"] and tree, (rc, built, last)
+
+    def compare(root: Path) -> None:
+        a = {p.relative_to(root / "runs" / "MCA_S29").as_posix(): p.read_bytes() for p in (root / "runs" / "MCA_S29").rglob("*") if p.is_file()}
+        assert sorted(a) == sorted(tree), set(a) ^ set(tree)
+        differ = sorted(f for f in a if a[f] != tree[f])
+        assert set(differ) <= {"child.json", "constant/phaseClotProperties", "system/controlDict"}, differ
+        ch = [l for l in difflib.unified_diff(a["constant/phaseClotProperties"].decode().splitlines(), tree["constant/phaseClotProperties"].decode().splitlines(), n=0, lineterm="")
+              if l[:1] in "+-" and l[:3] not in ("+++", "---")]
+        got = {}
+        for l in ch:
+            if l[0] == "+":
+                k, v = l[1:].replace(";", "").split()[:2]
+                got[k] = v
+        want = {"networkDamageOnsetStretch": "100.0", "networkCriticalStretch": "100.25", "Gc": repr(nt["Gc_j_m2"])}
+        assert len(ch) == 6 and got == want, (got, want, ch)
+        print(f"   s33 nt: MCA_NT generates alone; its phaseClotProperties differ from MCA_S29's in exactly {want}; files that differ at all: {differ}")
+    rc, built, last = _s33_generate(["MCA_S29"], inspect=compare, drop=("MCA_NT", "MCA_RS_A", "MCA_RS_B"))
+    assert rc == 0 and built == ["MCA_S29"], (rc, built, last)
+    # the series holds TWO clot children (MCA_S29 and MCA_NT): accepted by the pairs rule; the launch set of both is 8.642 GiB, over the cap, so the cap is switched off in
+    # the patched copy so that the pairs rule is the one under test; and the rule shown to be what lets it through (the old "once per series" restored: refused)
+    rc, built, last = _s33_generate(["MCA_S29", "MCA_NT"], drop=("MCA_RS_A", "MCA_RS_B"), patch_generator=('if total > o["batch_cap_gib"] * GIB:', "if False:"))
+    assert rc == 0 and built == ["MCA_NT", "MCA_S29"], (rc, built, last)
+    rc, built, last = _s33_generate(["MCA_S29", "MCA_NT"], drop=("MCA_RS_A", "MCA_RS_B"), patch_generator=('(r in by_role and r != "lt")', "r in by_role"))
+    assert rc != 0 and "once per series" in last, (rc, last[:300])
+    print("   s33 nt: MCA_S29 and MCA_NT generate together under the pairs rule (cap switched off in the copy); with the old once-per-series rule restored the same controls are refused")
+
+
+def _s33_cap_section() -> None:
+    """The 8 GiB output cap per LAUNCH SET (case design 2026-11-18 section 4 item 6, ruling D3), on the REAL controls: y_mca holds MCA_STEADY, MCA_GATE, MCA_S29, MCA_NT, MCA_RS_A, MCA_RS_B (11.725 GiB
+    together). Refused: no filter, the series name, a launch set above 8 GiB (MCA_S29 + MCA_NT, 8.642 GiB), each for the batch cap and nothing else. Accepted: every set of the notebook's LAUNCHES[88] and
+    [90]. The per-child cap still binds a child alone. Each is shown to be what decides it: with the check removed in a patched generator copy the refused sets are accepted; with the check counting the whole
+    series whatever the filter (the old rule), the accepted launch set is refused."""
+    import importlib.util
+    root_repo = Path(__file__).resolve().parents[3]
+    nbs = importlib.util.spec_from_file_location("nbsel_cap", root_repo / "scripts" / "check_notebook_batch_selector.py")
+    nbsel = importlib.util.module_from_spec(nbs)
+    nbs.loader.exec_module(nbsel)
+    names = nbsel.notebook_names(nbsel.launch_cell(root_repo / "notebooks" / "AM2020_main_case_colab.ipynb"))
+    anchor = '        if total > o["batch_cap_gib"] * GIB:'
+    for label, filt in (("no filter (the whole series)", []), ("the series name y_mca", ["y_mca"]), ("MCA_S29 and MCA_NT together (8.642 GiB)", ["MCA_S29", "MCA_NT"])):
+        rc, built, last = filtered_generation(filt)
+        assert rc != 0 and "series y_mca" in last and "over the 8.0 GiB batch cap" in last and "GiB together" in last, (label, rc, last[:300])
+        print(f"   s33 cap: refused {label}: ...{last[-150:]}")
+    rc, built, last = filtered_generation(["MCA_S29", "MCA_NT"])
+    assert "8.642 GiB" in last, last[:300]
+    for batch in (88, 90):
+        for lnum, (only, _h) in sorted(names["LAUNCHES"][batch].items()):
+            filt = only.split()
+            rc, built, last = filtered_generation(filt)
+            assert rc == 0 and sorted(built) == sorted(filt), (batch, lnum, rc, built, last[:300])
+            print(f"   s33 cap: BATCH {batch} launch {lnum} {filt}: generates, exactly its children")
+    rc, built, last = filtered_generation(["MCA_S29", "MCA_NT"], patch_generator=(anchor, "        if False:"))
+    assert rc == 0 and sorted(built) == ["MCA_NT", "MCA_S29"], ("without the cap the 8.642 GiB set must be ACCEPTED", rc, last[:300])
+    rc, built, last = filtered_generation(["MCA_NT"], patch_generator=('        ids = [c["child_id"] for c in selected if c["series"] == name]', '        ids = [c["child_id"] for c in controls["children"] if c["series"] == name]'))
+    assert rc != 0 and "over the 8.0 GiB batch cap" in last, ("counting the whole series whatever the filter must REFUSE the one-child launch", rc, last[:300])
+    print("   s33 cap: can fail: with the cap removed the 8.642 GiB set is ACCEPTED; with the cap counting the whole series whatever the filter, MCA_NT alone is REFUSED (the filter words are what decide it)")
+
+    def child_cap(c):                      # MCA_NT's own child_cap_gib (4.45, copied from MCA_S29) dropped and the series' per-child cap lowered under its price (4.32 GiB): the child alone is refused, whatever the launch set
+        nt = next(k for k in c["children"] if k["child_id"] == "MCA_NT")
+        assert nt.pop("child_cap_gib", None) is not None, "MCA_NT names no child_cap_gib: the mutation would change nothing"
+        c["series"]["y_mca"]["y_gate"]["wide"]["output"]["child_cap_gib"] = 3.0
+    rc, built, last = filtered_generation(["MCA_NT"], mutate_controls=child_cap)
+    assert rc != 0 and "per-child cap" in last, ("the per-child cap", rc, last[:300])
+    print(f"   s33 cap: a child above its own cap is still refused, in a launch set of one: ...{last[-130:]}")
+
+
+def _s33_pore_generate(child, mutate=None, patches=()):
+    """ONE child generated alone in a scratch copy of the case (controls mutated, generator source patched, each anchor unique); (rc, last line, {file: text} of its constant/ dictionaries or None)."""
+    with tempfile.TemporaryDirectory(prefix="am2020-s33-pore-") as tmp:
+        root = build_case(Path(tmp), generate=False)
+        cp = root / "constant" / "mainCaseControls.json"
+        c = json.loads(cp.read_text())
+        if mutate:
+            mutate(c)
+        cp.write_text(json.dumps(c, indent=1, ensure_ascii=False) + "\n")
+        gp = root / "scripts" / "create_cases.py"
+        g = gp.read_text()
+        for old, new in patches:
+            assert g.count(old) == 1, f"generator patch anchor {old[:70]!r} found {g.count(old)} times"
+            g = g.replace(old, new)
+        gp.write_text(g)
+        done = subprocess.run([sys.executable, "-B", str(gp), child], capture_output=True, text=True)
+        lines = (done.stdout + done.stderr).strip().splitlines()
+        files = None
+        if done.returncode == 0:
+            files = {n: (root / "runs" / child / "constant" / n).read_text() for n in ("phaseClotProperties", "physicalProperties")}
+        return done.returncode, (lines[-1] if lines else ""), files
+
+
+def _s33_pore_section(only: str | None = None) -> None:
+    """S33 F4 (design 2026-11-18-S33-fixes-release section 2.5, case-engineer 13): the solver's REQUIRED `nuPore` (the Darcy drag's viscosity) written by the generator. Positives: a Y child's nuPore is the units
+    derivation's 7.026270456503014e-10 (not its nu); the Xu child's and a material_fixed child's equal their nu. Each negative is refused for its own words, and shown to be what refuses it: with that guard
+    removed in a patched copy of the generator (anchors unique) the defective card is ACCEPTED, or caught by the NEXT layer, and the written file holds the defect. Run one alone: s33_tooling_checks('pore')
+    runs all; _s33_pore_section('<key>') runs one (keys: positives, y_eq_nu, y_mu_blood, xu_plasma, key_missing_y, y_material_keys, fixed_bad, writer_skipped, key_in_physical, wrong_dims)."""
+    NU_Y, NU_XU, NU_FX, PORE_Y = "2.0754521963824288e-09", "3.902439024390244e-06", "3.3333333333e-06", "7.026270456503014e-10"
+    rd_pore = lambda files: re.findall(r"(?m)^nuPore \[0 2 -1 0 0 0 0\] (\S+);$", files["phaseClotProperties"])
+    ser_chk = '_y_mm_close(series.get("nu_pore_m2_s"), d["nu_pore_sim_m2_s"], f"series {name}: nu_pore_m2_s")'
+    props_rb = ', ("nuPore", d["nu_pore_sim_m2_s"])'
+    pin = "y_mm_units.check_design(d, y_mm_units.SERIES_DESIGN[name])"
+    non_y = 'if "y_mm" not in series and series["nu_pore_m2_s"] != series["nu_m2_s"]:'
+    triple = "    if len(keys) != 3:"
+    wr_call = "props_write_pore_viscosity(props, series, fixed)"
+    rb = "        series_plasma_readback(case, props, child, series, fixed)\n"
+    fixed_rule = '    fixed_pore_refusal(controls["material_fixed"])\n'
+    dims = 'PORE_DIMS = "[0 2 -1 0 0 0 0]"\n'
+    phys_write = '    replace_entry(case / "constant" / "physicalProperties", "nu", repr(float(series["nu_m2_s"])))\n'
+    mat_keys = 'Y_MM_MATERIAL_KEYS = ("G0_phys_pa", "E1_phys_pa", "E2_phys_pa", "k_phys_m2", "Gc_phys_j_m2", "tau_v_phys_s", "network_release_phys_s", "mu_pore_phys_pa_s")'
+    ran = []
+
+    def want(key):
+        if only is not None and only != key:
+            return False
+        ran.append(key)
+        return True
+
+    def refused(label, child, mutate, patches, words):
+        rc, last, _ = _s33_pore_generate(child, mutate, patches)
+        assert rc != 0 and words in last, f"{label}: {rc} {last[:300]}"
+        return last
+
+    if want("positives"):
+        rc, last, f = _s33_pore_generate("MCA_S29")
+        assert rc == 0, last
+        assert rd_pore(f) == [PORE_Y] and PORE_Y != NU_Y, rd_pore(f)
+        assert abs(float(PORE_Y) / float(NU_Y) - 1.30 / 3.84) < 1e-12 and "nuPore" not in f["physicalProperties"]
+        rc, last, f = _s33_pore_generate("xu5_g250")
+        assert rc == 0 and rd_pore(f) == [NU_XU] and f"nu [0 2 -1 0 0 0 0] {NU_XU};" in f["phaseClotProperties"], (rc, last)
+        rc, last, f = _s33_pore_generate("P73_G4_r3_40")
+        assert rc == 0 and rd_pore(f) == [NU_FX], (rc, last)
+        print(f"   s33 pore: MCA_S29 nuPore {PORE_Y} (nu {NU_Y}, ratio 1.30/3.84); xu5_g250 nuPore = nu {NU_XU} (an Xu card with nuPore equal to nu PASSES); P73_G4_r3_40 nuPore = material_fixed nu {NU_FX}; physicalProperties holds none")
+
+    if want("y_eq_nu"):
+        eq = lambda c: c["series"]["y_mca"].__setitem__("nu_pore_m2_s", c["series"]["y_mca"]["nu_m2_s"])
+        refused("a Y card with nuPore equal to nu", "MCA_S29", eq, (), "series y_mca: nu_pore_m2_s")
+        refused("the series check removed: the written-file read-back", "MCA_S29", eq, ((ser_chk, "pass"),), "phaseClotProperties nuPore")
+        rc, last, f = _s33_pore_generate("MCA_S29", eq, ((ser_chk, "pass"), (props_rb, "")))
+        assert rc == 0 and rd_pore(f) == [NU_Y], (rc, last)
+        print("   s33 pore: a Y card with nuPore equal to nu is REFUSED by the series check; with it removed the written-file read-back refuses; with both removed it is ACCEPTED and the file holds nuPore = nu")
+
+    if want("y_mu_blood"):
+        blood = lambda c: (c["series"]["y_mca"]["y_mm"]["material_phys"].__setitem__("mu_pore_phys_pa_s", 3.84e-3), c["series"]["y_mca"].__setitem__("nu_pore_m2_s", c["series"]["y_mca"]["nu_m2_s"]))
+        refused("a Y card whose mu_pore is the blood's, nu_pore consistent with it", "MCA_S29", blood, (), "nu_pore_sim_m2_s derives to")
+        rc, last, f = _s33_pore_generate("MCA_S29", blood, ((pin, "pass"),))
+        assert rc == 0 and rd_pore(f) == [NU_Y], (rc, last)
+        print("   s33 pore: a Y card with the blood's 3.84 mPa s as its pore viscosity (both keys consistent) is REFUSED by the units pin 7.0262e-10; with the pin removed it is ACCEPTED")
+
+    if want("xu_plasma"):
+        plasma = lambda c: c["series"]["xu2017_fig5"].__setitem__("nu_pore_m2_s", 1.268e-06)
+        refused("an Xu card with a plasma pore value", "xu5_g250", plasma, (), "only a Y series")
+        rc, last, f = _s33_pore_generate("xu5_g250", plasma, ((non_y, "if False:"),))
+        assert rc == 0 and rd_pore(f) == ["1.268e-06"], (rc, last)
+        print("   s33 pore: a non-Y series whose nu_pore_m2_s differs from its nu is REFUSED (only a Y series has a pore viscosity of its own); with the rule removed it is ACCEPTED and written")
+
+    if want("key_missing_y"):
+        drop = lambda c: c["series"]["y_mca"].pop("nu_pore_m2_s")
+        refused("a Y card with the key missing", "MCA_S29", drop, (), "declares rho_kg_m3 without its pair")
+        refused("the pair rule removed: the units check", "MCA_S29", drop, ((triple, "    if False:"),), "series y_mca: nu_pore_m2_s")
+        refused("both removed: the written-file read-back", "MCA_S29", drop, ((triple, "    if False:"), (ser_chk, "pass")), "phaseClotProperties nuPore")
+        drop_x = lambda c: c["series"]["xu2017_fig5"].pop("nu_pore_m2_s")
+        refused("an Xu card with the key missing", "xu5_g250", drop_x, (), "declares rho_kg_m3 without its pair")
+        print("   s33 pore: a Y or Xu card with nu_pore_m2_s missing is REFUSED by the plasma-triple rule; the Y card with that rule removed is refused by the units check, and with both removed by the read-back (three layers, each seen to fire)")
+
+    if want("y_material_keys"):
+        mat = lambda c: c["series"]["y_mca"]["y_mm"]["material_phys"]
+        refused("a Y card without mu_pore_phys_pa_s", "MCA_S29", lambda c: mat(c).pop("mu_pore_phys_pa_s"), (), "y_mm.material_phys holds")
+        refused("a Y card with mu_pore_phys_pa_s 0", "MCA_S29", lambda c: mat(c).__setitem__("mu_pore_phys_pa_s", 0.0), (), "must be a positive number")
+        refused("the key list without mu_pore (the old tuple): a key nobody reads", "MCA_S29", None, ((mat_keys, mat_keys.replace(', "mu_pore_phys_pa_s")', ")")),), "y_mm.material_phys holds")
+        print("   s33 pore: a Y card without mu_pore_phys_pa_s, or with 0, is REFUSED by the closed key list; with the key dropped from Y_MM_MATERIAL_KEYS the card that carries it is REFUSED as holding an extra key (the key is read, not inert)")
+
+    if want("fixed_bad"):
+        for label, value, words in (("missing", None, "must be a positive number"), ("zero", 0.0, "must be a positive number"), ("not its nu", 1.0e-06, "differs from nu_m2_s")):
+            def mut(c, value=value):
+                if value is None:
+                    c["material_fixed"].pop("nu_pore_m2_s")
+                else:
+                    c["material_fixed"]["nu_pore_m2_s"] = value
+            refused(f"material_fixed nu_pore_m2_s {label}", "P73_G4_r3_40", mut, (), words)
+        rc, last, f = _s33_pore_generate("P73_G4_r3_40", lambda c: c["material_fixed"].__setitem__("nu_pore_m2_s", 1.0e-06), ((fixed_rule, "    pass\n"),))
+        assert rc == 0 and rd_pore(f) == ["1e-06"], (rc, last)
+        print("   s33 pore: material_fixed nu_pore_m2_s missing / zero / not its nu is REFUSED; the 'not its nu' case with the rule removed is ACCEPTED and written (the rule is what refuses it)")
+
+    if want("writer_skipped"):
+        refused("a writer that skips nuPore (the template carries none)", "xu5_g250", None, ((wr_call, "pass"),), "holds nuPore 0 times")
+        rc, last, f = _s33_pore_generate("xu5_g250", None, ((wr_call, "pass"), (rb, "        pass\n")))
+        assert rc == 0 and rd_pore(f) == [] and "nuPore" not in f["phaseClotProperties"], (rc, last)
+        print("   s33 pore: a writer that skips nuPore is REFUSED by the read-back (zero entries); with the read-back removed the file has no nuPore (the solver would stop at construction)")
+
+    if want("key_in_physical"):
+        put = (phys_write, phys_write + '    _pp = case / "constant" / "physicalProperties"\n    _pp.write_text(_pp.read_text() + "nuPore [0 2 -1 0 0 0 0] 7.0262e-10;\\n")\n')
+        refused("nuPore written into physicalProperties", "xu5_g250", None, (put,), "physicalProperties holds nuPore")
+        rc, last, f = _s33_pore_generate("xu5_g250", None, (put, (rb, "        pass\n")))
+        assert rc == 0 and "nuPore [0 2 -1 0 0 0 0] 7.0262e-10;" in f["physicalProperties"], (rc, last)
+        print("   s33 pore: nuPore written into physicalProperties (silently inert there) is REFUSED by the read-back; with it removed the file holds the key and the run would not see it")
+
+    if want("wrong_dims"):
+        bad = (dims, 'PORE_DIMS = "[0 0 0 0 0 0 0]"\n')
+        refused("nuPore written dimensionless", "xu5_g250", None, (bad,), "not written as a dimensioned scalar")
+        rc, last, f = _s33_pore_generate("xu5_g250", None, (bad, (rb, "        pass\n")))
+        assert rc == 0 and "nuPore [0 0 0 0 0 0 0] " in f["phaseClotProperties"], (rc, last)
+        print("   s33 pore: nuPore written with other dimensions is REFUSED by the read-back (it checks a literal, not the writer's constant); with it removed the file holds the wrong dimensions")
+    assert ran, f"no S33 pore section named {only!r}"
+
+
+def s33_tooling_checks(only: str | None = None) -> None:
+    sections = (("hentry", _s33_hentry_section), ("oi123", _s33_oi123_section), ("nt", _s33_nt_section), ("cap", _s33_cap_section), ("pore", _s33_pore_section))
+    ran = 0
+    for name, fn in sections:
+        if only is not None and only != name:
+            continue
+        fn()
+        ran += 1
+    assert ran, f"no S33 tooling section named {only!r}"
+
+
 # ---- BATCH 87, THE Y_MM SERIES (design research/designs/2026-11-09-case-y-mm-clot.md rev. 2 + Amendments 2.1, 2.2; docket research/investigations/20261109-1436-case-y-mm-clot/; case-engineer 11, 13) ----
 # Run alone: python3 -B -c "import dry_run; dry_run.ymm_checks('<section>')"   (sections: units, scoring, mesh, start, gen, inlet, cap, expect, batch87, runner)
 #   inlet     Amendment 3.1 C5: the WRITTEN MM_STEADY inlet is U fixedValue uniform (v_bar 0 0) along the parent axis and p zeroGradient, child.json mm.inlet "fixedValue", and the blockMeshDict's inlet faces give a
 #             predicted iteration-1 orientedSum(phi) = -v_bar A_in; five planted defects in the written files and a flipped inlet face are each refused.
-#   units     scripts/y_gate/y_mm_units.py (the design's own table reproduced, four negatives each refused), exit 0.
+#   units     scripts/y_gate/y_mm_units.py (the design's own table reproduced, five negatives each refused), exit 0.
 #   scoring   y_gate/y_mm_gates.py --self-test and scripts/check_y_mm_scoring.py, each exit 0 (G1-G5 and the MM_LT verdict on mutated inputs; the stock steady child read from log.foamRun).
 #   mesh      scripts/check_saddle_mesh.py --series y_mm: exit 0, every NEGATIVE REFUSED, the "2 fluid rows" one among them.
 #   start     y_gate/y_mm_start.py --self-test, exit 0, at least 15 negatives each refused (the STEADY -> GATE and GATE -> LT field copy).
@@ -5166,7 +5570,7 @@ def ymm_expectation_defects(controls: dict, design_text: str) -> list:
 def _ymm_units_section() -> None:
     r = subprocess.run([sys.executable, "-B", str(YMM_SCRIPTS / "y_gate" / "y_mm_units.py")], capture_output=True, text=True)
     assert r.returncode == 0 and r.stdout.strip().endswith("y_mm_units self-test ok"), f"y_mm_units.py exit {r.returncode}: {(r.stdout + r.stderr)[-300:]}"
-    print("   ymm units: y_mm_units.py exit 0 (the design's table reproduced, four negatives refused)")
+    print("   ymm units: y_mm_units.py exit 0 (the design's table reproduced, five negatives refused)")
 
 
 def _ymm_scoring_section() -> None:
@@ -5392,7 +5796,7 @@ def _ymm_cap_section() -> None:
             ("MM_STEADY carrying child_cap_gib 4.0", ["MM_STEADY"], setc("MM_STEADY", "child_cap_gib", 4.0), "stray ['child_cap_gib']"),
             ("MM_GATE priced above 3.0 GiB (10 restart sets: 3.103 GiB at the 3 t_tr hold, Amendment 3.1 C1)", ["MM_GATE"], sets("MM_GATE", 10), "MM_GATE: writes 3.103"),
             ("MM_STEADY priced above 3.0 GiB (purge_write 16: 17 kept directories, 3.01 GiB)", ["MM_STEADY"], purge(16), "over the 3.0 GiB per-child cap"),
-            ("the batch above 8 GiB with every child under its own cap (LT 3.586 + GATE 9 sets 2.84 + STEADY purge 15 2.83 = 9.26 GiB)", ["MM_LT"],
+            ("the batch above 8 GiB with every child under its own cap (LT 3.586 + GATE 9 sets 2.84 + STEADY purge 15 2.83 = 9.26 GiB; S33: the launch set is the whole series, its filter word)", ["y_mm"],
              both(sets("MM_GATE", 9), purge(15)), "over the 8.0 GiB batch cap"),
             ("the series' output.full_bytes_bound_ratio dropped", ["MM_LT"], dropo("full_bytes_bound_ratio"), "full_bytes_bound_ratio is required"),
             ("the series' output.full_bytes_bound_ratio 1.0 (the measured size)", ["MM_LT"], seto("full_bytes_bound_ratio", 1.0), "must be 146.5 / 104.6")):
@@ -5400,8 +5804,8 @@ def _ymm_cap_section() -> None:
         assert rc != 0 and why in last, (label, rc, last)
         print(f"   ymm cap: refused, {label}: ...{last[-100:]}")
     # the bracket of the batch negative: the batch total just under 8 GiB generates (GATE 5 sets 1.85 + STEADY purge 6 1.26 + LT 3.59 = 6.7)
-    rc, built, last = filtered_generation(["MM_LT"], mutate_controls=both(sets("MM_GATE", 5), purge(6)))
-    assert rc == 0 and built == ["MM_LT"], ("the batch under 8 GiB generates", rc, built, last)
+    rc, built, last = filtered_generation(["y_mm"], mutate_controls=both(sets("MM_GATE", 5), purge(6)))
+    assert rc == 0 and sorted(built) == sorted(YMM_CHILDREN), ("the batch under 8 GiB generates", rc, built, last)
     print(f"   ymm cap: the batch at about 6.7 GiB (GATE 5 sets, STEADY purge 6) generates ({last[:50]})")
 
 
@@ -5572,15 +5976,16 @@ def _ymca_batch88_section(B: int = 88, kids: list = YMCA_CHILDREN) -> None:
     nbp = S262_REPO / "notebooks" / "AM2020_main_case_colab.ipynb"
     batch, batches = nbsel.parse(nbsel.source_of(nbp))
     assert batch == max(batches) == 90 and 88 in batches and 87 in batches, (batch, max(batches))
-    assert batches[B].split() == kids, batches[B]
+    nt = ["MCA_NT"] if B == 88 else []      # S33: BATCH 88 has a third launch, the no-tearing clot, a chain like launch 2
+    assert batches[B].split() == kids + nt, batches[B]
     names = nbsel.notebook_names(nbsel.launch_cell(nbp))
-    assert names["LAUNCHES"][B] == {1: (" ".join(kids[:2]), 9.5), 2: (kids[2], 9.7)}, names["LAUNCHES"][B]    # launch 1 = 4.6 + 4.86 = 9.46 h; launch 2 = wall_budget_h 9.72
+    assert names["LAUNCHES"][B] == {1: (" ".join(kids[:2]), 9.5), 2: (kids[2], 9.7), **({3: (nt[0], 9.7)} if nt else {})}, names["LAUNCHES"][B]    # launch 1 = 4.6 + 4.86 = 9.46 h; launches 2 and 3 = wall_budget_h 9.72
     assert B in names["ONE_CORE_BATCHES"] and names["LAUNCH_CONCURRENCY"][B] == 1, f"BATCH {B} must run on the 1-core runtime"
     launch_filters_generate(nbsel, B, filtered_generation)
     records = nbsel.check_launches(nbsel.launch_cell(nbp), CASE / "constant" / "mainCaseControls.json", 72)
     by = {(r["launch"], r.get("variant", "cold")): r for r in records if r["batch"] == B}
-    assert sorted(by) == [(1, "cold"), (2, "cold"), (2, "restart")], sorted(by)
-    want = {1: kids[:2], 2: kids[2:]}
+    assert sorted(by) == [(1, "cold"), (2, "cold"), (2, "restart")] + ([(3, "cold"), (3, "restart")] if nt else []), sorted(by)
+    want = {1: kids[:2], 2: kids[2:], **({3: nt} if nt else {})}
     for (n, variant_), rec in by.items():
         a = rec["argv"]
         assert rec["children"] == want[n] and a[a.index("--only") + 1].split() == want[n], (n, variant_, rec["children"], a)
@@ -5590,13 +5995,17 @@ def _ymca_batch88_section(B: int = 88, kids: list = YMCA_CHILDREN) -> None:
     assert "--seed-from" in a2c and "--restart-from" not in a2c, ("launch 2 session 1 is seeded from launch 1's tarball", a2c)
     assert "--restart-from" in a2r and "--seed-from" not in a2r, ("launch 2 later sessions are restarted, never seeded", a2r)
     assert any("ONLY AFTER" in ln.upper() and "READY ON LAUNCH 1" in ln.upper() for ln in by[(2, "cold")]["printed"]), "launch 2 does not print that it starts only after launch 1 is READY"
+    if nt:
+        a3c, a3r = by[(3, "cold")]["argv"], by[(3, "restart")]["argv"]
+        assert "--seed-from" in a3c and "--restart-from" not in a3c and "--restart-from" in a3r and "--seed-from" not in a3r, ("launch 3 is a chain like launch 2", a3c, a3r)
+        assert any("ONLY AFTER MCA_S29" in ln for ln in by[(3, "cold")]["printed"]), "launch 3 does not print that it starts only after MCA_S29 has run on the fixed build"
     # the BATCH 88 branch of the notebook's own launch_plan, each refusal on its own
     fn = nbsel.launch_functions(nbsel.launch_cell(nbp))
     plan = lambda lnum, restart="", seed="": fn["launch_plan"](B, lnum, names["BATCHES"], names["LAUNCHES"], names["REFERENCE_LIBRARY_BY_BATCH"], names["REFERENCE_LIBRARY_BY_LAUNCH"], 1, say=lambda _l: None,
                                                                one_core={"batches": names["ONE_CORE_BATCHES"], "threads": 1}, restart_from=restart, seed_from=seed)
     for label, args, frag in (("launch 1 with a seed", (1, "", "s.tar.gz"), "launch 1 is a cold start"), ("launch 1 restarted", (1, "r.tar.gz", ""), "launch 1 is a cold start"),
                               ("launch 2 with neither", (2, "", ""), "EXACTLY ONE of SEED_FROM"), ("launch 2 with both", (2, "r.tar.gz", "s.tar.gz"), "EXACTLY ONE of SEED_FROM"),
-                              ("launch 3", (3, "", ""), "")):
+                              ("launch 3 with neither" if nt else "launch 3", (3, "", ""), "EXACTLY ONE of SEED_FROM" if nt else ""), ("launch 4", (4, "", ""), "")):
         try:
             plan(*args)
         except ValueError as error:
@@ -5924,9 +6333,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
             broken = copy.deepcopy(json.loads(pristine))
             mutate(broken)
             controls_path.write_text(json.dumps(broken, indent=1))
-            done = subprocess.run(
-                [sys.executable, "-B", str(root / "scripts" / "create_cases.py")],
-                capture_output=True, text=True)
+            done = generate_whole(root)        # S33: see s22_generator_negatives
             said = (done.stdout + done.stderr).strip().splitlines()
             last = said[-1] if said else ""
             if done.returncode == 0:
@@ -5947,8 +6354,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
             # tau_v_s (refused on the S23 build): the twin carries both here
             _s16(named, "fsb_ctl_r3", volumetric_tear_ratio=1.5, solver_library=None, tau_v_s=0.0015)
             controls_path.write_text(json.dumps(named, indent=1))
-            done = subprocess.run([sys.executable, "-B", str(root / "scripts" / "create_cases.py")],
-                                  capture_output=True, text=True)
+            done = generate_whole(root)
             assert done.returncode == 0, f"a named R_c = 1.5 was refused: {(done.stdout + done.stderr)[-300:]}"
             props = lambda cid: (root / "runs" / cid / "constant" / "phaseClotProperties").read_text()
             assert "volumetricTearRatio 1.5;" in props("fsb_ctl_r3")
@@ -5957,8 +6363,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
             named = json.loads(pristine)
             _s16(named, "fsb_ctl_r3", volumetric_tear_ratio=1.0000001, solver_library=None, tau_v_s=0.0015)
             controls_path.write_text(json.dumps(named, indent=1))
-            done = subprocess.run([sys.executable, "-B", str(root / "scripts" / "create_cases.py")],
-                                  capture_output=True, text=True)
+            done = generate_whole(root)
             assert done.returncode == 0, f"R_c = 1.0000001 (just above the boundary) was refused: {(done.stdout + done.stderr)[-300:]}"
             shutil.rmtree(root / "runs", ignore_errors=True)
             # S25 section 2F, the positive side: a NON-UNIT time_scale is accepted at the scaled floor
@@ -5967,8 +6372,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
             named = json.loads(pristine)
             _s16(named, "fsb_ctl_r3", solver_library=None, tau_v_s=5e-4, time_scale=8.33)
             controls_path.write_text(json.dumps(named, indent=1))
-            done = subprocess.run([sys.executable, "-B", str(root / "scripts" / "create_cases.py")],
-                                  capture_output=True, text=True)
+            done = generate_whole(root)
             assert done.returncode == 0, f"time_scale 8.33 at the scaled floor was refused: {(done.stdout + done.stderr)[-300:]}"
             _p = (root / "runs" / "fsb_ctl_r3" / "constant" / "phaseClotProperties").read_text()
             for _line in ("timeScale 8.33;", f"networkViscosityTau {8.33 * 5e-4!r};",
@@ -5980,8 +6384,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
             assert s23_solver_would_refuse(_p) != "TS" and s23_solver_would_refuse(_p) != "R4", _p
             shutil.rmtree(root / "runs", ignore_errors=True)
             controls_path.write_text(pristine)
-        done = subprocess.run([sys.executable, "-B", str(root / "scripts" / "create_cases.py")],
-                              capture_output=True, text=True)
+        done = generate_whole(root)
         assert done.returncode == 0, f"the pristine controls were refused: {(done.stdout + done.stderr)[-300:]}"
         # MM_STEADY (series y_mm) is a stock-solver child: it has no phaseClotProperties (no clot solver reads one), so its text is empty here; every other child must have the file
         props = lambda cid: "" if cid in YMM_STOCK_CHILDREN else (root / "runs" / cid / "constant" / "phaseClotProperties").read_text()
@@ -6000,7 +6403,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
         # (the 6 BATCH 86 wide-clot children, series s262_wideclot, are likewise the 5a dictionary at S_t = 25/3 on the f = 1 YS794 mesh; they sort between "S26_..." and "Y80_..." ('W' < 'Y'). S28's 2 restart probes
         # W_RS_281 is the same series and sorts after W_GATE_35 ('R' > 'G'); W_281_SOFT sorts after W_281 ('_' > end of string). W_35 and W_RS_35 were removed 2026-10-21. BATCH 85's 7 S261_* children,
         # series s261_smoke, were retired from this list with the controls, release cc301b39)
-        non_legacy = ["B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "MCA_GATE", "MCA_RS_A", "MCA_RS_B", "MCA_S29", "MCA_STEADY", "MCU_GATE", "MCU_S29", "MCU_STEADY", "MM_GATE", "MM_LT", "MM_STEADY", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
+        non_legacy = ["B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "MCA_GATE", "MCA_NT", "MCA_RS_A", "MCA_RS_B", "MCA_S29", "MCA_STEADY", "MCU_GATE", "MCU_S29", "MCU_STEADY", "MM_GATE", "MM_LT", "MM_STEADY", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
                       "S26_5a_B", "S26_5a_C", "S26_DN_B79", "S26_RT_5a_A", "S26_RT_5a_B", "S26_RT_5a_INJ", "S26_Y81_FULL", "S26_Y81_HALF",
                       "W_281", "W_281_SOFT", "W_DRY_281", "W_DRY_35", "W_GATE_281", "W_GATE_35", "W_RS_281",
                       "Y80_RT86_B", "Y80_RT_A", "Y80_RT_B", "Y80_YS794_FLOW", "Y80_YS850_FLOW", "Y81_YS794_PLUG", "Y81_YS850_PLUG"]
@@ -6008,8 +6411,8 @@ def s23_generator_negatives(only: str | None = None) -> None:
         assert all("\ntimeScale 1.0;\n" in props(c) for c in legacy), "a child's dictionary lacks timeScale 1.0"
         assert all(json.loads((root / "runs" / c / "child.json").read_text())["time_scale"] == 1.0 for c in legacy)
         assert [c for c in every if c not in legacy] == non_legacy
-        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy if c not in YMM_CHILDREN + YMCA_CHILDREN + YMCU_CHILDREN + S32_PROBES)
-        assert all("\ntimeScale 0.6662239929172198;\n" in props(c) for c in ("MM_GATE", "MM_LT", "MCA_GATE", "MCA_S29", "MCU_GATE", "MCU_S29") + tuple(S32_PROBES)) and not any((root / "runs" / c / "constant" / "phaseClotProperties").exists() for c in YMM_STOCK_CHILDREN), "the y_mm / y_mca children's time_scale / the steady children's missing dictionary"
+        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy if c not in YMM_CHILDREN + YMCA_CHILDREN + YMCU_CHILDREN + S32_PROBES + ["MCA_NT"])      # S33: MCA_NT (the second clot child of y_mca) is the same 0.6662239929 dictionary as MCA_S29
+        assert all("\ntimeScale 0.6662239929172198;\n" in props(c) for c in ("MM_GATE", "MM_LT", "MCA_GATE", "MCA_S29", "MCA_NT", "MCU_GATE", "MCU_S29") + tuple(S32_PROBES)) and not any((root / "runs" / c / "constant" / "phaseClotProperties").exists() for c in YMM_STOCK_CHILDREN), "the y_mm / y_mca children's time_scale / the steady children's missing dictionary"
         # THE SYMMETRIC Y (design 2026-10-14-case-symmetric-y-plug.md rev. 2.1; case-engineer 27 and 27b): the schedule and the shared dictionaries, read off the generated files
         _ys = lambda cid, f: (root / "runs" / cid / f).read_text()
         _top = lambda cid: re.sub(r"(?s)functions.*", "", _ys(cid, "system/controlDict"))
@@ -6183,8 +6586,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
 
 def filtered_generation(filt, mutate_controls=None, patch_generator=None, inspect=None):
     with tempfile.TemporaryDirectory(prefix="am2020-launch-") as tmp:
-        root = build_case(Path(tmp))
-        shutil.rmtree(root / "runs")
+        root = build_case(Path(tmp), generate=False)       # the copy only: the launch set below is the one generation (an unfiltered one is refused by the per-launch-set cap)
         if mutate_controls:
             cp = root / "constant" / "mainCaseControls.json"
             c = json.loads(cp.read_text())
@@ -7325,7 +7727,7 @@ S21_GENERATOR_NEGATIVES = (
 # Y_MCA (case-engineer 05/07, design 2026-11-12-case-y-mca-stiff-clot.md): + MCA_STEADY, MCA_GATE, MCA_S29 (series y_mca): 74 + 3 = 77 ("generated 77 main-case children").
 # Y_MCU (docket 20261112-1500 case-engineer 05): + MCU_STEADY, MCU_GATE, MCU_S29 (series y_mcu): 77 + 3 = 80.
 # S32 restart probes (docket 20261116-2150-case-s32-restart-probes): + MCA_RS_A, MCA_RS_B (series y_mca): 80 + 2 = 82.
-KEPT_CHILDREN = 82
+KEPT_CHILDREN = 83      # S33: + MCA_NT (the no-tearing clot, series y_mca; 82 before it)
 
 
 def s21_generator_negatives() -> None:
@@ -7354,8 +7756,7 @@ def s21_generator_negatives() -> None:
                 assert key not in block, f"{label}: {key} already present"
                 block[key] = value
                 controls_path.write_text(json.dumps(c, indent=1) + "\n")
-            done = subprocess.run([sys.executable, "-B", str(root / "scripts" / "create_cases.py")],
-                                  capture_output=True, text=True)
+            done = generate_whole(root)        # S33: see s22_generator_negatives (the template and controls negatives here are per-child refusals, after the per-launch-set cap)
             said = done.stdout + done.stderr
             assert done.returncode != 0, f"{label}: the generator accepted it"
             assert expected in said, f"{label}: refused for another reason: {said[-400:]}"
@@ -7605,6 +8006,7 @@ def main() -> int:
     run_direct("ymca_batch88_frames_seed_and_restart_replays", ymca_checks)
     run_direct("ymcu_batch89_frames_and_seed_replays", ymcu_checks)
     run_direct("s32_restart_probes_generation_negatives_and_real_tarball_restart", s32_probe_checks)
+    run_direct("s33_tooling_a_h_entry_oi123_and_mca_nt", s33_tooling_checks)
     run_direct("s27_kernel_tests_e_keys_parse_and_g3_refusals", s27_checks)
 
 
@@ -7749,10 +8151,7 @@ def main() -> int:
             broken = copy.deepcopy(json.loads(pristine))
             mutate(broken)
             controls_path.write_text(json.dumps(broken, indent=2))
-            done = subprocess.run(
-                [sys.executable, str(root / "scripts" / "create_cases.py")],
-                capture_output=True, text=True,
-            )
+            done = generate_whole(root)        # S33: see s22_generator_negatives
             if done.returncode == 0:
                 raise AssertionError(
                     f"the generator ACCEPTED {label}; it must refuse"
@@ -8169,7 +8568,7 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix="am2020-s17-vs-") as tmp:
             sol = Path(tmp) / "fvSolution"
             names = ["p", "U", "c", "w", "Wp", "Dg", "Us", "be", "thetaC",
-                     "thetaH", "thetaNetRef", "ruptured", "thetaIntact",
+                     "thetaH", "thetaNetRef", "H", "ruptured", "thetaIntact",
                      "thetaPending", "thetaBroken", "thetaPendingB",
                      "thetaPendingP"]
             sol.write_text("solvers\n{\n" + "".join(
@@ -8188,6 +8587,45 @@ def main() -> int:
                                  "under implicitTangent")
     run_direct("s17_implicit_tangent_without_a_Vs_entry_is_refused",
                s17_vs_entry_refused)
+
+    # S33 F2: the damage history's solver entry. A template that loses H or HFinal
+    # (either one: fvMatrix::solve() appends "Final" on the last outer corrector)
+    # is refused at generation, not at the first H solve on Colab.
+    def s33_h_entry_refused():
+        # The complete set is DERIVED, not written out (a hand-written list went stale when S17b
+        # added thetaTaut): the template's own solver entries, then each name the generator's own
+        # refusal says it still needs (it injects thetaPendingB/P, Vs and thetaTaut into the
+        # template text at generation).
+        tmpl = (cc.TEMPLATE / "system" / "fvSolution").read_text()
+        block = tmpl.split("solvers", 1)[1].split("\n}", 1)[0]
+        template_entries = re.findall(r"(?m)^    (\w+)\s*\{", block)
+        assert "H" in template_entries and "HFinal" in template_entries, "the template's fvSolution lost H or HFinal"
+        def verdict(entries):
+            with tempfile.TemporaryDirectory(prefix="am2020-s33-h-") as tmp:
+                sol = Path(tmp) / "fvSolution"
+                sol.write_text("solvers\n{\n" + "".join(
+                    f"    {n} {{ solver PCG; }}\n" for n in entries) + "}\n")
+                try:
+                    cc.verify_linear_solvers_exist(
+                        sol, False, True, rupture=True, partition=True,
+                        fibre=True, implicit_tangent=True)
+                except (SystemExit, ValueError) as error:
+                    return str(error)
+                return None
+        full = list(template_entries)
+        for _ in range(5):
+            msg = verdict(full)
+            if msg is None:
+                break
+            said = re.search(r"no linear solver declared for (.*?)\. ", msg)
+            assert said, f"the generator's refusal names no entry: {msg}"
+            assert not {"H", "HFinal"} & set(said.group(1).split(", ")), f"H comes from the template, not the generator: {msg}"
+            full += said.group(1).split(", ")
+        assert verdict(full) is None, "the complete entry set was refused"
+        for gone in ("H", "HFinal"):
+            msg = verdict([n for n in full if n != gone])
+            assert msg is not None and f"no linear solver declared for {gone}. " in msg, (gone, msg)
+    run_direct("s33_fvsolution_without_the_H_entry_is_refused", s33_h_entry_refused)
 
     def s17_gates():
         good = "PHASE_CLOT_S17_CONFIG pendingForm=fibre\n"   # S21: .C:2341
@@ -8228,7 +8666,7 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix="am2020-s17b-tt-") as tmp:
             sol = Path(tmp) / "fvSolution"
             names = ["p", "U", "c", "w", "Wp", "Dg", "Us", "be", "thetaC",
-                     "thetaH", "thetaNetRef", "ruptured", "thetaIntact",
+                     "thetaH", "thetaNetRef", "H", "ruptured", "thetaIntact",
                      "thetaPending", "thetaBroken", "thetaPendingB",
                      "thetaPendingP", "Vs"]
             sol.write_text("solvers\n{\n" + "".join(
@@ -8465,6 +8903,7 @@ def main() -> int:
     run_direct("free_shell_watcher_fires_and_stays_silent",
                free_shell_watcher_fixtures)
 
+    print(f"Returned-run sub-sections SKIPPED (returned run absent): {len(RETURNED_RUN_SKIPPED)}" + "".join(f"\n   - {n}" for n in RETURNED_RUN_SKIPPED))
     print("All main-case reporting paths passed offline.")
     return 0
 

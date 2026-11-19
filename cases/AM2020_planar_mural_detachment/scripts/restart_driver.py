@@ -329,8 +329,43 @@ def same_up_to_roundoff(ta: str, tb: str) -> bool:
     return True
 
 
-def compare_dictionaries(case: Path, source: Path) -> list[str]:
-    """The dictionaries in both trees that differ. Only those the source holds are compared."""
+# S33 (case design 2026-11-18 section 4 item 2): a restart that differs from its source in a DECLARED way. child.json names a kind (`restart_kind`); with none, compare_dictionaries is
+# today's, byte for byte. step_halved: exactly these top-level entries are masked in the two dictionaries (a key inside a function-object block, or any other key, is compared as written),
+# after checking that none is larger than the source's. The mask is applied to a key only where it appears exactly once at the top level of BOTH files: an entry present in one only stays a difference.
+RESTART_KINDS = {"step_halved": {"system/controlDict": ("maxCo", "maxDeltaT"), "constant/phaseClotProperties": ("beAccuracyEpsilon",)}}
+KIND_FREE_VALUE = "<declared-step-key>"
+
+
+def _top_level_entry(text: str, key: str):
+    """(start, end, value text) of the single top-level `key value;` line's value, or None (absent, repeated, or not one line)."""
+    cand = [(off, line) for off, line in _top_level_lines(text) if re.match(rf"\s*{re.escape(key)}\s", line)]
+    if len(cand) != 1:
+        return None
+    m = re.match(rf"(\s*{re.escape(key)}\s+)([^;\n]+);", cand[0][1])
+    return None if m is None else (cand[0][0] + m.start(2), cand[0][0] + m.end(2), m.group(2).strip())
+
+
+def mask_declared(rel: str, ta: str, tb: str, kind: str) -> tuple[str, str, dict]:
+    """Mask the kind's entries of dictionary `rel` in both texts (case ta, source tb) -> (ta', tb', {key: (case value, source value)}); RestartError(3) when a case value exceeds the source's."""
+    seen = {}
+    for key in RESTART_KINDS[kind].get(rel, ()):
+        ea, eb = _top_level_entry(ta, key), _top_level_entry(tb, key)
+        if ea is None or eb is None:
+            continue
+        try:
+            va, vb = float(ea[2]), float(eb[2])
+        except ValueError as error:
+            raise RestartError(3, f"{rel}: {key} is not a number ({ea[2]!r} / {eb[2]!r}): {error}") from error
+        if not (math.isfinite(va) and math.isfinite(vb)) or va > vb:
+            raise RestartError(3, f"{rel}: {key} {ea[2]} of the restarted case is larger than the source's {eb[2]}: a {kind} restart may only lower it")
+        seen[key] = (ea[2], eb[2])
+        ta = ta[:ea[0]] + KIND_FREE_VALUE + ta[ea[1]:]
+        tb = tb[:eb[0]] + KIND_FREE_VALUE + tb[eb[1]:]
+    return ta, tb, seen
+
+
+def compare_dictionaries(case: Path, source: Path, kind: str | None = None, declared: dict | None = None) -> list[str]:
+    """The dictionaries in both trees that differ. Only those the source holds are compared. `kind` (RESTART_KINDS) masks that kind's declared entries (each recorded in `declared`, if given)."""
     differing = []
     for rel in DICTIONARIES:
         a, b = case / rel, source / rel
@@ -340,6 +375,10 @@ def compare_dictionaries(case: Path, source: Path) -> list[str]:
             differing.append(f"{rel} (absent from the regenerated case)")
             continue
         ta, tb = a.read_text(), b.read_text()
+        if kind is not None:
+            ta, tb, seen = mask_declared(rel, ta, tb, kind)
+            if declared is not None and seen:
+                declared[rel] = seen
         if rel == "system/controlDict":
             ta, tb = _normalised_controldict(ta), _normalised_controldict(tb)
         if not same_up_to_roundoff(ta, tb):
@@ -419,11 +458,17 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     # S28 R5: a restart probe's stop step was derived from the uniform/time index of the write it restarts from (child.json restart_source_index). Any other write moves the window.
     spec_path = case / "child.json"
     want_index = None
+    kind = None
     if spec_path.is_file():
         try:
-            want_index = json.loads(spec_path.read_text()).get("restart_source_index")
+            _spec = json.loads(spec_path.read_text())
+            want_index = _spec.get("restart_source_index")
+            kind = _spec.get("restart_kind")           # S33: a declared difference from the source (RESTART_KINDS); none = today's path
         except (OSError, ValueError, AttributeError) as error:
             raise RestartError(4, f"{spec_path} cannot be read ({error!r})") from error
+    if kind is not None and (kind not in RESTART_KINDS or src == case or type(want_index) is not int):
+        raise RestartError(4, f"{spec_path} restart_kind {kind!r}: it must be one of {sorted(RESTART_KINDS)} and names a restart probe of ANOTHER session's write (restart_source_index); "
+                              f"in place, or without the index, the kind would be silently inert")
     # S32 probes: a probe whose source holds several full writes (the old run's 0.0242 s and 0.04196 s) restarts from the one it names, not from the latest; an index given on the command line wins (the guard below then compares).
     pinned = index is None and src != case and type(want_index) is int
     try:
@@ -443,8 +488,11 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
         raise RestartError(4, f"{control} has no endTime")
     if not float(chosen.name) < float(end.group(1)):
         raise RestartError(4, f"the last full write {chosen.name} is not before endTime {end.group(1)}: nothing to run")
+    declared = {}
     if src != case:
-        differing = compare_dictionaries(case, src)
+        differing = compare_dictionaries(case, src, kind, declared) if kind is not None else compare_dictionaries(case, src)
+        if kind is not None and not any(any(a != b for a, b in v.values()) for v in declared.values()):
+            raise RestartError(3, f"restart_kind {kind}: none of {sorted(k for v in RESTART_KINDS[kind].values() for k in v)} differs from the source's: the kind would be silently inert")
         if differing and not accept_differences:
             raise RestartError(3, f"the regenerated case differs from the session that wrote {chosen.name} in "
                                   f"{', '.join(differing)}; a restart under other dictionaries is another experiment")
@@ -452,6 +500,8 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
               "requested_index": index, "sibling": sibling, "source": str(src), "in_place": src == case,
               "end_time": end.group(1), "directories": verdicts, "applied": apply,
               "dictionaries_differ_and_were_accepted": differing if src != case and accept_differences else []}
+    if kind is not None:
+        record["restart_kind"], record["declared_differences"] = kind, {rel: {k: list(v) for k, v in d.items()} for rel, d in declared.items()}
     if not apply:
         return record
     moved = []

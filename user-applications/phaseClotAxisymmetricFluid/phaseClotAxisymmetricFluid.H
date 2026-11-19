@@ -437,6 +437,10 @@ class phaseClotAxisymmetricFluid
     // Numerical and physical controls
     dimensionedScalar rho_;
     dimensionedScalar nu_;
+    //- S33 F4: kinematic viscosity of the PORE fluid (plasma). Required
+    //  (no default). Read only by intrinsicDragRate() and the
+    //  S12_CONFIG banner; nu_ stays the lumen's everywhere else.
+    dimensionedScalar nuPore_;
     dimensionedScalar D_;
     dimensionedScalar alpha_;
     dimensionedScalar k0_;
@@ -1156,10 +1160,8 @@ class phaseClotAxisymmetricFluid
         //  2026-10-07). Refused at or below 1 and when not finite.
         scalar volumetricTearRatio_;
 
-        //- S16: whether the progressive part (Eq. 6 below lc) is on under
-        //  terminalRelease. Off: d*_law is 0 below lc and 1 at it
-        //  ("terminal-only"), which is the only form in which lc <= lf is
-        //  allowed.
+        //- S16: the progressive part (Eq. 6 below lc) is built in (S21), so
+        //  lc must exceed lf; no setting accepts lc <= lf.
 
         //- S16 B. What the skeleton stress floor guards: "intactWeight"
         //  (shipped): max(ind*(1 - d), floor), so d -> 1 is overridden by
@@ -1324,14 +1326,10 @@ class phaseClotAxisymmetricFluid
                                   // in run 20260810-035337. Default 1.
 
     volVectorField fsiResidual_;  // previous fixed-point residual, for Aitken
-    volScalarField HStep_;        // H at the START of the time step. The
-                                  // exchange iterates a map that must not
-                                  // carry memory, and solveDamage() ratchets
-                                  // H = max(H, psi+); without restoring H at
-                                  // the top of every sweep, H accumulates the
-                                  // maximum over the ITERATES rather than
-                                  // taking its value at the converged one, and
-                                  // the fixed point is not a fixed point.
+    scalar HrawMax_;              // S33 F2: running max of psi+raw over cells
+                                  // with thetaC + thetaH >= 1e-9, for the
+                                  // HoverRaw count. Not restart state: it
+                                  // starts again at 0 on a restart.
     scalar fsiOmega_;             // current relaxation factor
     scalar couplingResidual_;     // reported every step, never assumed
     scalar couplingResidual0_;    // residual after the FIRST sweep of the step.
@@ -1599,13 +1597,18 @@ class phaseClotAxisymmetricFluid
     //  body; the event counts are written by ruptureOverstretchedNetwork()
     //  every step (it runs once per step) and PHASE_CLOT_S23 prints them.
     //  Events: volumetric-branch firings (isSkel and ref >= R_c theta; each
-    //  resets ref <- theta, A1) and new stretch-branch tears (l1 >= lc).
+    //  resets ref <- theta, A1) and new stretch-branch tears (S33: the total
+    //  stretch >= lc in skeleton cells, l1 >= lc in other present cells).
     label s23VolEvents_;
     label s23StretchEvents_;
     label s23VolEventsTotal_;
     label s23StretchEventsTotal_;
-    //  volumetric firings whose cell kept a non-zero thetaIntact (no A1)
+    //  volumetric firings whose cell kept a non-zero thetaIntact (no A1;
+    //  S33: its reference reset follows at the cell's emptying)
     label s23A1Deferred_;
+    //  S33 2.1: this step's reference resets (every emptying of a dilated
+    //  cell and every volumetric firing with no intact content left)
+    label s23RefResets_;
     //  R = ref/theta over isSkel cells with theta > 0, BEFORE the A1 reset
     label s23RCells_;
     scalar s23RMax_;
@@ -1937,8 +1940,8 @@ class phaseClotAxisymmetricFluid
     //  (advectRuptureLabel(), the same carrier and operator). Set to 1 where
     //  the network reaches the critical stretch; diluted by new, intact
     //  deposits; zeroed with released content. The damage field Dg_ is
-    //  Eulerian (solved from a history H_ that is not transported), so a
-    //  rupture written there would stay behind a moving clot.
+    //  Eulerian (re-solved on the grid each step from H_), so a rupture
+    //  written there would not be carried with a moving clot.
     volScalarField ruptured_;
 
     //- Core and shell SOLID VOLUME PER MIXTURE VOLUME, both non-negative.
@@ -3086,7 +3089,7 @@ class phaseClotAxisymmetricFluid
     tmp<volScalarField> intrinsicPermeability() const;
 
     //- S12: the interphase drag, KINEMATIC (1/s), under dragOccupancyBasis
-    //  intrinsic: phaseIndicator()*(1-a)^2*nu/intrinsicPermeability(). The
+    //  intrinsic: phaseIndicator()*(1-a)^2*nuPore/intrinsicPermeability(). The
     //  one expression both drag sites use (the dynamic one times rho).
     tmp<volScalarField> intrinsicDragRate() const;
 
@@ -3129,7 +3132,7 @@ class phaseClotAxisymmetricFluid
 
     // --- clot/wall adhesive bond, when 0/Us uses clotWallAdhesion ---
     // The bond is IRREVERSIBLE, so it is subject to exactly the hazard that
-    // HStep_ exists to prevent: evaluated inside the exchange it would fail
+    // the damage history once had: evaluated inside the exchange it would fail
     // faces on unconverged trial iterates and the fixed point would depend on
     // the sweep count. restore() therefore runs at the top of every sweep and
     // commit() once, after the exchange has settled - the same discipline

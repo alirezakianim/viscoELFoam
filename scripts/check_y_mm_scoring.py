@@ -93,6 +93,10 @@ def main() -> int:
     # 1. the gates' own self-test
     rc = subprocess.run([sys.executable, "-B", str(CASE / "scripts/y_gate/y_mm_gates.py"), "--self-test"], capture_output=True, text=True)
     check(rc.returncode == 0 and "PASS" in rc.stdout.splitlines()[-1], f"y_mm_gates --self-test exits 0 ({rc.stdout.count('ok   ')} checks ok)")
+    # 1b. S33 fix round 16: the plug_speed_ratio line of the y_mca card's MM_LT verdict, on both sides of its 1.05 pin (a pin of 1.5 or of 1.04 fails here)
+    plug = lambda x: [f for f in G.lt_verdict(G._mca_card(), {"plug_speed_ratio": x}, "")["fails"] if f.startswith("plug_speed_ratio")]
+    check(plug(1.049) == [] and len(plug(1.051)) == 1 and "> 1.05" in plug(1.051)[0] and len(plug(math.nan)) == 1 and plug(None) == [],
+          f"lt_verdict (y_mca card): plug_speed_ratio 1.049 passes, 1.051 FAILS ({plug(1.051)}), NaN FAILS, None is not judged")
     # 2. s19_report on a fanPressure inlet
     s19 = {"s19": {"momentumPressureCoupling": "blockCoupled", "networkViscosity": "none"}}
     with tempfile.TemporaryDirectory() as tmp:

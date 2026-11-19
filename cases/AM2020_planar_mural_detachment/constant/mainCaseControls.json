@@ -127,6 +127,8 @@
   "etaRes": 1e-06,
   "finiteStrain_status": "ON, as in every child of the mural gate. Its independent verification is Gate A of the smoke phase, which has not yet returned; see the limitations section of the report.",
   "nu_m2_s": 3.3333333333e-06,
+  "nu_pore_m2_s": 3.3333333333e-06,
+  "_why_nu_pore_m2_s": "equals nu_m2_s (3.5 cP): the provenance of the drag's viscosity for the series that declare no plasma was not read; they keep their drag (S33 design section 2.5, listed in OI-66). A RECORDED value: the generator refuses any other.",
   "poissonRatio": 0.12,
   "rho_kg_m3": 1050.0
  },
@@ -177,6 +179,8 @@
    "step1_watcher": false,
    "rho_kg_m3": 1050.0,
    "nu_m2_s": 6.7636023629e-07,
+   "nu_pore_m2_s": 6.7636023629e-07,
+   "_why_nu_pore_m2_s": "equals nu_m2_s: the provenance of this series' drag viscosity (plasma or blood) was not read; the series keeps its drag (S33 design section 2.5, F4 scope is the Y series only; listed in OI-66). A RECORDED value: the generator refuses any other.",
    "non_orthogonal_correctors": 2,
    "end_time_s": 0.24005,
    "write_interval_s": 0.05,
@@ -362,6 +366,8 @@
    "step1_watcher": false,
    "rho_kg_m3": 1050.0,
    "nu_m2_s": 2.0754521963824288e-09,
+   "nu_pore_m2_s": 7.026270456503014e-10,
+   "_why_nu_pore_m2_s": "7.026270456503014e-10 = mu_pore 1.30e-3 Pa s (y_mm.material_phys.mu_pore_phys_pa_s) / 1050 x L_r x U_r (y_mm_units.derive nu_pore_sim_m2_s; the design pins 7.0262e-10): the PORE fluid's viscosity, plasma at 37 C 1.30 mPa s (source 175 pp.250-251, EDTA plasma of 120 donors, median 1.3, interval 1.2 to 1.5; DECISIONS D4 and D6, design 2026-11-18-S33-fixes-release section 2.5). Read as nuPore by the solver's Darcy drag and its S12_CONFIG banner only; nu_m2_s stays the fluid's, the shear diagnostics' and dtKV's. Equal to the derivation by create_cases.py (y_mm_series_refusal) and read back from the written phaseClotProperties.",
    "non_orthogonal_correctors": 2,
    "end_time_s": 0.04845,
    "write_interval_s": 0.0242,
@@ -549,14 +555,15 @@
      "dynamic_head_phys_pa": 75.0
     },
     "material_phys": {
-     "_why": "design section 2: G0 8.7 kPa = E1/2 (source 161 Fig 2C read, SUSPECTED, an upper bound plausibly); E1 17.4 and E2 10.39 kPa = the fit to source 119 (07 #3); k 3.5e-14 m2 (source 23 p5 via W_281, Da matched); Gc 5.547 J/m2 (W_281's, source 24 page unverified); tau_v 1.474e-3 s and network release 3.3e-4 s = W_281's physical seconds (the dictionary carries S_t x them, create_cases.py L648-656 rule).",
+     "_why": "design section 2: G0 8.7 kPa = E1/2 (source 161 Fig 2C read, SUSPECTED, an upper bound plausibly); E1 17.4 and E2 10.39 kPa = the fit to source 119 (07 #3); k 3.5e-14 m2 (source 23 p5 via W_281, Da matched); Gc 5.547 J/m2 (W_281's, source 24 page unverified); tau_v 1.474e-3 s and network release 3.3e-4 s = W_281's physical seconds (the dictionary carries S_t x them, create_cases.py L648-656 rule). mu_pore 1.30e-3 Pa s = plasma at 37 C, source 175 pp.250-251 (median of 120 EDTA-plasma donors, interval 1.2 to 1.5; S33 design section 2.5, D4, D6): the viscosity of the fluid in the clot's pores, read by the Darcy drag only (nuPore); the lumen's mu 3.84 mPa s is untouched.",
      "G0_phys_pa": 8700.0,
      "E1_phys_pa": 17400.0,
      "E2_phys_pa": 10390.0,
      "k_phys_m2": 3.5e-14,
      "Gc_phys_j_m2": 5.547,
      "tau_v_phys_s": 0.001474,
-     "network_release_phys_s": 0.00033
+     "network_release_phys_s": 0.00033,
+     "mu_pore_phys_pa_s": 0.0013
     },
     "momentum_scheme": "bounded Gauss limitedLinearV 1",
     "permeability_floor_m2": 1e-20,
@@ -575,7 +582,7 @@
    "_the_request": "The stiffer clot and the realistic Y, 2026-11-12 (docket research/investigations/20261112-0025-case-y-mca-stiff/ CASE_SPEC.md and DECISIONS.md: 'Realistic Y only', '29.3 kPa', 'Off-centre tip').",
    "_design": "research/designs/2026-11-12-case-y-mca-stiff-clot.md rev. 3 (sections 2-5); everything it does not list is design 2026-11-09-case-y-mm-clot.md with its Amendments 2.1-3.3",
    "_docket": "research/investigations/20261112-0025-case-y-mca-stiff/ (case-engineer 05 = the mesh, the series and its children)",
-   "children": 5,
+   "children": 6,
    "core_shell": false,
    "growth": false,
    "adjust_time_step": true,
@@ -589,6 +596,8 @@
    "step1_watcher": false,
    "rho_kg_m3": 1050.0,
    "nu_m2_s": 2.0754521963824288e-09,
+   "nu_pore_m2_s": 7.026270456503014e-10,
+   "_why_nu_pore_m2_s": "7.026270456503014e-10 = mu_pore 1.30e-3 Pa s (y_mm.material_phys.mu_pore_phys_pa_s) / 1050 x L_r x U_r (y_mm_units.derive nu_pore_sim_m2_s; the design pins 7.0262e-10): the PORE fluid's viscosity, plasma at 37 C 1.30 mPa s (source 175 pp.250-251, EDTA plasma of 120 donors, median 1.3, interval 1.2 to 1.5; DECISIONS D4 and D6, design 2026-11-18-S33-fixes-release section 2.5). Read as nuPore by the solver's Darcy drag and its S12_CONFIG banner only; nu_m2_s stays the fluid's, the shear diagnostics' and dtKV's. Equal to the derivation by create_cases.py (y_mm_series_refusal) and read back from the written phaseClotProperties.",
    "non_orthogonal_correctors": 2,
    "end_time_s": 0.04845,
    "write_interval_s": 0.0242,
@@ -775,14 +784,15 @@
      "dynamic_head_phys_pa": 75.0
     },
     "material_phys": {
-     "_why": "G0 29.3 kPa (design 2026-11-12 section 2: P*/G0 0.27, W_281's load ratio); E1 = 2 G0 = 58.6 kPa; E2 = E1 x 10390/17400 = 34.99 kPa (the whole tau(lambda) curve scaled with G0, E2/E1 kept; report 02 probe p02_table R21); k, Gc, tau_v and the release time unchanged (design section 2). Sim: 24.958 / 49.917 / 29.807 Pa (y_mm_units.DESIGN_Y_MCA: the printed 24.96 / 49.92 / 29.80 to 1e-3).",
+     "_why": "G0 29.3 kPa (design 2026-11-12 section 2: P*/G0 0.27, W_281's load ratio); E1 = 2 G0 = 58.6 kPa; E2 = E1 x 10390/17400 = 34.99 kPa (the whole tau(lambda) curve scaled with G0, E2/E1 kept; report 02 probe p02_table R21); k, Gc, tau_v and the release time unchanged (design section 2). Sim: 24.958 / 49.917 / 29.807 Pa (y_mm_units.DESIGN_Y_MCA: the printed 24.96 / 49.92 / 29.80 to 1e-3). mu_pore 1.30e-3 Pa s = plasma at 37 C, source 175 pp.250-251 (median of 120 EDTA-plasma donors, interval 1.2 to 1.5; S33 design section 2.5, D4, D6): the viscosity of the fluid in the clot's pores, read by the Darcy drag only (nuPore); the lumen's mu 3.84 mPa s is untouched.",
      "G0_phys_pa": 29300.0,
      "E1_phys_pa": 58600.0,
      "E2_phys_pa": 34991.6091954023,
      "k_phys_m2": 3.5e-14,
      "Gc_phys_j_m2": 5.547,
      "tau_v_phys_s": 0.001474,
-     "network_release_phys_s": 0.00033
+     "network_release_phys_s": 0.00033,
+     "mu_pore_phys_pa_s": 0.0013
     },
     "momentum_scheme": "bounded Gauss limitedLinearV 1",
     "permeability_floor_m2": 1e-20,
@@ -794,7 +804,7 @@
      "outlet_extra_D0": 2.0
     }
    },
-   "_why_children_5": "5 children: MCA_STEADY (launch 1), MCA_GATE (launch 1, after MCA_STEADY in the same session), MCA_S29 (launch 2, only after /debug-run says READY on the gate; its start is the gate's tarball, --seed-from) and the two S32 restart probes MCA_RS_A and MCA_RS_B (BATCH 90 launches 1 and 2, each its own Colab runtime, RESTART_FROM = MCA_S29 session 1's tarball; create_cases.py restart_probe_refusal: every key but the step stop and the wall budget is MCA_S29's; docket research/investigations/20261116-2150-case-s32-restart-probes/)."
+   "_why_children_6": "6 children: MCA_STEADY (launch 1), MCA_GATE (launch 1, after MCA_STEADY in the same session), MCA_S29 (launch 2, only after /debug-run says READY on the gate; its start is the gate's tarball, --seed-from) and the two S32 restart probes MCA_RS_A and MCA_RS_B (BATCH 90 launches 1 and 2, each its own Colab runtime, RESTART_FROM = MCA_S29 session 1's tarball; create_cases.py restart_probe_refusal: every key but the step stop and the wall budget is MCA_S29's; docket research/investigations/20261116-2150-case-s32-restart-probes/). MCA_NT (BATCH 88 launch 3, the no-tearing clot: MCA_S29's card with the rupture stretches 100 / 100.25 and the fracture energy times 100, from t = 0, seeded from MCA_GATE; design 2026-11-18-case-mca-no-tearing rev. 4)."
   },
   "y_mcu": {
    "question": "THE 29.3 kPa CLOT AT THE MEASURED-ANGLE M1-M2 BIFURCATION WITH UNEQUAL DAUGHTERS (series Y_MCU; design research/designs/2026-11-12-case-y-mcu-unequal-daughters.md APPROVED rev. 2 + Amendment 1): does the MCA_S29 clot, on the Y whose larger daughter (0.8750 D0, +42.9 deg) and smaller daughter (0.5833 D0, -52.5 deg) are in the measured ratio 1.5, pass into the larger daughter in one piece (design section 4)?",
@@ -815,6 +825,8 @@
    "step1_watcher": false,
    "rho_kg_m3": 1050.0,
    "nu_m2_s": 2.0754521963824288e-09,
+   "nu_pore_m2_s": 7.026270456503014e-10,
+   "_why_nu_pore_m2_s": "7.026270456503014e-10 = mu_pore 1.30e-3 Pa s (y_mm.material_phys.mu_pore_phys_pa_s) / 1050 x L_r x U_r (y_mm_units.derive nu_pore_sim_m2_s; the design pins 7.0262e-10): the PORE fluid's viscosity, plasma at 37 C 1.30 mPa s (source 175 pp.250-251, EDTA plasma of 120 donors, median 1.3, interval 1.2 to 1.5; DECISIONS D4 and D6, design 2026-11-18-S33-fixes-release section 2.5). Read as nuPore by the solver's Darcy drag and its S12_CONFIG banner only; nu_m2_s stays the fluid's, the shear diagnostics' and dtKV's. Equal to the derivation by create_cases.py (y_mm_series_refusal) and read back from the written phaseClotProperties.",
    "non_orthogonal_correctors": 2,
    "end_time_s": 0.04845,
    "write_interval_s": 0.0242,
@@ -999,14 +1011,15 @@
      "dynamic_head_phys_pa": 75.0
     },
     "material_phys": {
-     "_why": "G0 29.3 kPa (design 2026-11-12 section 2: P*/G0 0.27, W_281's load ratio); E1 = 2 G0 = 58.6 kPa; E2 = E1 x 10390/17400 = 34.99 kPa (the whole tau(lambda) curve scaled with G0, E2/E1 kept; report 02 probe p02_table R21); k, Gc, tau_v and the release time unchanged (design section 2). Sim: 24.958 / 49.917 / 29.807 Pa (y_mm_units.DESIGN_Y_MCA: the printed 24.96 / 49.92 / 29.80 to 1e-3).",
+     "_why": "G0 29.3 kPa (design 2026-11-12 section 2: P*/G0 0.27, W_281's load ratio); E1 = 2 G0 = 58.6 kPa; E2 = E1 x 10390/17400 = 34.99 kPa (the whole tau(lambda) curve scaled with G0, E2/E1 kept; report 02 probe p02_table R21); k, Gc, tau_v and the release time unchanged (design section 2). Sim: 24.958 / 49.917 / 29.807 Pa (y_mm_units.DESIGN_Y_MCA: the printed 24.96 / 49.92 / 29.80 to 1e-3). mu_pore 1.30e-3 Pa s = plasma at 37 C, source 175 pp.250-251 (median of 120 EDTA-plasma donors, interval 1.2 to 1.5; S33 design section 2.5, D4, D6): the viscosity of the fluid in the clot's pores, read by the Darcy drag only (nuPore); the lumen's mu 3.84 mPa s is untouched.",
      "G0_phys_pa": 29300.0,
      "E1_phys_pa": 58600.0,
      "E2_phys_pa": 34991.6091954023,
      "k_phys_m2": 3.5e-14,
      "Gc_phys_j_m2": 5.547,
      "tau_v_phys_s": 0.001474,
-     "network_release_phys_s": 0.00033
+     "network_release_phys_s": 0.00033,
+     "mu_pore_phys_pa_s": 0.0013
     },
     "momentum_scheme": "bounded Gauss limitedLinearV 1",
     "permeability_floor_m2": 1e-20,
@@ -1158,6 +1171,8 @@
    "max_co": 0.5,
    "max_delta_t_s": 5e-05,
    "nu_m2_s": 3.902439024390244e-06,
+   "nu_pore_m2_s": 3.902439024390244e-06,
+   "_why_nu_pore_m2_s": "equals nu_m2_s: source 33 labels its 4 cP 'viscosity of plasma' (S33 design section 2.5), so the Xu reproduction keeps the drag it reproduces; a plasma value here would put it 3.3 times below its source. A RECORDED value: the generator refuses any other.",
    "pressure_driven": false,
    "question": "What does the current model (the soft S18) do with Xu's clot at Xu's four Figure 5 wall shear rates over a 10 ms first leg: where does it damage (shell, bulk core, none), how far does the core move, and how far is the shell extruded downstream? Alireza, 2026-09-29: 'let the solver do its job, do not enforce no rupture for core. set the properties based on the paper and lets see what happens.'",
    "rho_kg_m3": 1025.0,
@@ -1255,6 +1270,8 @@
    "free_shell_wall_shear_rate_1_s": 3200.0,
    "rho_kg_m3": 1050.0,
    "nu_m2_s": 6.7636023629e-07,
+   "nu_pore_m2_s": 6.7636023629e-07,
+   "_why_nu_pore_m2_s": "equals nu_m2_s: the provenance of this series' drag viscosity (plasma or blood) was not read; the series keeps its drag (S33 design section 2.5, F4 scope is the Y series only; listed in OI-66). A RECORDED value: the generator refuses any other.",
    "flow_axis": {
     "_why": "BOOKKEEPING ONLY. The flow is pressure-driven (the inlet velocity is zeroGradient), so the realised flow is whatever inlet_pressure_m2_s2 gives against the clot. The generator still checks U = gammaDot H / 6 against the series' axis, and child.json records it. The pair below is the open-channel estimate of the planar flow at the Lambda-matched pressure, from 09's own numbers: u = p_in H^2 / (12 nu L) = 0.02770371528 x (50e-6)^2 / (12 x 6.7636023629e-7 x 320e-6) = 0.026667 m/s sim = 8/3 x the 0.01 m/s sim of 5 cm/s physical (09 section 3: the planar velocity is x2.667 at the matched pressure), and gammaDot = 6u/H = 3200 1/s sim. SUSPECTED (an open-channel estimate: the clot lowers it). Nothing reads it as an input.",
     "wall_shear_rate_1_s": [
@@ -1326,6 +1343,8 @@
    "inlet_pressure_m2_s2": 0.00122185,
    "rho_kg_m3": 1050.0,
    "nu_m2_s": 6.7636023629e-07,
+   "nu_pore_m2_s": 6.7636023629e-07,
+   "_why_nu_pore_m2_s": "equals nu_m2_s: the provenance of this series' drag viscosity (plasma or blood) was not read; the series keeps its drag (S33 design section 2.5, F4 scope is the Y series only; listed in OI-66). A RECORDED value: the generator refuses any other.",
    "non_orthogonal_correctors": 2,
    "_why_non_orthogonal_correctors": "2 = the number create_cases.py writes for every bent mesh (the throat children: 'This case ships ZERO ... correct for the orthogonal Cartesian block every other child runs on, and a divergence risk on a bent mesh', the fvSolution edit under `if g.get(\"throat_height_m\")`). The Y mesh is bent: max non-orthogonality 24.41 deg (avg 6.21), skewness 0.657. NOT in the design: a case-engineer choice by that rule, flagged to the CE (report 12 Hand-offs). The numerics 09 references are FE (P2-P1), so they do not decide it.",
    "geometry_override": {
@@ -1500,6 +1519,8 @@
    "inlet_pressure_m2_s2": 0.001341158,
    "rho_kg_m3": 1050.0,
    "nu_m2_s": 6.7636023629e-07,
+   "nu_pore_m2_s": 6.7636023629e-07,
+   "_why_nu_pore_m2_s": "equals nu_m2_s: the provenance of this series' drag viscosity (plasma or blood) was not read; the series keeps its drag (S33 design section 2.5, F4 scope is the Y series only; listed in OI-66). A RECORDED value: the generator refuses any other.",
    "non_orthogonal_correctors": 2,
    "_why_non_orthogonal_correctors": "2 = the number create_cases.py writes for every bent mesh (the throat children: 'This case ships ZERO ... correct for the orthogonal Cartesian block every other child runs on, and a divergence risk on a bent mesh', the fvSolution edit under `if g.get(\"throat_height_m\")`). The Y mesh is bent: max non-orthogonality 24.41 deg (avg 6.21), skewness 0.657. NOT in the design: a case-engineer choice by that rule, flagged to the CE (report 12 Hand-offs). The numerics 09 references are FE (P2-P1), so they do not decide it.",
    "geometry_override": {
@@ -1680,6 +1701,8 @@
    "inlet_pressure_m2_s2": 0.001220658,
    "rho_kg_m3": 1050.0,
    "nu_m2_s": 6.7636023629e-07,
+   "nu_pore_m2_s": 6.7636023629e-07,
+   "_why_nu_pore_m2_s": "equals nu_m2_s: the provenance of this series' drag viscosity (plasma or blood) was not read; the series keeps its drag (S33 design section 2.5, F4 scope is the Y series only; listed in OI-66). A RECORDED value: the generator refuses any other.",
    "non_orthogonal_correctors": 2,
    "_why_non_orthogonal_correctors": "2 = the number create_cases.py writes for every bent mesh (the throat children: 'This case ships ZERO ... correct for the orthogonal Cartesian block every other child runs on, and a divergence risk on a bent mesh', the fvSolution edit under `if g.get(\"throat_height_m\")`). The Y mesh is bent: max non-orthogonality 24.41 deg (avg 6.21), skewness 0.657. NOT in the design: a case-engineer choice by that rule, flagged to the CE (report 12 Hand-offs). The numerics 09 references are FE (P2-P1), so they do not decide it.",
    "geometry_override": {
@@ -1860,6 +1883,8 @@
    "inlet_pressure_m2_s2": 0.001341158,
    "rho_kg_m3": 1050.0,
    "nu_m2_s": 6.7636023629e-07,
+   "nu_pore_m2_s": 6.7636023629e-07,
+   "_why_nu_pore_m2_s": "equals nu_m2_s: the provenance of this series' drag viscosity (plasma or blood) was not read; the series keeps its drag (S33 design section 2.5, F4 scope is the Y series only; listed in OI-66). A RECORDED value: the generator refuses any other.",
    "non_orthogonal_correctors": 2,
    "_why_non_orthogonal_correctors": "2 = the number create_cases.py writes for every bent mesh (the throat children: 'This case ships ZERO ... correct for the orthogonal Cartesian block every other child runs on, and a divergence risk on a bent mesh', the fvSolution edit under `if g.get(\"throat_height_m\")`). The Y mesh is bent: max non-orthogonality 24.41 deg (avg 6.21), skewness 0.657. NOT in the design: a case-engineer choice by that rule, flagged to the CE (report 12 Hand-offs). The numerics 09 references are FE (P2-P1), so they do not decide it.",
    "geometry_override": {
@@ -1999,6 +2024,8 @@
    "inlet_pressure_m2_s2": 0.001220658,
    "rho_kg_m3": 1050.0,
    "nu_m2_s": 6.7636023629e-07,
+   "nu_pore_m2_s": 6.7636023629e-07,
+   "_why_nu_pore_m2_s": "equals nu_m2_s: the provenance of this series' drag viscosity (plasma or blood) was not read; the series keeps its drag (S33 design section 2.5, F4 scope is the Y series only; listed in OI-66). A RECORDED value: the generator refuses any other.",
    "non_orthogonal_correctors": 2,
    "_why_non_orthogonal_correctors": "2 = the number create_cases.py writes for every bent mesh (the throat children: 'This case ships ZERO ... correct for the orthogonal Cartesian block every other child runs on, and a divergence risk on a bent mesh', the fvSolution edit under `if g.get(\"throat_height_m\")`). The Y mesh is bent: max non-orthogonality 24.41 deg (avg 6.21), skewness 0.657. NOT in the design: a case-engineer choice by that rule, flagged to the CE (report 12 Hand-offs). The numerics 09 references are FE (P2-P1), so they do not decide it.",
    "geometry_override": {
@@ -7358,6 +7385,94 @@
     "skeleton_law_coeffs": "E1_pa 49.91696322336399 / E2_pa 29.80673838452597 = 58.6 / 34.99 kPa x stress ratio 0.0008518253109789077; G = E1/2 = 24.9585 Pa = 29.3 kPa x stress ratio (design section 2 prints 24.96 / 49.92 / 29.80 Pa).",
     "write_schedule": "movie every 0.0011 s = 22 dtMax (44 frames on [0, 0.0484]; be as MM_LT): design 2026-11-12 Amendment 1.1 (DECISIONS 2026-11-12, build time: \"44 frames, cap 4.4 GB\"). The design's 5.5e-4 s (88 frames) is refused by create_cases.py's interval rule (11 dtMax < 20 dtMax = 1e-3 s, OI-90a); 0.0011 s is the finest grid >= 20 dtMax that keeps every MM_LT frame time 0.0022 k (k = 1..22) a frame time.",
     "child_cap_gib": "4.4 GiB: this child alone (design 2026-11-12 Amendment 1.1; DECISIONS 2026-11-12 build time, Q1). The generator's write plan prices it at 4.321 GiB at 140,250 cells with every full write at the 24 B per component bound (case-engineer 05 Q1); the series' 3.0 and the batch's 8.0 are unchanged (series total 0.583 + 0.629 + 4.321 = 5.53 GiB)."
+   }
+  },
+  {
+   "series": "y_mca",
+   "child_id": "MCA_NT",
+   "adhesive_strength_pa": 0.468,
+   "be_div_scheme": "Gauss upwind",
+   "bond_hold_dilation": 4,
+   "bond_hold_penalty": 10000000.0,
+   "clot_erosion_rate": 0.0,
+   "platelet_bind_rate": 5.04,
+   "platelet_diffusivity": 0.0,
+   "platelet_inlet_density_m3": 0.0,
+   "platelet_number_density_m3": 250000000000000.0,
+   "platelet_yield_m3": 4.6296e-17,
+   "release_support_limit": 0.5,
+   "residual_chi": 0.00022222,
+   "skeleton_dilute_drag_rate": 0.0,
+   "skeleton_volume_fraction": 0.45,
+   "platelet_adhesion_speed": 0.001209,
+   "network_pressure_weight": "networkPresence",
+   "network_damage_onset_stretch": 100.0,
+   "network_damage_stretch_scale": 1.0,
+   "network_critical_stretch": 100.25,
+   "network_release_time_s": 0.00033,
+   "final_relaxation_unity": true,
+   "n_correctors": 6,
+   "proj_site_log": "yes",
+   "platelet_transport_only": true,
+   "material_label_basis": "transportedLabel",
+   "k0p_m2": 1.3233024691358022e-17,
+   "momentum_pressure_coupling": "blockCoupled",
+   "network_viscosity": "kelvinVoigt",
+   "tau_v_s": 0.001474,
+   "time_scale": 0.6662239929172198,
+   "Gc_j_m2": 0.009187645833333334,
+   "Gc_phys_j_m2": 554.7,
+   "v_p_m3": 4.6296e-17,
+   "clot_erosion_tau_pa": 0.12,
+   "skeleton_law": "valanisLandelTrilinear",
+   "skeleton_law_coeffs": {
+    "E1_pa": 49.91696322336399,
+    "E2_pa": 29.80673838452597,
+    "D1": 0.188,
+    "D2": 0.261,
+    "kappa": 0.98
+   },
+   "elastic_courant_modulus": "tangent",
+   "elastic_courant": 0.5,
+   "be_accuracy_epsilon": 0.01,
+   "delta_t_s": 5e-06,
+   "max_delta_t_s": 5e-05,
+   "end_time_s": 0.04845,
+   "write_interval_s": 0.0242,
+   "wall_budget_h": 9.72,
+   "mm_role": "lt",
+   "mm_seed_child": "MCA_GATE",
+   "write_schedule": {
+    "movie": [
+     [
+      0.0,
+      0.0484,
+      0.0011
+     ]
+    ],
+    "be": [
+     [
+      0.0,
+      0.0484,
+      0.0121
+     ]
+    ]
+   },
+   "price_basis": {
+    "steps_upper": 8634,
+    "clock_stop_sets": 8
+   },
+   "child_cap_gib": 4.4,
+   "role": "THE NO-TEARING CLOT AT THE MEASURED-ANGLE Y (series Y_MCA, design 2026-11-18-case-mca-no-tearing rev. 4, built with the S33 fixes release): MCA_S29's card with the two rupture stretches out of reach (100 and 100.25) and the fracture energy times 100 (Gc_phys_j_m2 554.7 J/m2), so that the body can neither tear on the stretch rule nor soften by the phase-field damage Dg; from t = 0, seeded from MCA_GATE as MCA_S29 is, 48.45 ms sim, chained; movie every 0.0011 s (44 frames). The question: does the slide at the fork tip need the torn layer.",
+   "expectation": "**Model and instrument lines (a FAILING run reads):** inlet flow above 1.02 Q0; an outlet below -0.02 Q0; clot speed above 2 v_bar on body cells; J_min at or below 0.76; a NaN; the banner off 49.917 / 29.807 Pa; G1 residuals above 1e-10; `wallTensionMax` above 0 or `wallPiJump` above 1e-12; more than 648 steps to 4.4 ms or 4972 to 0.0484 s. **New for this case:** `DgShell` above 0.02 on any step (section 3b); any stretch-branch `PHASE_CLOT_S23_EVENT` line; `newlyRupturedBulk` (.C L4813; any branch, content at least half the reference) above 0 on any step; a body cell holding `ruptured` at or above the torn threshold 0.5588 at a full write (the body's largest `ruptured` is reported without a gate: broken content from the halo is transported, and in MCA_S29 every body cell holds a value above 0, down to 3e-113); any `PHASE_CLOT_DETACHMENT` line; a body cell with a largest isochoric stretch above 2.24 or a least one below 0.20 (outside the range the skeleton law was fitted on: unconfined compression to 75-80%, source 128) is reported as OUTSIDE THE LAW'S RANGE, and the verdict is then conditional.\n**If a second session is needed:** Num/D of the transient bound on the second step after the restart at most 0.02 (S32 design 7.3); at least 0.1 is reported as a restart cost of 70 to 130 steps. This build has never been restarted on its own state.\n**Lines that cannot fail in this case, reported with that note:** WHOLE's two ruptured clauses, `assess_case.py` G12 (L1419), and the scorer's counts against the rupture stretch.\n**Reference (body only):** at 1.0, 2.0 and 4.4 ms the body's mean speed within 5% of MCA_S29's 9.77, 9.57, 8.92 mm/s. Outside it: the halo's tears mattered to the body, or the card differs; investigate before reading the outcome.\n**Prediction (physics 01, SUSPECTED):** SQUEEZE into daughter 1 in one piece. Share of the content past the tip plane 0.12 (0.06-0.20), 0.40 (0.25-0.60), 0.53 (0.35-0.70) and body speed 2.1 (1.1-3.2), 3.2 (1.6-4.8), 2.7 (1.4-4.1) mm/s at 0.0242, 0.0418, 0.0484 s (the first two are the judged marks; the third if reached); Q/Q0 over the final 2 t_tr 0.34 (0.20-0.50); the network carries 20 to 50% of the tip load (pore fluid 93.5% when torn). Basis: squeeze cost 0.041 G0 at the measured body width 0.916 D0 against a lateral push of 0.0595 G0 and a drive of 0.18-0.21 G0, on a wall that only pushes.\n**What each outcome means, against run 20261118-000315 (2.14, 3.18, 2.71 mm/s; 0.115, 0.403, 0.533):**\n- **The slide does not need the torn layer:** SQUEEZE, a share past the tip of at least 0.27 at 0.0418 s (two thirds of that run's 0.403; at least 0.36 at 0.0484 s if reached), speeds at least two thirds of that run's, **and `DgShell` at or below 0.02 (section 3b)**. With a larger `Dg` the reading is INCONCLUSIVE: a tip softened by `Dg` is not an intact tip.\n- **The slide needs the torn layer:** CLOG, or speeds below half of that run's with a share of at most 0.13 at 0.0418 s (0.20 at 0.0484 s).\n- Between: inconclusive; the continuation decides.\n**Verdict words** as registered (design 2026-11-09 L75; design 2026-11-12 L55). WHOLE's two ruptured clauses cannot fail here, so WHOLE reduces to one piece and is reported with that note.",
+   "_what_a_failing_run_looks_like": "**Model and instrument lines (a FAILING run reads):** inlet flow above 1.02 Q0; an outlet below -0.02 Q0; clot speed above 2 v_bar on body cells; J_min at or below 0.76; a NaN; the banner off 49.917 / 29.807 Pa; G1 residuals above 1e-10; `wallTensionMax` above 0 or `wallPiJump` above 1e-12; more than 648 steps to 4.4 ms or 4972 to 0.0484 s. **New for this case:** `DgShell` above 0.02 on any step (section 3b); any stretch-branch `PHASE_CLOT_S23_EVENT` line; `newlyRupturedBulk` (.C L4813; any branch, content at least half the reference) above 0 on any step; a body cell holding `ruptured` at or above the torn threshold 0.5588 at a full write (the body's largest `ruptured` is reported without a gate: broken content from the halo is transported, and in MCA_S29 every body cell holds a value above 0, down to 3e-113); any `PHASE_CLOT_DETACHMENT` line; a body cell with a largest isochoric stretch above 2.24 or a least one below 0.20 (outside the range the skeleton law was fitted on: unconfined compression to 75-80%, source 128) is reported as OUTSIDE THE LAW'S RANGE, and the verdict is then conditional.",
+   "_every_number_and_its_source": {
+    "inherited": "Every key is MCA_S29's (the card of run 20261118-000315) except: child_id, network_damage_onset_stretch, network_critical_stretch, Gc_j_m2, Gc_phys_j_m2, role, expectation, _what_a_failing_run_looks_like and this key.",
+    "network_damage_onset_stretch": "100 and network_critical_stretch 100.25: design 2026-11-18-case-mca-no-tearing section 3 (numerics 01). They pass the solver's three refusals (1 < onset < critical; build f106d2b5 .C L2239, L2260, L2272), keep the shipped difference 0.25 (so the progressive ceiling 0.1175 and the torn threshold 0.5588 stay as shipped), and a stretch of 100 cannot be reached (the run's largest was 1.663). A value near 1e300 is refused (sqr(lc), .C L4473). The generator's own rule: y_mm_rupture_stretch_refusal.",
+    "Gc_phys_j_m2": "554.7 J/m2 = 100 x the series' 5.547 (y_mm.material_phys): design section 3b. With it the phase-field damage Dg stays at or below 0.017 up to a stretch of 3.0 (0.0028 on MCA_S29's own H field); Gc enters the Dg equation only. The generator refuses a value below the series' (a lower Gc manufactures damage).",
+    "Gc_j_m2": "0.009187645833333334 = Gc_phys_j_m2 554.7 x stress ratio 0.0008518253109789077 x length ratio 0.01944444444444444 (y_mm_units L74; create_cases.y_mm_child_gc is the same product and the generator compares this value against it at 1e-12); MCA_S29's is 9.187645833333335e-05.",
+    "price_basis, child_cap_gib, wall_budget_h, end_time_s, write_schedule": "as MCA_S29's (the case design's section 5 prices 1900 to 2800 steps against the 8634-step upper bound, 4.32 of the 4.4 GiB cap, 9.72 h): not re-derived here.",
+    "launch": "BATCH 88 launch 3 (notebook LAUNCHES), after MCA_S29 on the fixed build (S33 design 7.4); the series' 8.0 GiB cap prices the whole series until the per-launch-set cap (case design section 4 item 6) is built."
    }
   },
   {

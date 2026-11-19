@@ -101,7 +101,7 @@ EXPECT_FIELD = {
 EXPECT_ALIASES = {
     "refIW": {"ruptureOverstretchedNetwork": 8},
     "refIOld": {"ruptureOverstretchedNetwork": 3},
-    "pIOldD74": {"ruptureOverstretchedNetwork": 2},
+    "pIOldD74": {"ruptureOverstretchedNetwork": 3},   # S33 2.1: + the reference reset's emptying key
     "refITransfer": {"ruptureOverstretchedNetwork": 5},
     "refIR": {"reportIntactReference": 11},
     "refILowI": {"solveContentComponents": 2},
@@ -192,7 +192,8 @@ RUP_TEAR = ('if(sC>0&&volTear&&pI[celli]==0){refITransfer-=refIW[celli]*vol[cell
             'deltaD=max(deltaD,mag(dAfter-dOld));')
 RUP_ALIAS = "scalarField&refIW=thetaNetRefIntact_.primitiveFieldRef();scalarrefITransfer=0;"
 RUP_TAIL = "thetaNetRefIntact_.correctBoundaryConditions();refITransferStep_+=refITransfer;"
-A1 = "if(volTear&&pI[celli]==0){if(!refW){refW=&thetaNetRef_.primitiveFieldRef();}(*refW)[celli]=theta;}"
+# S33 2.1: A1 is now the reference reset at every emptying of a dilated cell (and a volumetric firing)
+A1 = "if(refReset){if(!refW){refW=&thetaNetRef_.primitiveFieldRef();}(*refW)[celli]=theta;++nRefReset;}"
 GROWTH = ('thetaNetRef_+=thetaNew-thetaStar;thetaNetRef_.correctBoundaryConditions();'
           '{thetaNetRefIntact_+=thetaNew-thetaStar;thetaNetRefIntact_.correctBoundaryConditions();')
 DELETION = ('thetaNetRef_[celli]=0.0;{refITransferStep_-=thetaNetRefIntact_[celli]*mesh.V()[celli];'
@@ -341,6 +342,10 @@ MUTATIONS = (
     ("a law reads it in the growth's stress-free mixing (a)",
      "                const scalar r = r0[celli];\n",
      "                const scalar r = thetaNetRefIntact_[celli];\n", 0),
+    # S33 2.1: the reference reset (A1's successor) written nowhere, so the row order cannot be shown
+    ("the reference reset dropped (S33 2.1)",
+     "                        (*refW)[celli] = theta;\n                        ++nRefReset;\n",
+     "                        ++nRefReset;\n", 5),
     ("a transfer omitted: rupture (b)",
      "                    refIW[celli] = refIOld*((1.0 - dsNew)/(1.0 - ds));\n", "", 5),
     ("a transfer omitted: volumetric tear (b)",

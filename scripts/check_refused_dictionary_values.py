@@ -51,6 +51,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import generate_whole_matrix
+
 ROOT = Path(__file__).resolve().parent.parent
 SOLVER = (ROOT / "user-applications" / "phaseClotAxisymmetricFluid"
           / "phaseClotAxisymmetricFluid.C")
@@ -320,10 +323,9 @@ def generate(work):
     case = root / CASE.name
     shutil.copytree(CASE, case, ignore=shutil.ignore_patterns("runs", "__pycache__", ".*"))
     shutil.copytree(GATE, root / GATE.name, ignore=shutil.ignore_patterns("__pycache__"))
-    r = subprocess.run([sys.executable, "-B", "scripts/create_cases.py"], cwd=case,
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        raise SystemExit(f"generator exit {r.returncode}: {(r.stdout + r.stderr)[-800:]}")
+    rc, text, _sets = generate_whole_matrix.generate_whole(case, cwd=case)      # S33: in launch sets where the per-launch-set cap refuses an unfiltered launch
+    if rc != 0:
+        raise SystemExit(f"generator exit {rc}: {text[-800:]}")
     return case / "runs"
 
 

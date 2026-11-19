@@ -32,6 +32,10 @@ RICHARDSON (common): E = 2|X_S1 - X_S2|/|X_S2|; PASS <= 1.2e-2, INVESTIGATE (1.2
   C1  transient: |Vs|_w (from the fields, all three children); E against S2 at the start-up and contact marks; NOT MEASURED when
       |Vs_S2|_w = 0. And C1 binds >= 1 S1 step in each transient window ([t_s, t_s + 1 ms]; [t_c, t_c + 1 ms]): 0 binds is FAIL
       (the bound is inert). Without a t_c the contact window is NOT MEASURED.
+      S33 F3 (design 2026-11-18-S33 section 2.3): a bind is a step whose `binder` is `transient`. From S33 the label names the
+      argmin on every step and the end-of-step trim is its own key (`trim=`); before S33 a trimmed step read `writeAlign`
+      (2143 of 2162 steps on run 20261118-000315, up to 138 of them bound by the transient), so an S33 log counts those
+      steps and a pre-S33 log does not. No past verdict is re-scored.
   A gate NOT MEASURED at every one of its marks reads INCONCLUSIVE (R1): not a pass; S26.1 is not verified while P1 or C1 is.
   NOT DISCRIMINATING (section 5): P1 (C1) discriminates only if E(S3 vs S2) >= 1e-2 at some mark where the gate is MEASURED and
       S3 wrote. Reported per mark group; under the S3 fallback (R5) the contact group is UNTESTED (S3 fallback), never a pass.
@@ -801,6 +805,14 @@ def self_test() -> int:
         expect("planted: S1 |Vs| 3% low -> C1 FAIL", score(card, mk("S1slow", vs_gain=0.97), c2, c3)["gates"]["C1"] == "FAIL")
         rr = score(card, mk("S1inert", binder_fn=lambda k, t: "max"), c2, c3)
         expect("planted: C1 binds 0 steps -> C1 FAIL (inert)", rr["gates"]["C1"] == "FAIL" and rr["C1_binds"]["start-up"] == 0, rr["C1_binds"])
+        # S33 F3: the transient steps trimmed at the end of the step. The S33 label (argmin, then trim=) counts them; the
+        # pre-S33 label (writeAlign on a trimmed step) hides them and C1 reads inert.
+        rt = score(card, mk("S1trim", binder_fn=lambda k, t: "transient trim=0.98" if k in (2, 32) else "max trim=0.98"), c2, c3)
+        expect("S33: transient steps trimmed at the step's end still bind C1 (binder names the argmin, trim= after it)",
+               rt["gates"]["C1"] == "PASS" and rt["C1_binds"]["start-up"] == 1, (rt["gates"]["C1"], rt["C1_binds"]))
+        rw = score(card, mk("S1writeAlign", binder_fn=lambda k, t: "writeAlign"), c2, c3)
+        expect("planted: the pre-S33 label (writeAlign on every trimmed step) -> C1 FAIL (inert)",
+               rw["gates"]["C1"] == "FAIL" and rw["C1_binds"]["start-up"] == 0, rw["C1_binds"])
         expect("planted: 100 S1 steps against a prediction of 60 -> speed FAIL",
                score(card, mk("S1long", steps=_steps_from([3e-5] * 100)), c2, c3)["gates"]["speed"] == "FAIL")
         bad = list(S1steps)

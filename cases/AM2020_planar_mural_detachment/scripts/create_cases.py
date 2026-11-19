@@ -208,6 +208,10 @@ def verify_linear_solvers_exist(
     # S10: the deposited reference content. Added in the same edit as the
     # field, which is the step `shell` and `be` each missed.
     required += ["thetaNetRef"]
+    # S33 F2: the damage history H, transported with the content. Its absence
+    # is a FatalIOError at the first H solve (design 2026-11-18-S33 2.2); the
+    # entry is in the template, and a template that loses it is refused here.
+    required.append("H")
     # S14: the rupture label, solved only under network_rupture
     # criticalStretch -- added in the same edit as the field, the step
     # `shell` and `be` each missed.
@@ -1158,6 +1162,21 @@ def series_plasma_write(case: Path, series: dict) -> None:
     replace_entry(case / "constant" / "physicalProperties", "nu", repr(float(series["nu_m2_s"])))
 
 
+PORE_DIMS = "[0 2 -1 0 0 0 0]"
+
+
+def props_write_pore_viscosity(props: Path, series: dict, fixed: dict) -> None:
+    """S33 F4 (design 2026-11-18-S33-fixes-release section 2.5, DECISIONS D4/D6). The Darcy drag's viscosity is the PORE fluid's: the solver reads a REQUIRED `nuPore`
+    (dimensioned like nu; no default, so a missing key stops the run at construction) beside nu. Written from the series' recorded `nu_pore_m2_s` (material_fixed's for a series
+    that declares no plasma), directly after the nu line of the template, which does not carry it (the template is the smoke case's and is shared). nu is untouched: the momentum
+    equation, the shear diagnostics and the dtKV bounds read it."""
+    text = props.read_text()
+    updated, count = re.subn(r"(?m)^(nu\s+\[[^\]]+\]\s+[^;]+;\n)", lambda m: f"{m.group(1)}nuPore {PORE_DIMS} {float(series.get('nu_pore_m2_s', fixed['nu_pore_m2_s']))!r};\n", text, count=1)
+    if count != 1 or len(re.findall(r"(?m)^\s*nuPore\s", updated)) != 1:
+        raise ValueError(f"{props}: expected the template's one nu line and no nuPore before it is written")
+    props.write_text(updated)
+
+
 def series_plasma_readback(case: Path, props: Path, child: dict, series: dict, fixed: dict) -> None:
     """OI-76, for EVERY child: nu in physicalProperties, nu in phaseClotProperties and rho in phaseClotProperties are read back from
     the WRITTEN files and must equal the series' declared plasma (or material_fixed's where the series declares none): the two
@@ -1173,6 +1192,16 @@ def series_plasma_readback(case: Path, props: Path, child: dict, series: dict, f
                          f"drag reads phaseClotProperties).")
     if _scalar_entry(props, "rho", cid) != want_rho:
         raise ValueError(f"{cid}: rho is {_scalar_entry(props, 'rho', cid)!r} in phaseClotProperties; the series says {want_rho!r}.")
+    # S33 F4: nuPore, the drag's viscosity. Written once in phaseClotProperties (the solver's required lookup), dimensioned like nu, equal to the series' RECORDED pore value (material_fixed's where the series
+    # declares none); and absent from physicalProperties, where nothing reads it (the viscosity model reads nu only), so a key put there would be silently inert and the drag would run on a default of nobody's choosing.
+    want_pore = float(series.get("nu_pore_m2_s", fixed["nu_pore_m2_s"]))
+    if re.search(r"(?m)^\s*nuPore\b", re.sub(r"//[^\n]*", "", phys.read_text())):
+        raise ValueError(f"{cid}: physicalProperties holds nuPore: the viscosity model reads nu only, so the key would be silently inert; the pore viscosity belongs in phaseClotProperties.")
+    got_pore = _scalar_entry(props, "nuPore", cid)
+    if got_pore != want_pore:
+        raise ValueError(f"{cid}: nuPore is {got_pore!r} in phaseClotProperties; the series' recorded pore viscosity is {want_pore!r} (nu is {nu_props!r}: the drag's viscosity is the pore fluid's, S33 F4).")
+    if not re.search(r"(?m)^nuPore \[0 2 -1 0 0 0 0\] ", props.read_text()):      # a literal, not PORE_DIMS: the read-back must not share the writer's constant
+        raise ValueError(f"{cid}: nuPore is not written as a dimensioned scalar [0 2 -1 0 0 0 0] (m2/s), as the solver's lookup reads it.")
 
 
 def s23_build_refusal(child: dict) -> None:
@@ -1436,19 +1465,33 @@ def release_core_exempt_refusal(child: dict, series: dict) -> None:
 def series_plasma_refusal(name: str, series: dict) -> None:
     """Series-level plasma (red team 05 #1): rho_kg_m3 and nu_m2_s together,
     positive and finite, or neither (then material_fixed, byte for byte)."""
-    keys = [k for k in ("rho_kg_m3", "nu_m2_s") if k in series]
+    keys = [k for k in ("rho_kg_m3", "nu_m2_s", "nu_pore_m2_s") if k in series]
     if not keys:
         return
-    if len(keys) != 2:
+    if len(keys) != 3:
         raise ValueError(
             f"series {name}: declares {keys[0]} without its pair; a plasma is "
-            f"a density AND a kinematic viscosity, and half of one would run "
-            f"the other at the main case's value.")
+            f"a density AND a kinematic viscosity AND the viscosity of its pore fluid (nu_pore_m2_s, S33 F4), and part of one would run "
+            f"the rest at the main case's value.")
     for k in keys:
         v = series[k]
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not (
                 v > 0 and math.isfinite(v)):
             raise ValueError(f"series {name}: {k} {v!r} must be a positive number.")
+    # S33 F4 scope (design section 2.5): only the Y series (the ones with a y_mm block, whose pore viscosity y_mm_series_refusal compares with the derivation) take a pore fluid that is not their nu;
+    # every other series keeps its drag, so its RECORDED pore value is its nu.
+    if "y_mm" not in series and series["nu_pore_m2_s"] != series["nu_m2_s"]:
+        raise ValueError(f"series {name}: nu_pore_m2_s {series['nu_pore_m2_s']!r} differs from nu_m2_s {series['nu_m2_s']!r}; only a Y series (with a y_mm block) has a pore viscosity of its own, every other series keeps its drag "
+                         f"(S33 design section 2.5: its recorded value is its nu).")
+
+
+def fixed_pore_refusal(fixed: dict) -> None:
+    """material_fixed's pore viscosity (the series that declare no plasma): present, positive and finite, and its RECORDED value, the fixed nu (those series keep their drag, S33 design section 2.5)."""
+    v = fixed.get("nu_pore_m2_s")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not (v > 0 and math.isfinite(v)):
+        raise ValueError(f"material_fixed: nu_pore_m2_s {v!r} must be a positive number (the solver's nuPore has no default).")
+    if v != fixed["nu_m2_s"]:
+        raise ValueError(f"material_fixed: nu_pore_m2_s {v!r} differs from nu_m2_s {fixed['nu_m2_s']!r}; the series that declare no plasma keep their drag (S33 design section 2.5).")
 
 
 def xu_series_refusal(child: dict, series: dict, cohesive_bound: float) -> None:
@@ -1867,13 +1910,57 @@ RESTART_PROBE_FREE = {"child_id", "role", "expectation", "stop_after_step", "wal
 RESTART_PROBE_MIN_STEPS = 50          # the pass rule (R5') compares steps 2-10 with steps 41-50; fewer steps have no second window
 RESTART_PROBE_WALL_BUDGET_MAX_H = 1.0  # S32 probes (docket 20261116-2150-case-s32-restart-probes, ruling 4): the build's cost per step is not known; 75 steps at the old run's 23.12 s/step (the slower window) is 0.48 h, 2x the old rate is 0.96 h. Probes only; every other dry-run child keeps S25_RT1_WALL_BUDGET_MAX_H
 
+# S33 (case design 2026-11-18 section 4 item 2): a restart that differs from its source in a DECLARED way. `restart_kind` names it; with no kind, everything above is today's, byte for byte.
+# step_halved: the child may differ from its source in exactly three keys (max_co, max_delta_t_s, be_accuracy_epsilon: restart_driver.py masks controlDict maxCo and maxDeltaT and
+# phaseClotProperties beAccuracyEpsilon), none larger than the source's and at least one smaller; its wall backstop is 1.5 h (two start-ups and up to 220 steps at the Xeon's 16 s).
+RESTART_KIND_KEY = "restart_kind"
+RESTART_KINDS = {"step_halved": {"keys": ("max_co", "max_delta_t_s", "be_accuracy_epsilon"), "wall_budget_max_h": 1.5}}
+
+
+def restart_probe_wall_max_h(child: dict) -> float:
+    """The wall backstop cap of a restart probe: 1.0 h, or its kind's (step_halved 1.5 h)."""
+    return RESTART_KINDS.get(child.get(RESTART_KIND_KEY), {}).get("wall_budget_max_h", RESTART_PROBE_WALL_BUDGET_MAX_H)
+
+
+def _effective_step_key(child: dict, series: dict, key: str):
+    """The value a child's dictionary gets for one of the three step keys: its own, else the series' (be_accuracy_epsilon has no series value: None = not written)."""
+    return child[key] if key in child else series.get(key)
+
+
+def restart_kind_refusal(child: dict, series: dict, src: dict) -> None:
+    """restart_kind on a restart probe (restart_probe_refusal calls it once the probe's own keys hold): a known kind; each named step key a positive number, none above the source's effective value and
+    at least one below it (a kind that declares a difference and has none would be silently inert); be_accuracy_epsilon named by the source too (restart_driver.py masks a key present once in both
+    dictionaries, and an entry present in one only is a difference it cannot excuse)."""
+    cid, kind = child["child_id"], child.get(RESTART_KIND_KEY)
+    if kind not in RESTART_KINDS:
+        raise ValueError(f"{cid}: restart_kind {kind!r} must be one of {sorted(RESTART_KINDS)}")
+    lower = []
+    for key in RESTART_KINDS[kind]["keys"]:
+        mine, theirs = _effective_step_key(child, series, key), _effective_step_key(src, series, key)
+        if key in child and (not _is_number(child[key]) or not math.isfinite(child[key]) or not child[key] > 0):
+            raise ValueError(f"{cid}: {key} {child[key]!r} must be a positive number")
+        if key == "be_accuracy_epsilon" and (mine is None) != (theirs is None):
+            raise ValueError(f"{cid}: be_accuracy_epsilon is named by the child or by its source {src['child_id']}, not by both: the dictionaries would differ by an entry the restart cannot excuse")
+        if mine is None:
+            continue
+        if mine > theirs:
+            raise ValueError(f"{cid}: {key} {mine!r} is larger than its source's {theirs!r}: a step_halved restart may only lower the step keys")
+        if mine < theirs:
+            lower.append(key)
+    if not lower:
+        raise ValueError(f"{cid}: restart_kind {kind} names no step key below its source's (max_co, max_delta_t_s, be_accuracy_epsilon): the kind would be silently inert")
+
 
 def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
     """Every way a restart probe's keys could be inert, partial, or not a probe of the child they name. Applied to EVERY child: the keys are refused where nothing would read them."""
     named = [k for k in RESTART_PROBE_KEYS if k in child]
     if not named:
+        if RESTART_KIND_KEY in child:
+            raise ValueError(f"{child['child_id']}: {RESTART_KIND_KEY} is read only by a restart probe ({', '.join(RESTART_PROBE_KEYS)}); here it would be silently inert")
         return
     cid = child["child_id"]
+    if RESTART_KIND_KEY in child and child[RESTART_KIND_KEY] not in RESTART_KINDS:
+        raise ValueError(f"{cid}: restart_kind {child[RESTART_KIND_KEY]!r} must be one of {sorted(RESTART_KINDS)}")
     if child["series"] not in Y_WIDE_SERIES:
         raise ValueError(f"{cid}: {', '.join(named)} is read only by the wide series {', '.join(Y_WIDE_SERIES)} (restart_driver.py / the wide pricing); here it would be silently inert")
     if len(named) != len(RESTART_PROBE_KEYS):
@@ -1891,11 +1978,20 @@ def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
         raise ValueError(f"{cid}: restart_source_child {src_id!r} must be another child_id of the same series")
     if "stop_after_step" in src or any(k in src for k in RESTART_PROBE_KEYS) or (src.get("clot_override") or {}).get("shape") == "none":
         raise ValueError(f"{cid}: restart_source_child {src_id} is itself a dry-run, gate or probe child; a probe restarts a production (clot) child's state")
-    if _is_number(child.get("wall_budget_h")) and not 0 < child["wall_budget_h"] <= RESTART_PROBE_WALL_BUDGET_MAX_H:
-        raise ValueError(f"{cid}: a restart probe needs wall_budget_h in (0, {RESTART_PROBE_WALL_BUDGET_MAX_H}] h (the backstop of a few steps; got {child['wall_budget_h']!r})")
-    diff = sorted(k for k in set(child) | set(src) if k not in RESTART_PROBE_FREE and not k.startswith("_") and child.get(k, _MISSING) != src.get(k, _MISSING))
+    wall_max = restart_probe_wall_max_h(child)
+    if _is_number(child.get("wall_budget_h")) and not 0 < child["wall_budget_h"] <= wall_max:
+        raise ValueError(f"{cid}: a restart probe needs wall_budget_h in (0, {wall_max}] h (the backstop of a few steps; got {child['wall_budget_h']!r})")
+    free = RESTART_PROBE_FREE | {RESTART_KIND_KEY}
+    if RESTART_KIND_KEY in child:
+        restart_kind_refusal(child, series, src)
+        free = free | set(RESTART_KINDS[child[RESTART_KIND_KEY]]["keys"])
+    elif any(k in child for k in ("max_co",)):
+        raise ValueError(f"{cid}: max_co is read by a restart probe only under restart_kind (step_halved); a probe carries its source's physics unchanged")
+    if RESTART_KIND_KEY in src:
+        raise ValueError(f"{cid}: restart_source_child {src_id} is itself a restart_kind child")
+    diff = sorted(k for k in set(child) | set(src) if k not in free and not k.startswith("_") and child.get(k, _MISSING) != src.get(k, _MISSING))
     if diff:
-        raise ValueError(f"{cid}: differs from its source {src_id} in {diff}; a restart probe carries the source's physics unchanged (it may differ only in {sorted(RESTART_PROBE_FREE - {'child_id'})} "
+        raise ValueError(f"{cid}: differs from its source {src_id} in {diff}; a restart probe carries the source's physics unchanged (it may differ only in {sorted(free - {'child_id'})} "
                          f"and underscore notes), or restart_driver.py would refuse the restart, or the probe would not test the source's state")
 
 
@@ -2866,7 +2962,8 @@ Y_MM_LT_CAP_GIB = {"y_mm": 4.0, "y_mca": 4.4, "y_mcu": 4.45}    # y_mcu: 4.45 (d
 WIDE_MOVIE_REQUIRED = ("q", "thetaC", "thetaH", "Vs", "U", "p", "clotDrag", "poroPerm", "Gfield")      # design section 6: the renderer's set (+ Gfield) and the scorer's
 WIDE_ZONE_FLUX_OBJECTS = ("outletFlux1", "outletFlux2")                                                  # surfaceFieldValue orientedSum(phi) on the plane faceZone of daughter 1 / 2
 # The 55 field files the solver writes (the B84/B85 full write); a write set naming anything else would be silently empty (writeObjects autoWrite writes only what the solver writes).
-WIDE_SOLVER_FIELDS = ("Dg", "Gcfield", "Gfield", "H", "NP", "U", "Us", "Vn", "Vs", "Wp", "adhesionEnhancement", "adhesionSpeed", "adhesionSpeedEff", "be", "bondHold", "clotDrag",
+# S33 F3: the derived bulk content is written as NPbulk (it was NP, which collides with nP on a case-insensitive disk).
+WIDE_SOLVER_FIELDS = ("Dg", "Gcfield", "Gfield", "H", "NPbulk", "U", "Us", "Vn", "Vs", "Wp", "adhesionEnhancement", "adhesionSpeed", "adhesionSpeedEff", "be", "bondHold", "clotDrag",
                       "clotPenalty", "deltaTheta", "e", "epsP", "interfaceDelta", "nP", "p", "pendingAxis", "pendingB", "pendingPressure", "pendingStretch", "phaseGradient",
                       "phaseNormal", "phi", "phiFluidOwn", "phiSkel", "phiSkelOwn", "plateletLossCoeff", "poroPerm", "q", "released", "ruptured", "shearPa", "shearRate", "shell",
                       "sigmaElastic", "skelElasticForce", "skelPressForce", "thetaBroken", "thetaC", "thetaH", "thetaIntact", "thetaNetRef", "thetaNetRefIntact", "thetaPending",
@@ -3288,15 +3385,16 @@ def y_wide_write_plan(child: dict, series: dict, cells: int) -> dict:
     return plan
 
 
-def y_wide_batch_refusal(controls: dict) -> None:
-    """The CE's cap: at most output.child_cap_gib GiB per child and output.batch_cap_gib GiB for the whole wide series, priced on the generated mesh's cell count."""
+def y_wide_batch_refusal(controls: dict) -> dict:
+    """The CE's per-child cap: at most output.child_cap_gib GiB per child, priced on the generated mesh's cell count, with the structural refusals first. Returns {child_id: priced bytes} of every
+    wide-series child: the batch cap is NOT checked here but per launch set (y_wide_launch_refusal, S33 case design 2026-11-18 section 4 item 6, ruling D3), once the filter words are read."""
+    prices = {}
     for name in Y_WIDE_SERIES:
         series = controls["series"].get(name)
         if series is None:
             continue
         o = series["y_gate"]["wide"]["output"]
         cells = series["y_gate"]["mesh"]["counts"]["nCells"]
-        total = 0.0
         for c in controls["children"]:
             if c["series"] != name:
                 continue
@@ -3306,12 +3404,29 @@ def y_wide_batch_refusal(controls: dict) -> None:
             else:
                 y_wide_child_refusal(c, series)       # the structural and interval refusals FIRST: an interval that locks dt must be refused as such, not as a size
                 b = y_wide_price(c, series, cells)["bytes"]
-            total += b
+            prices[c["child_id"]] = b
             cap = _wide_child_cap(c, o)
             if b > cap * GIB:
                 raise ValueError(f"{c['child_id']}: writes {b / GIB:.3f} GiB on its schedule at {cells} cells, over the {cap} GiB per-child cap (design BATCH 86 section 6)")
+    return prices
+
+
+def y_wide_launch_refusal(controls: dict, prices: dict, selected: list, only: list) -> None:
+    """The CE's batch cap, per LAUNCH SET (S33 case design 2026-11-18 section 4 item 6, ruling D3): output.batch_cap_gib GiB for the children of a wide series that this run generates (`selected`, the
+    command-line filter words = one entry of the notebook's LAUNCHES). With NO filter every child is selected, so the whole series is priced and an unfiltered launch is refused exactly as before; the
+    cap no longer bounds the series' total on Drive. `prices` is y_wide_batch_refusal's."""
+    for name in Y_WIDE_SERIES:
+        series = controls["series"].get(name)
+        if series is None:
+            continue
+        o = series["y_gate"]["wide"]["output"]
+        cells = series["y_gate"]["mesh"]["counts"]["nCells"]
+        ids = [c["child_id"] for c in selected if c["series"] == name]
+        total = sum(prices[i] for i in ids)
         if total > o["batch_cap_gib"] * GIB:
-            raise ValueError(f"series {name}: its children write {total / GIB:.3f} GiB together at {cells} cells, over the {o['batch_cap_gib']} GiB batch cap (design BATCH 86 section 6)")
+            scope = f"the launch set {only} writes" if only else "its children write"
+            raise ValueError(f"series {name}: {scope} {total / GIB:.3f} GiB together at {cells} cells ({len(ids)} children), over the {o['batch_cap_gib']} GiB batch cap "
+                             f"(per launch set: name the launch's children on the command line; with no filter the whole series is priced)")
 
 
 def y_wide_child_refusal(child: dict, series: dict) -> None:
@@ -3334,7 +3449,7 @@ def y_wide_child_refusal(child: dict, series: dict) -> None:
     if dry:
         if not _plain_int(child["stop_after_step"]) or child["stop_after_step"] < 1:
             raise ValueError(f"{cid}: stop_after_step {child['stop_after_step']!r} must be an integer >= 1 (the dry-run child stops after that many steps)")
-        wall_max = RESTART_PROBE_WALL_BUDGET_MAX_H if "restart_source_child" in child else S25_RT1_WALL_BUDGET_MAX_H     # a restart probe's own cap (restart_probe_refusal holds the same number)
+        wall_max = restart_probe_wall_max_h(child) if "restart_source_child" in child else S25_RT1_WALL_BUDGET_MAX_H     # a restart probe's own cap (restart_probe_refusal holds the same number; its kind's when it names one)
         if isinstance(wh, bool) or not isinstance(wh, (int, float)) or not 0 < wh <= wall_max:
             raise ValueError(f"{cid}: a dry-run wide child needs wall_budget_h in (0, {wall_max}] h (the backstop; got {wh!r})")
         if "price_basis" in child:
@@ -3727,24 +3842,56 @@ def y_gate_controldict_apply(control: Path, child_id: str, child: dict, series: 
 Y_MM_BLOCK_KEYS = ("units", "drive", "material_phys", "momentum_scheme", "permeability_floor_m2", "mesh_lengthening")
 Y_MM_UNITS_KEYS = ("D0_phys_m", "v_bar_phys_m_s", "D0_sim_m", "v_bar_sim_m_s", "rho_phys_kg_m3", "rho_sim_kg_m3", "mu_phys_pa_s", "depth_sim_m", "clot_length_phys_m")
 Y_MM_DRIVE_KEYS = ("P_star_phys_pa", "dP_dom_phys_pa", "dynamic_head_phys_pa")
-Y_MM_MATERIAL_KEYS = ("G0_phys_pa", "E1_phys_pa", "E2_phys_pa", "k_phys_m2", "Gc_phys_j_m2", "tau_v_phys_s", "network_release_phys_s")
+Y_MM_MATERIAL_KEYS = ("G0_phys_pa", "E1_phys_pa", "E2_phys_pa", "k_phys_m2", "Gc_phys_j_m2", "tau_v_phys_s", "network_release_phys_s", "mu_pore_phys_pa_s")
 Y_MM_LENGTHENING_KEYS = ("source_blockMeshDict", "source_blockMeshDict_sha256", "parent_D0", "outlet_extra_D0")
 Y_MM_ROLES = ("steady", "gate", "lt")
 # The dimensionless clot numbers of the LT law and the rupture stretches (design section 2 rows D1 D2 kappa, lambda_c / damage onset: physics 07 #3 and #4; sources 62 p1765, 54 p6). They
 # are not scaled by the unit map, so they are held here ONCE and every gate / lt child is compared with them.
-Y_MM_DIMENSIONLESS = {"D1": 0.188, "D2": 0.261, "kappa": 0.98, "network_critical_stretch": 1.55, "network_damage_onset_stretch": 1.30}
+Y_MM_DIMENSIONLESS = {"D1": 0.188, "D2": 0.261, "kappa": 0.98}
+# OI-123 (S33 case design 4.1): the two rupture stretches are no longer pinned to 1.55 / 1.30; a gate or lt child holds the SOLVER'S OWN rule (y_mm_rupture_stretch_refusal).
 # A stock SIMPLE iteration prints about twelve 80-100 byte lines; NOT MEASURED (no returned stock-solver run of this case exists): used only to price MM_STEADY's log.
 Y_MM_STEADY_LOG_BYTES_PER_ITERATION = 2000
 Y_MM_SEED_KEY = "mm_seed_child"
 Y_MM_STEADY_KEYS = ("series", "child_id", "mm_role", "steady", "role", "expectation", "_what_a_failing_run_looks_like", "_every_number_and_its_source")
 # the controls keys of a clot-solver child that carry the design's section 2 material, each against the units module's derivation (key -> derived key)
-Y_MM_MATERIAL_MAP = (("k0p_m2", "k_sim_m2"), ("Gc_j_m2", "Gc_sim_j_m2"), ("time_scale", "time_ratio"))
+Y_MM_MATERIAL_MAP = (("k0p_m2", "k_sim_m2"), ("time_scale", "time_ratio"))     # Gc_j_m2 is compared with the CHILD's own derivation (y_mm_child_gc)
+# the keys by which an lt child may differ from its gate besides the free keys of y_mm_pairs_refusal (S33 case design 4.1): the two rupture stretches and the toughness (physical, and its case-unit derivation)
+Y_MM_LT_CLOT_KEYS = frozenset({"network_critical_stretch", "network_damage_onset_stretch", "Gc_phys_j_m2", "Gc_j_m2"})
 
 
 def y_mm_derived(series: dict) -> dict:
     """Every derived number of the series (units map, P, R, material in simulation units) from its `y_mm` block: scripts/y_gate/y_mm_units.derive. Pure arithmetic."""
     import y_mm_units
     return y_mm_units.derive(series["y_mm"])
+
+
+def y_mm_child_gc(child: dict, series: dict, d: dict) -> float:
+    """The child's fracture energy in case units: the series' derivation, or, for an lt child that names `Gc_phys_j_m2`, that value times the SERIES' own ratios (the formula of y_mm_units.derive, the
+    same stress and length ratios). Never below the series' value: a lower Gc manufactures damage (the refusal at `Gc_j_m2 is not None` in main()). A gate has no clot, so the key is refused there."""
+    cid = child["child_id"]
+    if "Gc_phys_j_m2" not in child:
+        return d["Gc_sim_j_m2"]
+    if child.get("mm_role") != "lt":
+        raise ValueError(f"{cid}: Gc_phys_j_m2 is read only for an lt (clot) child; the gate has no clot and the key would be silently inert")
+    g = child["Gc_phys_j_m2"]
+    base = series["y_mm"]["material_phys"]["Gc_phys_j_m2"]
+    if not _is_number(g) or not math.isfinite(g) or g < base:
+        raise ValueError(f"{cid}: Gc_phys_j_m2 {g!r} must be a finite number not below the series' {base!r} J/m2 (a lower Gc manufactures damage: the series' physiological value is the floor)")
+    return g * d["stress_ratio"] * d["length_ratio"]
+
+
+def y_mm_rupture_stretch_refusal(cid: str, onset, critical) -> None:
+    """The solver's own rule for the two stretches (phaseClotAxisymmetricFluid.C, the damage-law refusals: lc > 1, lf > 1, lc > lf), no other: 1 < onset < critical, both finite numbers. The rule's
+    arithmetic must also be representable: pow3(lc) * theta (the tear test) and sqr(lc) (transferB1) overflow beyond lc about 1e102 / 1e154, so the cube is checked (a 1e300 stretch is refused)."""
+    for what, v in (("network_damage_onset_stretch", onset), ("network_critical_stretch", critical)):
+        if not _is_number(v) or not math.isfinite(v) or not v > 1:
+            raise ValueError(f"{cid}: {what} {v!r} must be a finite number above 1 (the solver refuses a stretch at or below 1)")
+    if not critical > onset:
+        raise ValueError(f"{cid}: network_critical_stretch {critical!r} must exceed network_damage_onset_stretch {onset!r} (the solver refuses it: the progressive law needs lc > lf)")
+    try:
+        critical ** 3
+    except OverflowError:
+        raise ValueError(f"{cid}: network_critical_stretch {critical!r}: its cube (the tear test's pow3(lc)) is not representable") from None
 
 
 def _y_mm_close(a, b, what: str, rel: float = 1e-12) -> None:
@@ -3780,6 +3927,7 @@ def y_mm_series_refusal(name: str, series: dict) -> None:
     y_mm_units.check_design(d, y_mm_units.SERIES_DESIGN[name])   # every number the series' design prints (section 2) reproduced to its printed digits
     u = b["units"]
     _y_mm_close(series.get("nu_m2_s"), d["nu_sim_m2_s"], f"series {name}: nu_m2_s")
+    _y_mm_close(series.get("nu_pore_m2_s"), d["nu_pore_sim_m2_s"], f"series {name}: nu_pore_m2_s")     # S33 F4: the pore fluid's (plasma 1.30 mPa s), not the blood's nu_m2_s
     _y_mm_close(series.get("rho_kg_m3"), u["rho_sim_kg_m3"], f"series {name}: rho_kg_m3")
     y = series["y_gate"]
     _y_mm_close(y["geometry_sim"]["D0_m"], u["D0_sim_m"], f"series {name}: y_gate.geometry_sim.D0_m", 1e-9)
@@ -3827,23 +3975,28 @@ def y_mm_pairs_refusal(controls: dict) -> None:
         if not kids:
             continue
         by_role = {}
+        lts = []
         for c in kids:
             r = c.get("mm_role")
-            if r not in Y_MM_ROLES or r in by_role:
-                raise ValueError(f"{c['child_id']}: mm_role {r!r} must be one of {Y_MM_ROLES}, once per series (got {sorted(by_role)} before it)")
-            by_role[r] = c
+            if r not in Y_MM_ROLES or (r in by_role and r != "lt"):      # S33 (D1, 2026-11-18): a series may hold more than one clot (lt) child; the steady and the gate stay once
+                raise ValueError(f"{c['child_id']}: mm_role {r!r} must be one of {Y_MM_ROLES}, steady and gate once per series, lt once or more (got {sorted(by_role)} before it)")
+            by_role.setdefault(r, c)
+            if r == "lt":
+                lts.append(c)
         if sorted(by_role) != sorted(Y_MM_ROLES):
             raise ValueError(f"series {name}: the children hold the roles {sorted(by_role)}, the series is exactly {sorted(Y_MM_ROLES)}")
         if Y_MM_SEED_KEY in by_role["steady"]:
             raise ValueError(f"{by_role['steady']['child_id']}: the steady child starts from nothing; {Y_MM_SEED_KEY} would be silently inert")
         for role, src in (("gate", "steady"), ("lt", "gate")):
-            if by_role[role].get(Y_MM_SEED_KEY) != by_role[src]["child_id"]:
-                raise ValueError(f"{by_role[role]['child_id']}: {Y_MM_SEED_KEY} {by_role[role].get(Y_MM_SEED_KEY)!r} must be the {src} child {by_role[src]['child_id']!r} (design Amendment 2.1 #5)")
+            for cc_ in (lts if role == "lt" else [by_role[role]]):
+                if cc_.get(Y_MM_SEED_KEY) != by_role[src]["child_id"]:
+                    raise ValueError(f"{cc_['child_id']}: {Y_MM_SEED_KEY} {cc_.get(Y_MM_SEED_KEY)!r} must be the {src} child {by_role[src]['child_id']!r} (design Amendment 2.1 #5)")
         free = {"child_id", "mm_role", Y_MM_SEED_KEY, "role", "expectation", "end_time_s", "write_interval_s", "write_schedule", "wall_budget_h", "price_basis", "clot_override", WIDE_CHILD_CAP_KEY}   # the cap is an output-size key, not physics
-        a, g = by_role["lt"], by_role["gate"]
-        diff = sorted(k for k in (set(a) | set(g)) if not k.startswith("_") and k not in free and a.get(k) != g.get(k))
-        if diff:
-            raise ValueError(f"{a['child_id']} differs from its gate {g['child_id']} in {diff}: the clot child is the gate with a clot (every physics key equal, so that the state it starts from was made by the same dictionaries)")
+        g = by_role["gate"]
+        for a in lts:        # S33: each clot child differs from its gate only in the free keys plus the two rupture stretches and the toughness (Gc_phys_j_m2 and its derived Gc_j_m2, checked in y_mm_child_refusal)
+            diff = sorted(k for k in (set(a) | set(g)) if not k.startswith("_") and k not in free and k not in Y_MM_LT_CLOT_KEYS and a.get(k) != g.get(k))
+            if diff:
+                raise ValueError(f"{a['child_id']} differs from its gate {g['child_id']} in {diff}: the clot child is the gate with a clot (every physics key equal but the two rupture stretches and the toughness, so that the state it starts from was made by the same dictionaries)")
 
 
 def y_mm_child_refusal(child: dict, series: dict) -> None:
@@ -3874,6 +4027,7 @@ def y_mm_child_refusal(child: dict, series: dict) -> None:
         raise ValueError(f"{cid}: skeleton_law {child.get('skeleton_law')!r} must be {S25_LT} (the LT law of source 128, design section 2)")
     for ck, dk in Y_MM_MATERIAL_MAP:
         _y_mm_close(child.get(ck), d[dk], f"{cid}: {ck}")
+    _y_mm_close(child.get("Gc_j_m2"), y_mm_child_gc(child, series, d), f"{cid}: Gc_j_m2 (the child's own derivation: the series' Gc_phys_j_m2, or the child's, times the series' stress and length ratios)")
     _y_mm_close(child.get("tau_v_s"), series["y_mm"]["material_phys"]["tau_v_phys_s"], f"{cid}: tau_v_s (physical seconds; the dictionary carries tau x time_scale)")
     _y_mm_close(child.get("network_release_time_s"), series["y_mm"]["material_phys"]["network_release_phys_s"], f"{cid}: network_release_time_s (physical seconds)")
     c = child.get("skeleton_law_coeffs", {})
@@ -3882,8 +4036,7 @@ def y_mm_child_refusal(child: dict, series: dict) -> None:
     _y_mm_close(0.5 * c["E1_pa"], d["G0_sim_pa"], f"{cid}: G = E1/2 (the solver refuses any other G)")
     for k in ("D1", "D2", "kappa"):
         _y_mm_close(c.get(k), Y_MM_DIMENSIONLESS[k], f"{cid}: skeleton_law_coeffs.{k}")
-    for k in ("network_critical_stretch", "network_damage_onset_stretch"):
-        _y_mm_close(child.get(k), Y_MM_DIMENSIONLESS[k], f"{cid}: {k}")
+    y_mm_rupture_stretch_refusal(cid, child.get("network_damage_onset_stretch"), child.get("network_critical_stretch"))
 
 
 def y_mm_steady_child_refusal(child: dict, series: dict) -> None:
@@ -4001,18 +4154,18 @@ def y_mm_child_json(series: dict, d: dict, role: str, seed_child) -> dict:
 
 def y_mm_props_readback(props: Path, child: dict, series: dict) -> None:
     """The WRITTEN phaseClotProperties of a clot-solver child of the series against the units module's derivation: timeScale, networkViscosityTau, networkReleaseTime (the physical seconds x S_t),
-    permeabilityFloor (once), G, Gc, k0p, and nu / rho (series_plasma_readback holds those two). Read back from the file, not from the expressions that wrote it."""
+    permeabilityFloor (once), G, Gc, k0p, nuPore (S33 F4), and nu / rho (series_plasma_readback holds those two). Read back from the file, not from the expressions that wrote it."""
     cid = child["child_id"]
-    d = y_mm_derived(series)
+    d = dict(y_mm_derived(series), Gc_sim_j_m2=y_mm_child_gc(child, series, y_mm_derived(series)))      # Gc: the child's own derivation (S33 OI-123)
     text = re.sub(r"//[^\n]*", "", props.read_text())
 
     def one(key: str) -> float:
-        w = re.findall(rf"(?m)^\s*{key}\s+([^;\s]+)\s*;", text)
+        w = re.findall(rf"(?m)^\s*{key}\s+(?:\[[^\]]*\]\s+)?([^;\s]+)\s*;", text)
         if len(w) != 1:
             raise ValueError(f"{cid}: phaseClotProperties writes {key} {len(w)} times, not once")
         return float(w[0])
     for key, want in (("timeScale", d["time_ratio"]), ("networkViscosityTau", d["tau_v_written_s"]), ("networkReleaseTime", d["network_release_written_s"]),
-                      ("permeabilityFloor", float(series["y_mm"]["permeability_floor_m2"])), ("G", d["G0_sim_pa"]), ("Gc", d["Gc_sim_j_m2"]), ("k0p", d["k_sim_m2"])):
+                      ("permeabilityFloor", float(series["y_mm"]["permeability_floor_m2"])), ("G", d["G0_sim_pa"]), ("Gc", d["Gc_sim_j_m2"]), ("k0p", d["k_sim_m2"]), ("nuPore", d["nu_pore_sim_m2_s"])):
         _y_mm_close(one(key), want, f"{cid}: phaseClotProperties {key}", 1e-12)
 
 
@@ -4104,6 +4257,7 @@ def main() -> int:
     for _name, _spec in series_spec.items():
         series_plasma_refusal(_name, _spec)
         y_gate_series_refusal(_name, _spec)
+    fixed_pore_refusal(controls["material_fixed"])
     s25_pairs_refusal(controls)
     # S25 B76-RT: every child's RT-1 keys first (the specific refusals), then the registry that scores them.
     _children_by_id = {c["child_id"]: c for c in controls["children"]}
@@ -4114,7 +4268,7 @@ def main() -> int:
     y_rt_pairs_refusal(controls)
     y_plug_verdict_refusal(controls)
     y_mm_pairs_refusal(controls)           # Y_MM: one steady, one gate, one lt; the seeds; the lt equals the gate but for the clot, the run control and the schedule
-    y_wide_batch_refusal(controls)         # BATCH 86: the per-child and per-batch output caps, priced on the generated mesh's cell count
+    _wide_prices = y_wide_batch_refusal(controls)         # BATCH 86: the per-child output cap, priced on the generated mesh's cell count (the batch cap is per launch set: y_wide_launch_refusal, after the filter)
     for _c in controls["children"]:        # S28 R5: the restart probes, AFTER the wide child rules (a source's own defect is refused as itself, not as a probe that no longer equals it)
         restart_probe_refusal(_c, series_spec[_c["series"]], _children_by_id)
     wide_soft_parent_check(_children_by_id)     # design 2026-10-21-case-w281-soft.md: the soft child is W_281 with one variable
@@ -4404,6 +4558,7 @@ def main() -> int:
     if only:
         print(f"FILTERED RUN: {len(selected)} of {len(controls['children'])} "
               f"children, matching {only}")
+    y_wide_launch_refusal(controls, _wide_prices, selected, only)      # S33: the 8 GiB cap on this launch set, before anything is written
 
     RUNS.mkdir()
     matrix = []
@@ -5017,6 +5172,7 @@ def main() -> int:
             "fsiRelaxation": coupling["fsiRelaxation"],
         }.items():
             replace_entry(props, key, value)
+        props_write_pore_viscosity(props, series, fixed)      # S33 F4: the required `nuPore` beside nu (the template does not carry it)
 
 
         # CORE/SHELL MATERIAL. Off by default; when off the solver's blend is
@@ -5908,7 +6064,7 @@ def main() -> int:
         if series.get("adjust_time_step"):
             for key, value in {
                 "adjustTimeStep": "yes",
-                "maxCo": series["max_co"],
+                "maxCo": child.get("max_co", series["max_co"]),      # S33: per child, read only under restart_kind step_halved (restart_probe_refusal refuses it elsewhere on a probe)
                 # PER CHILD. Setting deltaT alone is not a time-step control:
                 # adjustTimeStep is on, so the solver climbs straight back to
                 # the Courant limit within a few steps and the "quarter step"
@@ -6306,7 +6462,7 @@ def main() -> int:
             # Leaving a dead field in matrix.json invites the next reader to
             # believe a two-stage run still happens.
             "adjust_time_step": bool(series.get("adjust_time_step")),
-            "max_co": series.get("max_co"),
+            "max_co": child.get("max_co", series.get("max_co")),
             # S25 section 2F: the S_t this child's dictionary was written with.
             "time_scale": _time_scale,
         }
@@ -6410,7 +6566,7 @@ def main() -> int:
                 json.dumps(_sd, indent=1) + "\n")
             spec["seed_theta_peak"] = _sd
         # S25 B76-RT: what Allrun, restart_driver.py and step_stop_watcher.py read from child.json (only a child that names them).
-        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS:
+        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY,):       # restart_kind: read by restart_driver.py (S33)
             if _k in child:
                 spec[_k] = child[_k]
         s26_check_json(spec, child)
