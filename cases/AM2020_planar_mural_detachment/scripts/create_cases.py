@@ -1844,6 +1844,8 @@ def rt1_refusal(child: dict, series: dict, by_id: dict) -> None:
     if not named:
         return
     cid = child["child_id"]
+    if child.get(RESTART_KIND_KEY) == "fixed_dt":
+        return fixed_dt_refusal(child, series, by_id)      # the fixed_dt probe (warm-up or reading child): its own keys, never RT-1's pair rules
     if isinstance(child.get("stop_after_step"), dict):
         return y_rt_leg_refusal(child, series)
     if child.get(S26_CHECK_KEY) == "do_nothing":
@@ -1914,11 +1916,31 @@ RESTART_PROBE_WALL_BUDGET_MAX_H = 1.0  # S32 probes (docket 20261116-2150-case-s
 # step_halved: the child may differ from its source in exactly three keys (max_co, max_delta_t_s, be_accuracy_epsilon: restart_driver.py masks controlDict maxCo and maxDeltaT and
 # phaseClotProperties beAccuracyEpsilon), none larger than the source's and at least one smaller; its wall backstop is 1.5 h (two start-ups and up to 220 steps at the Xeon's 16 s).
 RESTART_KIND_KEY = "restart_kind"
-RESTART_KINDS = {"step_halved": {"keys": ("max_co", "max_delta_t_s", "be_accuracy_epsilon"), "wall_budget_max_h": 1.5}}
+# fixed_dt (probe design 2026-11-19-probe-held-clot-fixed-dt.md rev. 2, section 6; build report research/investigations/20261119-1808-b88l3-mca-nt-stall/07-case-engineer-probe-build.md): a restart that imposes a FIXED
+# time step (`adjustTimeStep no; deltaT <fixed_delta_t_s>`), no solver change. Two roles, one kind: the WARM-UP (a restart probe of a production child's tarball state: restart_source_child, restart_source_index,
+# restart_probe_steps, stop_after_step; writes one full set at its stop) and the READERS (sibling restarts from the warm-up's stop write in the SAME session: restart_from_child, restart_index = the warm-up's stop,
+# stop_after_step; a full write every step, purgeWrite 10). fixed_dt is the ONE deliberate exception to S34 design 2026-11-19-content-passengers section 5 ("a run must start from t = 0": a restart from a
+# present-release write imports its fringe ratios): the probe tests S34's operator on a held S33 state, so a restart from a state written by an earlier release is allowed under this kind and refused under every other
+# (restart_driver.py pre_s34_state_refusal; the Allrun runs the tarball restart only for the warm-up).
+FIXED_DT_KEY = "fixed_delta_t_s"
+FIXED_DT_MAX_S = 1e-5                      # a fixed cap: the source state's dtFluidCo = dtCarrier = 5.44e-5 s, over 5 (design section 6, row 1)
+FIXED_DT_READER_MIN_STEPS = 50             # the matched-time windows (5e-8 steps 40-50 against 5e-7 steps 4-5) need 50 records
+FIXED_DT_WARMUP_WALL_MAX_H = 2.5           # design section 6: the warm-up 1.84-2.02 h on a Xeon
+FIXED_DT_READER_WALL_MAX_H = 1.5           # the reading children: FD_6 1.16 h on a Xeon
+FIXED_DT_READER_OWN_KEYS = ("write_every_step", "restart_from_child", "restart_index")
+RESTART_KINDS = {"step_halved": {"keys": ("max_co", "max_delta_t_s", "be_accuracy_epsilon"), "wall_budget_max_h": 1.5},
+                 "fixed_dt": {"keys": (FIXED_DT_KEY, "restart_price", "child_cap_gib"), "wall_budget_max_h": FIXED_DT_WARMUP_WALL_MAX_H}}      # the last two are output-pricing keys, not physics: the series' 3.0 GiB child cap applies
+
+
+def is_fixed_dt_reader(child: dict) -> bool:
+    """A reading child of the fixed_dt probe: the kind plus a sibling restart (restart_from_child). The warm-up carries restart_source_child instead."""
+    return child.get(RESTART_KIND_KEY) == "fixed_dt" and "restart_from_child" in child
 
 
 def restart_probe_wall_max_h(child: dict) -> float:
-    """The wall backstop cap of a restart probe: 1.0 h, or its kind's (step_halved 1.5 h)."""
+    """The wall backstop cap of a restart probe: 1.0 h, or its kind's (step_halved 1.5 h; fixed_dt 2.5 h for the warm-up, 1.5 h for a reading child)."""
+    if is_fixed_dt_reader(child):
+        return FIXED_DT_READER_WALL_MAX_H
     return RESTART_KINDS.get(child.get(RESTART_KIND_KEY), {}).get("wall_budget_max_h", RESTART_PROBE_WALL_BUDGET_MAX_H)
 
 
@@ -1934,6 +1956,8 @@ def restart_kind_refusal(child: dict, series: dict, src: dict) -> None:
     cid, kind = child["child_id"], child.get(RESTART_KIND_KEY)
     if kind not in RESTART_KINDS:
         raise ValueError(f"{cid}: restart_kind {kind!r} must be one of {sorted(RESTART_KINDS)}")
+    if kind == "fixed_dt":
+        return          # its key and its roles are fixed_dt_refusal's (rt1_refusal calls it first, on every child); the diff against the source is restart_probe_refusal's, with only the kind's key freed
     lower = []
     for key in RESTART_KINDS[kind]["keys"]:
         mine, theirs = _effective_step_key(child, series, key), _effective_step_key(src, series, key)
@@ -1955,9 +1979,9 @@ def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
     """Every way a restart probe's keys could be inert, partial, or not a probe of the child they name. Applied to EVERY child: the keys are refused where nothing would read them."""
     named = [k for k in RESTART_PROBE_KEYS if k in child]
     if not named:
-        if RESTART_KIND_KEY in child:
-            raise ValueError(f"{child['child_id']}: {RESTART_KIND_KEY} is read only by a restart probe ({', '.join(RESTART_PROBE_KEYS)}); here it would be silently inert")
-        return
+        if RESTART_KIND_KEY in child and not is_fixed_dt_reader(child):
+            raise ValueError(f"{child['child_id']}: {RESTART_KIND_KEY} is read only by a restart probe ({', '.join(RESTART_PROBE_KEYS)}) or a fixed_dt reading child (restart_from_child); here it would be silently inert")
+        return          # a fixed_dt reading child: fixed_dt_refusal (rt1_refusal) holds its keys, its source and its physics
     cid = child["child_id"]
     if RESTART_KIND_KEY in child and child[RESTART_KIND_KEY] not in RESTART_KINDS:
         raise ValueError(f"{cid}: restart_kind {child[RESTART_KIND_KEY]!r} must be one of {sorted(RESTART_KINDS)}")
@@ -1996,6 +2020,67 @@ def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
 
 
 _MISSING = object()
+
+# the keys a reading child may differ from its warm-up in: identity, prose, its run control and its write schedule, the kind's key; RESTART_PROBE_KEYS are the warm-up's own (a reader has none).
+FIXED_DT_READER_FREE = {"child_id", "role", "expectation", "stop_after_step", "wall_budget_h", "price_basis", "restart_price", "child_cap_gib", FIXED_DT_KEY} | set(FIXED_DT_READER_OWN_KEYS) | set(RESTART_PROBE_KEYS)
+FIXED_DT_PRICE_KEYS = ("full_bytes", "constant_bytes", "source")     # restart_price: what a fixed_dt child's output is priced on (a returned run's measured sizes)
+
+
+def fixed_dt_refusal(child: dict, series: dict, by_id: dict) -> None:
+    """The fixed_dt kind (design 2026-11-19-probe-held-clot-fixed-dt.md section 6). Every child naming it: a fixed_delta_t_s that is a finite number in (0, 1e-5] (a missing key, 0 or 1e-4 is refused); exactly one of the two roles
+    (restart_source_child = the warm-up, restart_from_child = a reading child; neither would leave the kind inert, both is two restart sources); a restart_price block (the measured sizes the output is priced on).
+    WARM-UP: a restart probe of a production child (restart_probe_refusal holds the rest, with only fixed_delta_t_s freed beyond the probe's run control); it writes ONE full set at its stop, so write_every_step
+    and the sibling keys are refused on it. READING CHILD: a sibling restart (restart_driver.sibling_source) of a warm-up of the same series, at the warm-up's stop step, for at least 50 steps, a full write every
+    step; every other key equal to the warm-up's; no two readers of one warm-up at the same step."""
+    cid, dt = child["child_id"], child.get(FIXED_DT_KEY)
+    if isinstance(dt, bool) or not _is_number(dt) or not math.isfinite(dt) or not 0 < dt <= FIXED_DT_MAX_S:
+        raise ValueError(f"{cid}: restart_kind fixed_dt needs {FIXED_DT_KEY} a finite number in (0, {FIXED_DT_MAX_S}] s (got {dt!r}): it is written as `deltaT` under `adjustTimeStep no`; "
+                         f"above {FIXED_DT_MAX_S} the step is within 5.4x of the source state's dtFluidCo = dtCarrier = 5.44e-5 s")
+    warm, read = "restart_source_child" in child, "restart_from_child" in child
+    if warm == read:
+        raise ValueError(f"{cid}: restart_kind fixed_dt is the warm-up (restart_source_child, a restart probe) or a reading child (restart_from_child, a sibling restart), not "
+                         f"{'both: two restart sources' if warm else 'neither: the kind would be silently inert'}")
+    if child["series"] not in Y_WIDE_SERIES:
+        raise ValueError(f"{cid}: restart_kind fixed_dt is read only by the wide series {', '.join(Y_WIDE_SERIES)} (y_wide_price prices it); here it would be silently inert")
+    rp = child.get("restart_price")
+    if not isinstance(rp, dict) or sorted(k for k in rp if not k.startswith("_")) != sorted(FIXED_DT_PRICE_KEYS) \
+            or not all(_plain_int(rp[k]) and rp[k] > 0 for k in ("full_bytes", "constant_bytes")) or not isinstance(rp["source"], str) or not rp["source"]:
+        raise ValueError(f"{cid}: restart_price must hold exactly {list(FIXED_DT_PRICE_KEYS)} (positive integer bytes of one full write and of constant/, and the returned run they were measured on); got {rp!r}")
+    if warm:
+        stray = [k for k in FIXED_DT_READER_OWN_KEYS if k in child]
+        if stray:
+            raise ValueError(f"{cid}: the fixed_dt warm-up writes ONE full set at its stop and restarts from a tarball; {stray} belong to a reading child (a full write on the warm-up would also price and return "
+                             f"500 sets); here they would be silently inert or two restart sources")
+        return
+    # a reading child
+    idx, stop = child.get("restart_index"), child.get("stop_after_step")
+    if child.get("write_every_step") is not True:
+        raise ValueError(f"{cid}: a fixed_dt reading child writes a full directory every step (write_every_step true; purgeWrite {S25_RT1_PURGE_WRITE} keeps the last {S25_RT1_PURGE_WRITE}); got {child.get('write_every_step')!r}")
+    if not _plain_int(idx) or not _plain_int(stop) or idx < 1:
+        raise ValueError(f"{cid}: restart_index {idx!r} and stop_after_step {stop!r} must be integers, restart_index >= 1")
+    if stop - idx < FIXED_DT_READER_MIN_STEPS:
+        raise ValueError(f"{cid}: a fixed_dt reading child runs {stop - idx} steps (stop_after_step {stop} - restart_index {idx}); it needs at least {FIXED_DT_READER_MIN_STEPS}: the matched-time windows "
+                         f"(5e-8 steps 40-50 against 5e-7 steps 4-5) read record 50")
+    wh = child.get("wall_budget_h")
+    if isinstance(wh, bool) or not _is_number(wh) or not 0 < wh <= FIXED_DT_READER_WALL_MAX_H:
+        raise ValueError(f"{cid}: a fixed_dt reading child needs wall_budget_h in (0, {FIXED_DT_READER_WALL_MAX_H}] h (the backstop; got {wh!r})")
+    if "frame_interval_s" in child or "frame_fields" in child or "end_time_s" not in child:
+        raise ValueError(f"{cid}: a fixed_dt reading child names its own end_time_s (the backstop) and carries no frame keys (a fixed step is never shortened to a frame time)")
+    src_id = child["restart_from_child"]
+    src = by_id.get(src_id)
+    if src is None or src_id == cid or src.get("series") != child["series"]:
+        raise ValueError(f"{cid}: restart_from_child {src_id!r} must be another child_id of the same series")
+    if src.get(RESTART_KIND_KEY) != "fixed_dt" or "restart_source_child" not in src:
+        raise ValueError(f"{cid}: its source {src_id} is not a fixed_dt warm-up (restart_kind fixed_dt with restart_source_child): a reading child restarts from a warm-up's stop write, not from {src.get(RESTART_KIND_KEY)!r}")
+    if idx != src.get("stop_after_step"):
+        raise ValueError(f"{cid}: restart_index {idx!r} is not its source's stop step {src.get('stop_after_step')!r} (restart_source_index {src.get('restart_source_index')!r} + restart_probe_steps "
+                         f"{src.get('restart_probe_steps')!r}): the warm-up writes only that one full set")
+    diff = sorted(k for k in set(child) | set(src) if k not in FIXED_DT_READER_FREE and not k.startswith("_") and child.get(k, _MISSING) != src.get(k, _MISSING))
+    if diff:
+        raise ValueError(f"{cid}: differs from its warm-up {src_id} in {diff}; a reading child carries the warm-up's physics unchanged (it may differ only in {sorted(FIXED_DT_READER_FREE - set(RESTART_PROBE_KEYS))} and underscore notes)")
+    twin = sorted(o["child_id"] for o in by_id.values() if o["child_id"] != cid and o.get("restart_from_child") == src_id and o.get(FIXED_DT_KEY) == dt)
+    if twin:
+        raise ValueError(f"{cid}: {twin} also read {src_id} at fixed_delta_t_s {dt!r}: the readers of one warm-up differ in the step (the one variable), two at the same step are one reading twice")
 
 
 # design research/designs/2026-10-21-case-w281-soft.md (rev. 2 + amendment 2.1, APPROVED by Alireza 2026-10-21; docket research/investigations/20261021-1130-case-w281-soft/, red team 03):
@@ -2058,6 +2143,21 @@ def y_rt_leg_refusal(child: dict, series: dict) -> None:
         raise ValueError(f"{cid}: a Y restart-test child names its own end_time_s (the backstop), not the series'.")
 
 
+def fixed_dt_controldict_apply(control: Path, child_id: str, child: dict) -> None:
+    """restart_kind fixed_dt: `adjustTimeStep no; deltaT <fixed_delta_t_s>;` in system/controlDict (no solver change: foamRun reads adjustTimeStep once and, with it off, never calls setDeltaT), written AFTER the
+    series' adaptive-dt block and READ BACK from the file: exactly one top-level adjustTimeStep, and it is `no`; exactly one top-level deltaT, equal to the key's own string (str(float)). Anything else is
+    refused (`adjustTimeStep yes` would silently run the free step and the probe would test nothing). A child without the kind: untouched."""
+    if child.get(RESTART_KIND_KEY) != "fixed_dt":
+        return
+    want = str(float(child[FIXED_DT_KEY]))
+    replace_entry(control, "adjustTimeStep", "no")
+    replace_entry(control, "deltaT", want)
+    top = re.sub(r"//[^\n]*", "", control.read_text()).split("functions", 1)[0]
+    ats, dts = re.findall(r"(?m)^\s*adjustTimeStep\s+([^;\s]+)\s*;", top), re.findall(r"(?m)^\s*deltaT\s+([^;\s]+)\s*;", top)
+    if ats != ["no"] or dts != [want]:
+        raise ValueError(f"{child_id}: fixed_dt controlDict reads back adjustTimeStep {ats!r} and deltaT {dts!r}, not ['no'] and [{want!r}] ({FIXED_DT_KEY})")
+
+
 def rt1_controldict_apply(control: Path, child_id: str, child: dict) -> None:
     """Write the RT-1 write schedule and read it back from the file. Runs AFTER the adaptive-dt block, which sets
     writeControl adjustableRunTime for the series. The function object `stopAfterStep` is written by the wall-budget
@@ -2081,7 +2181,7 @@ def rt1_controldict_apply(control: Path, child_id: str, child: dict) -> None:
         raise ValueError(f"{child_id}: RT-1 controlDict must hold exactly one stopAfterStep function object.")
     if not (re.search(r"\btype\s+stopAtFile\s*;", fo.group(1)) and re.search(r"\baction\s+writeNow\s*;", fo.group(1))):
         raise ValueError(f"{child_id}: stopAfterStep must be a stopAtFile function object with action writeNow.")
-    if "adjustableRunTime" in text:
+    if "adjustableRunTime" in text and not is_fixed_dt_reader(child):      # a fixed_dt reader of the wide series keeps the series' movie windows; controldict_interval_refusal reads them
         raise ValueError(f"{child_id}: RT-1 controlDict still carries adjustableRunTime (a frame or the series writer).")
 
 
@@ -2097,7 +2197,8 @@ def s25_rt1_pairs_refusal(controls: dict) -> None:
     pairs = controls.get("s25_rt1_pairs")
     by_id = {c["child_id"]: c for c in controls["children"]}
     rt_children = sorted(cid for cid, c in by_id.items() if "write_every_step" in c and c["series"] not in Y_PLUG_SERIES   # the Y pairs are y_rt_pairs
-                         and c.get(S26_CHECK_KEY) != "restart_inject")   # S26: scored by scripts/s26_do_nothing_check.py inject, not RT-1
+                         and c.get(S26_CHECK_KEY) != "restart_inject"   # S26: scored by scripts/s26_do_nothing_check.py inject, not RT-1
+                         and not is_fixed_dt_reader(c))   # the fixed_dt reading children are read on their own Num/D series (assess_case fixed_dt), not RT-1
     if pairs is None:
         if rt_children:
             raise ValueError(f"RT-1 children {rt_children} exist but the controls hold no s25_rt1_pairs: nothing would score them.")
@@ -3349,6 +3450,8 @@ def y_wide_price(child: dict, series: dict, cells: int) -> dict:
     wi = float(child.get("write_interval_s", series["write_interval_s"]))
     dry = "stop_after_step" in child
     win = y_wide_windows(child)
+    if child.get(RESTART_KIND_KEY) == "fixed_dt":
+        return fixed_dt_price(child, series, cells, o)
     if "restart_source_child" in child:
         # S28 R5, a restart probe: it runs restart_probe_steps steps from a restart time the generator does not know, so it is priced on an UPPER bound: a span of steps x dtMax holds at most
         # ceil(span / interval) + 1 marks of a window set (and of the main writer), plus the restart write copied into the case (it rides in the case-after-run tarball: one full set).
@@ -3374,10 +3477,29 @@ def y_wide_price(child: dict, series: dict, cells: int) -> dict:
             "log_and_dat_bytes": fixed, "bytes": b_up, "gib": b_up / GIB, "bytes_measured": b_me, "gib_measured": b_me / GIB, "child_cap_gib": _wide_child_cap(child, o)}
 
 
+def fixed_dt_price(child: dict, series: dict, cells: int, o: dict) -> dict:
+    """What a fixed_dt child returns, priced on the returned run it restarts from (child.restart_price: one full write 189,927,388 B and constant/ 39,180,617 B, MEASURED on run 20261119-114818's
+    0.0103737908; the same mesh and fields, so NO upper-bound ratio: the series' 1.4006 is for a write whose fields are all non-uniform, and this write is the measured one). The WARM-UP returns the copied
+    start directory + its stop write + constant/ + the log; a READING child the copied start directory + the last purgeWrite (S25_RT1_PURGE_WRITE) per-step writes + constant/ + the log (purgeWrite covers
+    only the writes of this run, so the copied start directory is not purged). Steps: the warm-up's restart_probe_steps, a reader's stop_after_step - restart_index. No movie or be set: a fixed step has no
+    frame writes of its own (a movie window crossed inside a per-step write directory is one of those writes)."""
+    rp = child["restart_price"]
+    if cells != o["ref_cells"]:
+        raise ValueError(f"{child['child_id']}: restart_price was measured on {o['ref_cells']} cells, this mesh has {cells}: it cannot price the fixed_dt child")
+    reader = is_fixed_dt_reader(child)
+    steps = int(child["stop_after_step"]) - int(child["restart_index"]) if reader else int(child["restart_probe_steps"])
+    n_full = 1 + (S25_RT1_PURGE_WRITE if reader else 1)
+    fixed = steps * (o["log_bytes_per_step"] + o["fo_dat_bytes_per_step"]) + rp["constant_bytes"]
+    b = n_full * rp["full_bytes"] + fixed
+    return {"cells": cells, "steps": steps, "n_movie_writes": 0, "n_be_writes": 0, "n_full_writes": n_full, "clock_stop_sets": 0, "log_and_dat_bytes": fixed, "bytes": b, "gib": b / GIB,
+            "bytes_measured": b, "gib_measured": b / GIB, "child_cap_gib": _wide_child_cap(child, o)}
+
+
 def y_wide_write_plan(child: dict, series: dict, cells: int) -> dict:
     """child.json `write_plan`: what the child writes if it survives, with the marks it is priced on (the same y_wide_price the output guard and the batch cap use)."""
     plan = y_wide_price(child, series, cells)
-    plan["form"] = ("restart probe: restart_probe_steps steps from the source's write; the upper bound of marks inside steps x dtMax, plus the copied restart write" if "restart_source_child" in child
+    plan["form"] = ("fixed_dt: the copied start write + " + ("the last purgeWrite per-step writes of a reading child" if is_fixed_dt_reader(child) else "one stop write of the warm-up") + " + constant/ + the log, on the measured sizes of the returned run it restarts from" if child.get(RESTART_KIND_KEY) == "fixed_dt"
+                    else "restart probe: restart_probe_steps steps from the source's write; the upper bound of marks inside steps x dtMax, plus the copied restart write" if "restart_source_child" in child
                     else "dry run: the stop's full write plus the marks reached within stop_after_step x dtMax" if "stop_after_step" in child
                     else "per-child schedule: main (full) writes + movie and be windows + restart sets + log, priced on the B85 S1 returned run")
     plan["write_interval_s"] = float(child.get("write_interval_s", series["write_interval_s"]))
@@ -3434,9 +3556,10 @@ def y_wide_child_refusal(child: dict, series: dict) -> None:
     (stop_after_step, an integer, with its own backstop end time and a short wall budget; its dictionary is the child's it dry-runs). Every child names its drive (inlet_pressure_m2_s2), its own
     end time and write schedule, and its wall budget; every Y-child key the wide series never reads is refused."""
     cid = child["child_id"]
+    reader = is_fixed_dt_reader(child)      # a fixed_dt reading child: a sibling restart with a full write every step (fixed_dt_refusal has already held its keys)
     for key in ("wall_shear_rate_1_s", "mean_velocity_m_s", "frame_interval_s", "frame_fields", "s26_smoke_arm", S26_CHECK_KEY, S26_INJECT_KEY,
                 "write_every_step", "restart_from_child", "restart_index", "solver_library"):
-        if key in child:
+        if key in child and not (reader and key in FIXED_DT_READER_OWN_KEYS):
             raise ValueError(f"{cid}: {key} is not a wide-series key (the drive is the child's inlet_pressure_m2_s2, the schedule is its write_schedule; the live S26.1 build runs it); "
                              f"here it would be silently inert or would override the pre-registration")
     p_in = child.get("inlet_pressure_m2_s2")
@@ -3449,7 +3572,7 @@ def y_wide_child_refusal(child: dict, series: dict) -> None:
     if dry:
         if not _plain_int(child["stop_after_step"]) or child["stop_after_step"] < 1:
             raise ValueError(f"{cid}: stop_after_step {child['stop_after_step']!r} must be an integer >= 1 (the dry-run child stops after that many steps)")
-        wall_max = restart_probe_wall_max_h(child) if "restart_source_child" in child else S25_RT1_WALL_BUDGET_MAX_H     # a restart probe's own cap (restart_probe_refusal holds the same number; its kind's when it names one)
+        wall_max = restart_probe_wall_max_h(child) if ("restart_source_child" in child or reader) else S25_RT1_WALL_BUDGET_MAX_H     # a restart probe's own cap (restart_probe_refusal holds the same number; its kind's when it names one)
         if isinstance(wh, bool) or not isinstance(wh, (int, float)) or not 0 < wh <= wall_max:
             raise ValueError(f"{cid}: a dry-run wide child needs wall_budget_h in (0, {wall_max}] h (the backstop; got {wh!r})")
         if "price_basis" in child:
@@ -3463,7 +3586,7 @@ def y_wide_child_refusal(child: dict, series: dict) -> None:
         if not _plain_int(pb["steps_upper"]) or pb["steps_upper"] < 1 or not _plain_int(pb["clock_stop_sets"]) or pb["clock_stop_sets"] < 0:
             raise ValueError(f"{cid}: price_basis.steps_upper must be an integer >= 1 and clock_stop_sets an integer >= 0 (got {pb!r})")
     et = child.get("end_time_s")
-    probe = "restart_source_child" in child       # S28 R5: a restart probe carries its source's end time (its dictionary differs from the source's in run control only); restart_probe_refusal holds the rest
+    probe = "restart_source_child" in child or reader       # S28 R5: a restart probe (and a fixed_dt reading child) carries its source's end time (its dictionary differs from the source's in run control only); restart_probe_refusal holds the rest
     if not _is_number(et) or not 0.0 < float(et) <= float(series["end_time_s"]) + 1e-12 or (dry and not probe and not float(et) < float(series["end_time_s"])):
         raise ValueError(f"{cid}: end_time_s {et!r} must be named by the child, inside (0, {series['end_time_s']}] s ({'a backstop shorter than the horizon' if dry and not probe else 'its own end'})")
     for key in ("delta_t_s", "max_delta_t_s"):
@@ -3638,18 +3761,20 @@ def y_wide_controldict_apply(control: Path, child_id: str, child: dict, series: 
     the wallBudget, and stopAfterStep exactly when the child names stop_after_step. THE INTERVAL RULE is applied to the written text: every adjustableRunTime interval >= 20 dtMax, an integer
     multiple of dtMax, every window edge on its own grid. maxDeltaT is read back against the child's. No setTimeStep anywhere (design 4, F4: it sets dt directly and bypasses the minimum and
     the margin; the solver refuses it too), nor any other dt-setting object."""
-    replace_entry(control, "writeControl", "adjustableRunTime")
-    replace_entry(control, "writeInterval", wi)
+    every = is_fixed_dt_reader(child)       # a fixed_dt reading child writes a full directory every step (rt1_controldict_apply wrote it; the movie windows stay)
+    want_wc, want_wi, want_pw = ("timeStep", 1.0, str(S25_RT1_PURGE_WRITE)) if every else ("adjustableRunTime", wi, "0")
+    replace_entry(control, "writeControl", want_wc)
+    replace_entry(control, "writeInterval", 1 if every else wi)
     replace_entry(control, "endTime", et)
-    replace_entry(control, "purgeWrite", 0)
+    replace_entry(control, "purgeWrite", want_pw)
     text = re.sub(r"//[^\n]*", "", control.read_text())
     top = text.split("functions", 1)[0]
     got = (re.findall(r"(?m)^\s*writeControl\s+([^;\s]+)\s*;", top), re.findall(r"(?m)^\s*writeInterval\s+([^;\s]+)\s*;", top),
            re.findall(r"(?m)^\s*endTime\s+([^;\s]+)\s*;", top), re.findall(r"(?m)^\s*purgeWrite\s+([^;\s]+)\s*;", top),
            re.findall(r"(?m)^maxDeltaT\s+([^;\s]+)\s*;", text))       # maxDeltaT is appended after the functions block (add_or_replace_entry)
     dtm = float(child.get("max_delta_t_s", series["max_delta_t_s"]))
-    if (got[0], got[3]) != (["adjustableRunTime"], ["0"]) or [float(v) for v in got[1]] != [wi] or [float(v) for v in got[2]] != [et] or [float(v) for v in got[4]] != [dtm]:
-        raise ValueError(f"{child_id}: wide controlDict writes {got!r}, not adjustableRunTime / {wi!r} / endTime {et!r} / purgeWrite 0 / maxDeltaT {dtm!r}")
+    if (got[0], got[3]) != ([want_wc], [want_pw]) or [float(v) for v in got[1]] != [want_wi] or [float(v) for v in got[2]] != [et] or [float(v) for v in got[4]] != [dtm]:
+        raise ValueError(f"{child_id}: wide controlDict writes {got!r}, not {want_wc} / {want_wi!r} / endTime {et!r} / purgeWrite {want_pw} / maxDeltaT {dtm!r}")
     if re.search(r"setTimeStep", text):
         raise ValueError(f"{child_id}: the wide controlDict declares a setTimeStep function object: it sets dt directly and bypasses the S26.1 minimum and margin (design 4, F4)")
     if "stopWatcher" in text or "probesPU" in text or "frames" in text:
@@ -3855,8 +3980,9 @@ Y_MM_SEED_KEY = "mm_seed_child"
 Y_MM_STEADY_KEYS = ("series", "child_id", "mm_role", "steady", "role", "expectation", "_what_a_failing_run_looks_like", "_every_number_and_its_source")
 # the controls keys of a clot-solver child that carry the design's section 2 material, each against the units module's derivation (key -> derived key)
 Y_MM_MATERIAL_MAP = (("k0p_m2", "k_sim_m2"), ("time_scale", "time_ratio"))     # Gc_j_m2 is compared with the CHILD's own derivation (y_mm_child_gc)
-# the keys by which an lt child may differ from its gate besides the free keys of y_mm_pairs_refusal (S33 case design 4.1): the two rupture stretches and the toughness (physical, and its case-unit derivation)
-Y_MM_LT_CLOT_KEYS = frozenset({"network_critical_stretch", "network_damage_onset_stretch", "Gc_phys_j_m2", "Gc_j_m2"})
+# the keys by which an lt child may differ from its gate besides the free keys of y_mm_pairs_refusal (S33 case design 4.1): the two rupture stretches and the toughness (physical, and its case-unit derivation);
+# the flat-fork tip-tear series (design 2026-11-19-case-fork-tip-tear section 3) adds the stiffness: G0_phys_pa and the LT coefficients it derives (skeleton_law_coeffs: y_mm_child_refusal pins every one of the five numbers)
+Y_MM_LT_CLOT_KEYS = frozenset({"network_critical_stretch", "network_damage_onset_stretch", "Gc_phys_j_m2", "Gc_j_m2", "G0_phys_pa", "skeleton_law_coeffs"})
 
 
 def y_mm_derived(series: dict) -> dict:
@@ -3878,6 +4004,22 @@ def y_mm_child_gc(child: dict, series: dict, d: dict) -> float:
     if not _is_number(g) or not math.isfinite(g) or g < base:
         raise ValueError(f"{cid}: Gc_phys_j_m2 {g!r} must be a finite number not below the series' {base!r} J/m2 (a lower Gc manufactures damage: the series' physiological value is the floor)")
     return g * d["stress_ratio"] * d["length_ratio"]
+
+
+def y_mm_child_material(child: dict, series: dict, d: dict) -> dict:
+    """The child's stiffness in case units (G0_sim_pa, E1_sim_pa, E2_sim_pa, over the series' derivation `d`): the series' own numbers, or, for an lt child that names `G0_phys_pa`, y_mm_units.child_material
+    at that G0 (E1 = 2 G0, the series' E2/E1, the series' stress ratio). No key: `d` itself (every existing child). The key is refused on a gate (no clot: it would be silently inert) and unless it is a finite number above 0
+    (a bool is not one). No upper bound: no source names one (design 2026-11-19-case-fork-tip-tear section 5)."""
+    cid = child["child_id"]
+    if "G0_phys_pa" not in child:
+        return d
+    if child.get("mm_role") != "lt":
+        raise ValueError(f"{cid}: G0_phys_pa is read only for an lt (clot) child; the gate has no clot and the key would be silently inert")
+    g = child["G0_phys_pa"]
+    if not _is_number(g) or not g > 0:
+        raise ValueError(f"{cid}: G0_phys_pa {g!r} must be a finite number above 0 (Pa)")
+    import y_mm_units
+    return dict(d, **y_mm_units.child_material(d, series["y_mm"]["material_phys"], g))
 
 
 def y_mm_rupture_stretch_refusal(cid: str, onset, critical) -> None:
@@ -3971,7 +4113,7 @@ def y_mm_pairs_refusal(controls: dict) -> None:
     """The three children of the series against each other: one steady, one gate, one lt; the gate is seeded from the steady and the lt from the gate; the lt differs from the gate ONLY in the
     clot, the run control and the schedule (the same dictionaries otherwise: the state it starts from was made by them)."""
     for name in Y_MM_SERIES:
-        kids = [c for c in controls["children"] if c["series"] == name and "restart_source_child" not in c]      # a restart probe carries its source's role (restart_probe_refusal makes it equal); it is no fourth child of the chain
+        kids = [c for c in controls["children"] if c["series"] == name and "restart_source_child" not in c and not is_fixed_dt_reader(c)]      # a fixed_dt reading child likewise (fixed_dt_refusal makes it equal to its warm-up); a restart probe carries its source's role (restart_probe_refusal makes it equal); it is no fourth child of the chain
         if not kids:
             continue
         by_role = {}
@@ -3996,7 +4138,7 @@ def y_mm_pairs_refusal(controls: dict) -> None:
         for a in lts:        # S33: each clot child differs from its gate only in the free keys plus the two rupture stretches and the toughness (Gc_phys_j_m2 and its derived Gc_j_m2, checked in y_mm_child_refusal)
             diff = sorted(k for k in (set(a) | set(g)) if not k.startswith("_") and k not in free and k not in Y_MM_LT_CLOT_KEYS and a.get(k) != g.get(k))
             if diff:
-                raise ValueError(f"{a['child_id']} differs from its gate {g['child_id']} in {diff}: the clot child is the gate with a clot (every physics key equal but the two rupture stretches and the toughness, so that the state it starts from was made by the same dictionaries)")
+                raise ValueError(f"{a['child_id']} differs from its gate {g['child_id']} in {diff}: the clot child is the gate with a clot (every physics key equal but the two rupture stretches, the toughness and the stiffness G0_phys_pa with its coefficients, so that the state it starts from was made by the same dictionaries)")
 
 
 def y_mm_child_refusal(child: dict, series: dict) -> None:
@@ -4023,6 +4165,8 @@ def y_mm_child_refusal(child: dict, series: dict) -> None:
     if role == "lt" and "clot_override" in child:
         raise ValueError(f"{cid}: the lt child plants the series' stadium; a child clot_override would replace it")
     d = y_mm_derived(series)
+    dm = y_mm_child_material(child, series, d)      # the child's own stiffness: the series' unless it names G0_phys_pa (refused first on a gate)
+    own = "the child's own G0_phys_pa" if "G0_phys_pa" in child else "the series' derivation (a child that wants another stiffness names G0_phys_pa)"
     if child.get("skeleton_law") != S25_LT:
         raise ValueError(f"{cid}: skeleton_law {child.get('skeleton_law')!r} must be {S25_LT} (the LT law of source 128, design section 2)")
     for ck, dk in Y_MM_MATERIAL_MAP:
@@ -4031,9 +4175,9 @@ def y_mm_child_refusal(child: dict, series: dict) -> None:
     _y_mm_close(child.get("tau_v_s"), series["y_mm"]["material_phys"]["tau_v_phys_s"], f"{cid}: tau_v_s (physical seconds; the dictionary carries tau x time_scale)")
     _y_mm_close(child.get("network_release_time_s"), series["y_mm"]["material_phys"]["network_release_phys_s"], f"{cid}: network_release_time_s (physical seconds)")
     c = child.get("skeleton_law_coeffs", {})
-    _y_mm_close(c.get("E1_pa"), d["E1_sim_pa"], f"{cid}: skeleton_law_coeffs.E1_pa")
-    _y_mm_close(c.get("E2_pa"), d["E2_sim_pa"], f"{cid}: skeleton_law_coeffs.E2_pa")
-    _y_mm_close(0.5 * c["E1_pa"], d["G0_sim_pa"], f"{cid}: G = E1/2 (the solver refuses any other G)")
+    _y_mm_close(c.get("E1_pa"), dm["E1_sim_pa"], f"{cid}: skeleton_law_coeffs.E1_pa ({own})")
+    _y_mm_close(c.get("E2_pa"), dm["E2_sim_pa"], f"{cid}: skeleton_law_coeffs.E2_pa ({own})")
+    _y_mm_close(0.5 * c["E1_pa"], dm["G0_sim_pa"], f"{cid}: G = E1/2 (the solver refuses any other G; {own})")
     for k in ("D1", "D2", "kappa"):
         _y_mm_close(c.get(k), Y_MM_DIMENSIONLESS[k], f"{cid}: skeleton_law_coeffs.{k}")
     y_mm_rupture_stretch_refusal(cid, child.get("network_damage_onset_stretch"), child.get("network_critical_stretch"))
@@ -4156,7 +4300,7 @@ def y_mm_props_readback(props: Path, child: dict, series: dict) -> None:
     """The WRITTEN phaseClotProperties of a clot-solver child of the series against the units module's derivation: timeScale, networkViscosityTau, networkReleaseTime (the physical seconds x S_t),
     permeabilityFloor (once), G, Gc, k0p, nuPore (S33 F4), and nu / rho (series_plasma_readback holds those two). Read back from the file, not from the expressions that wrote it."""
     cid = child["child_id"]
-    d = dict(y_mm_derived(series), Gc_sim_j_m2=y_mm_child_gc(child, series, y_mm_derived(series)))      # Gc: the child's own derivation (S33 OI-123)
+    d = dict(y_mm_child_material(child, series, y_mm_derived(series)), Gc_sim_j_m2=y_mm_child_gc(child, series, y_mm_derived(series)))      # Gc and G: the child's own derivation (S33 OI-123; the fork series' G0_phys_pa)
     text = re.sub(r"//[^\n]*", "", props.read_text())
 
     def one(key: str) -> float:
@@ -4317,6 +4461,8 @@ def main() -> int:
                 f"intent is to make something fail, that is tuning the answer, "
                 f"not modelling it."
             )
+        if "G0_phys_pa" in child and child["series"] not in Y_MM_SERIES:      # fork tip-tear series (design 2026-11-19 section 5): only y_mm_child_material reads the key, and only for a Y_MM clot child
+            raise ValueError(f"{child['child_id']}: G0_phys_pa is read only by the series {', '.join(Y_MM_SERIES)} (y_mm_child_material); this child is in '{child['series']}', where the key would be silently inert")
 
         # THE CORE/SHELL SERIES. Every check here is a way its central claim --
         # "the core cannot fail, so what fails is the shell" -- can be
@@ -6081,6 +6227,7 @@ def main() -> int:
             }.items():
                 add_or_replace_entry(control, key, value)
 
+        fixed_dt_controldict_apply(control, child_id, child)       # restart_kind fixed_dt: adjustTimeStep no, deltaT = the key (after the series' adaptive block, read back)
         rt1_controldict_apply(control, child_id, child)
         y_gate_controldict_apply(control, child_id, child, series, ext)
         # R3: the interval rule on the FINAL controlDict of every child outside the closed legacy list (the wide children were already checked in y_wide_controldict_apply; the same rule, run twice).
@@ -6566,7 +6713,7 @@ def main() -> int:
                 json.dumps(_sd, indent=1) + "\n")
             spec["seed_theta_peak"] = _sd
         # S25 B76-RT: what Allrun, restart_driver.py and step_stop_watcher.py read from child.json (only a child that names them).
-        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY,):       # restart_kind: read by restart_driver.py (S33)
+        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY):       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
             if _k in child:
                 spec[_k] = child[_k]
         s26_check_json(spec, child)
@@ -6689,6 +6836,12 @@ def main() -> int:
     'MCA_STEADY': 1,
     'MCA_GATE': 2,
     'MCA_S29': 3,
+    # the fixed_dt probe (design 2026-11-19-probe-held-clot-fixed-dt.md section 1): the warm-up first (the readers restart from its stop write in the SAME session), then FD_8, FD_7, FD_6. The ids sort as
+    # FD_6 < FD_7 < FD_8 < FD_W, so the order is stated here.
+    'FD_W': 4,
+    'FD_8': 5,
+    'FD_7': 6,
+    'FD_6': 7,
     'MCU_STEADY': 1,
     'MCU_GATE': 2,
     'MCU_S29': 3}

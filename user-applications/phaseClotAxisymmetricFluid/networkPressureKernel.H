@@ -35,6 +35,7 @@
 #ifndef networkPressureKernel_H
 #define networkPressureKernel_H
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -50,6 +51,29 @@ inline double convexExcessPressure
 )
 {
     return Kn*(pm - phi0)*(a - phi0)/(a*(pm - a));
+}
+
+
+//- S34 D1 (design 2026-11-19-S34 section 2.2; sources 115 eq.35, 116
+//  eq.23): the phase field degrades the TENSILE branch only. pD is today's
+//  degraded pressure (gD G), pU the same expression at Dg = 0 (gU G); the
+//  sign of either is the sign of a - phi0, so the packing branch is pU and
+//  the tension branch pD bit for bit, and both are 0 at a = phi0.
+inline double tensionDegradedPressure(const double pU, const double pD)
+{
+    // std::max/min, not fmax/fmin: a NaN propagates, it is not hidden.
+    return std::max(pU, 0.0) + std::min(pD, 0.0);
+}
+
+
+//- S34 D1: the degradation factor of the packing slope dp/da, by the same
+//  branch: undegraded (gU) where a >= phi0, gD in tension.
+inline double packingSlopeDegradation
+(
+    const double a, const double phi0, const double gD, const double gU
+)
+{
+    return a >= phi0 ? gU : gD;
 }
 
 

@@ -1330,6 +1330,15 @@ class phaseClotAxisymmetricFluid
                                   // with thetaC + thetaH >= 1e-9, for the
                                   // HoverRaw count. Not restart state: it
                                   // starts again at 0 on a restart.
+    //  S34 T (design 2026-11-19-S34 section 2.1), log-only: per cell, from
+    //  the last solveContentComponents() of this step, ref/theta before the
+    //  step, after the predictor, and the largest ratio before the step over
+    //  the cell and its face neighbours times the carrier's dilation
+    //  (V/dt + out)/(V/dt + in); -1 where undefined. Read by the
+    //  PHASE_CLOT_S23_EVENT line and cleared after it (empty: not set).
+    scalarField s34ROld_;
+    scalarField s34RLow_;
+    scalarField s34RStencilD_;
     scalar fsiOmega_;             // current relaxation factor
     scalar couplingResidual_;     // reported every step, never assumed
     scalar couplingResidual0_;    // residual after the FIRST sweep of the step.
@@ -2920,6 +2929,16 @@ class phaseClotAxisymmetricFluid
     //- S23 rev. 4.1: d_p, the progressive law's ceiling, from the law's own
     //  expression at l1 = lc (damagePartitionKernel::progressiveCeiling).
     scalar progressiveDamageCeiling() const;
+
+    //- S34 B: the isochoric energy per unit G the damage driver stores at
+    //  be with the driver's J (skeletonLawKernel::damageEnergy), refused
+    //  under LT where be is not SPD.
+    scalar damageIsochoricEnergy(const symmTensor& beV, const scalar JV) const;
+
+    //- S34 B (DECISIONS D5): w_c per unit G, damageIsochoricEnergy at the
+    //  incompressible uniaxial be = diag(lc^2, 1/lc, 1/lc), lc the rupture
+    //  stretch networkCriticalStretch_.
+    scalar damageThresholdEnergy() const;
 
     //- S23 rev. 4.1 section 13.2 item 1: the torn set T = isSkel AND d* >=
     //  (1 + d_p)/2 (majority; WITHOUT the presence test), and s_X = (1 -

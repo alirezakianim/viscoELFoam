@@ -3,6 +3,54 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 17a93676 (2026-11-20): the reference content and the damage history carried with the clot's own limited flux; network pressure kept in compaction; a thresholded phase-field driver; the flat-fork tip-tear series (BATCH 91) and a fixed-time-step restart probe (BATCH 92)
+
+### Solver
+
+- The reference content, the intact reference content and the history field
+  of the phase-field damage are carried with the clot content's own final,
+  limited flux (stage S34). They were transported with their own operator
+  and limiter, so the ratio of reference to content, which sets the volume
+  factor of the rupture rule, and the history per unit content were not
+  carried with the material.
+  - `PHASE_CLOT_CONTENT_FCT` gains `refHullOut=`, the count of cells whose
+    carried ratio leaves the hull of its donors; each
+    `PHASE_CLOT_S23_EVENT` line gains `Rold=`, `Rlow=` and `RstencilD=`.
+- The phase-field damage no longer softens the network pressure in
+  compaction: the pressure is `max(pU, 0) + min(pD, 0)`, with `pU` the
+  undamaged and `pD` the damaged expression. Only the tensile part is
+  degraded.
+- The phase-field driver is thresholded: `Hc = max(H - w_c, 0)`, where `w_c`
+  is the active skeleton law's own energy at the uniaxial state of the
+  rupture stretch, evaluated by the same function that drives `H`. Below it
+  the phase field has no source. `PHASE_CLOT_S34_CONFIG` prints the stretch,
+  the energy and the law.
+  - In planar and equibiaxial states the same energy is reached at lower
+    stretches than the uniaxial rupture stretch.
+- New log line `PHASE_CLOT_S34_HC_DG`: after each damage solve, the cells
+  with no source (`Hc = 0`) whose damage exceeds every face neighbour's by
+  more than the solve's tolerance. A correct solve gives 0.
+
+### Cases and tools
+
+- A clot child of a Y series may name its own small-strain shear modulus,
+  `G0_phys_pa`. Three new children of the measured-angle bifurcation
+  (BATCH 91, one child a launch): `MCA_TT_S29_R18` (29.3 kPa, onset and
+  rupture stretches 1.50 and 1.80), `MCA_TT_S36_R155` (36.5 kPa, 1.30 and
+  1.55) and `MCA_TT_S36_R18` (36.5 kPa, 1.50 and 1.80); launch 1 re-runs
+  `MCA_S29` on this release.
+- A restart kind `fixed_dt`: the restarted child runs at a fixed time step
+  (`adjustTimeStep no`). Four children, `FD_W`, `FD_8`, `FD_7` and `FD_6`
+  (BATCH 92, one launch at concurrency 1), restart from a returned state of
+  `MCA_NT`: a warm-up, then three reading children at 5e-8, 5e-7 and
+  5e-6 s that restart from the warm-up's last write. A restart from a state
+  written before this release is refused for every other kind.
+- The assessor scores the fixed-step children (the ratio of the median
+  per-step change at the largest and smallest step) and gates the new S34
+  log lines; the Y scorer reads the ruptured fraction from the tear events.
+- New check `scripts/check_s34_damage_threshold.py`; the dry run gains the
+  S34 and fixed-step sections.
+
 ## Release 3b454c08 (2026-11-19): rupture on the total stretch, a damage history carried with the clot, plasma viscosity in the clot drag; a no-tearing clot child (BATCH 88 launch 3)
 
 ### Solver

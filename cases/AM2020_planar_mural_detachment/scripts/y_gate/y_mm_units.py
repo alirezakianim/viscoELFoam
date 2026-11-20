@@ -37,6 +37,9 @@ DESIGN = {
 # the whole tau(lambda) curve scaled with G0 (E1 = 2 G0, E2/E1 kept). The design prints G0 / E1 / E2 sim = 24.96 / 49.92 / 29.80 Pa.
 DESIGN_Y_MCA = dict(DESIGN, G0_sim_pa=(24.96, 1e-3), E1_sim_pa=(49.92, 1e-3), E2_sim_pa=(29.80, 1e-3))
 SERIES_DESIGN = {"y_mm": DESIGN, "y_mca": DESIGN_Y_MCA, "y_mcu": DESIGN_Y_MCA}     # y_mcu: the y_mca clot unchanged (design 2026-11-12-case-y-mcu section 2)
+# A clot child that names its own G0_phys_pa (the flat-fork tip-tear series, design 2026-11-19-case-fork-tip-tear section 3): the drained-clot top 36.5 kPa (Boodt, source 119 p.2512) prints 31.09 / 62.18 / 37.13 Pa
+# sim (numerics 01 section 2, the printed digits). NOT a series table: the series' own G0 stays 29.3 kPa (SERIES_DESIGN above); the self-test pins child_material against this one.
+DESIGN_Y_MCA_G365 = dict(DESIGN, G0_sim_pa=(31.09, 1e-3), E1_sim_pa=(62.18, 1e-3), E2_sim_pa=(37.13, 1e-3))
 
 
 def unit_map(d0_phys: float, v_phys: float, d0_sim: float, v_sim: float, rho_phys: float, rho_sim: float) -> dict:
@@ -80,6 +83,15 @@ def derive(sc: dict) -> dict:
     out["tau_v_written_s"] = m["tau_v_phys_s"] * um["time_ratio"]
     out["network_release_written_s"] = m["network_release_phys_s"] * um["time_ratio"]
     return out
+
+
+def child_material(d: dict, material_phys: dict, g0_phys: float) -> dict:
+    """The stiffness of a clot child that names its own G0_phys_pa, in case units: G0 x the series' stress ratio, E1 = 2 G0 (the series' rule: the solver refuses G != E1/2), E2 = E1 x the series' E2/E1
+    (the whole tau(lambda) curve scaled with G0). `d` is derive()'s dict (its stress_ratio), `material_phys` the series' y_mm.material_phys (its E2/E1 only). Returns the three keys of derive(): the child's
+    G0_sim_pa, E1_sim_pa, E2_sim_pa. At the series' own G0 it equals derive() (self_test)."""
+    s_r = d["stress_ratio"]
+    e1 = 2.0 * g0_phys * s_r
+    return {"G0_sim_pa": g0_phys * s_r, "E1_sim_pa": e1, "E2_sim_pa": e1 * (material_phys["E2_phys_pa"] / material_phys["E1_phys_pa"])}
 
 
 def check_design(got: dict, design: dict = DESIGN) -> None:
@@ -132,6 +144,22 @@ def self_test() -> None:
     for label, inp, table in (("the y_mm clot against the y_mca table", sc, DESIGN_Y_MCA), ("the y_mca clot against the y_mm table", mca, DESIGN)):
         try:
             check_design(derive(inp), table)
+        except ValueError:
+            continue
+        raise ValueError(f"y_mm_units: the negative {label!r} was not refused (the self-test cannot fail)")
+    # child_material (design 2026-11-19-case-fork-tip-tear section 3): at the series' own G0 it IS derive(); at 36.5 kPa it prints 31.09 / 62.18 / 37.13 Pa, which the 29.3 kPa clot must fail (and the 36.5 kPa
+    # clot must fail the 29.3 table); E1 = G0 (the factor 2 dropped) must be refused by the same table
+    own = child_material(got, mca["material_phys"], mca["material_phys"]["G0_phys_pa"])
+    for k, v in own.items():
+        if not math.isclose(v, derive(mca)[k], rel_tol=1e-12):
+            raise ValueError(f"y_mm_units: child_material at the series' own G0 gives {k} {v!r}, derive() gives {derive(mca)[k]!r}")
+    g365 = dict(derive(mca), **child_material(derive(mca), mca["material_phys"], 36500.0))
+    check_design(g365, DESIGN_Y_MCA_G365)
+    no_factor_two = dict(g365, E1_sim_pa=g365["G0_sim_pa"])
+    for label, inp, table in (("the 29.3 kPa clot against the 36.5 kPa table", derive(mca), DESIGN_Y_MCA_G365), ("the 36.5 kPa clot against the 29.3 kPa table", g365, DESIGN_Y_MCA),
+                              ("E1 = G0 (the factor 2 dropped) against the 36.5 kPa table", no_factor_two, DESIGN_Y_MCA_G365)):
+        try:
+            check_design(inp, table)
         except ValueError:
             continue
         raise ValueError(f"y_mm_units: the negative {label!r} was not refused (the self-test cannot fail)")

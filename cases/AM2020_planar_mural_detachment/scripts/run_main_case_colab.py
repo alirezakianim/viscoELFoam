@@ -800,9 +800,11 @@ def stage_restart(restart_from: str, child_ids: list, driver_path: Path, dest: P
     constant/, system/. EVERY selected child must have a full intact write in it (restart_driver.choose;
     there is no latestTime and no frame): refused here, at minute 3, not by Allrun after the compile.
     Exports AM2020_RESTART_FROM for Allrun, which stages the choice per child after regenerating the case
-    and refuses regenerated dictionaries that differ from the writing session's."""
+    and refuses regenerated dictionaries that differ from the writing session's. A selected child whose source state is of a release before S34, or of a release the state's own evidence
+    (restart_driver.state_release: its solver log, or the record extracted from the tarball's) cannot decide, is refused here unless its restart_kind is fixed_dt (S34 design section 5)."""
     driver = load_module("restart_driver_for_runner", driver_path)
     src = Path(restart_from)
+    child_ids = driver.tarball_children(child_ids)     # a fixed_dt READING child restarts from its warm-up's stop write in this session, not from the tarball (Allrun): nothing of it is required there
     try:
         if src.is_file():
             extracted = driver.extract_from_tarball(src, child_ids, dest)
@@ -811,11 +813,12 @@ def stage_restart(restart_from: str, child_ids: list, driver_path: Path, dest: P
             extracted, source = None, src
         else:
             raise RuntimeError(f"--restart-from {restart_from!r} is neither a tarball nor a directory")
-        chosen = {}
+        chosen, kinds = {}, driver.restart_kinds(child_ids)
         for child in child_ids:
             if not (source / child).is_dir():
                 raise RuntimeError(f"--restart-from holds no directory for child {child!r} ({source})")
             chosen[child] = driver.choose(source / child)[0].name
+            driver.s34_state_refusal(source / child, kinds[child])     # S34 section 5 (B6): a state whose release is pre-S34 or cannot be decided from what it carries (its log) restarts only under restart_kind fixed_dt; Allrun applies the same rule per child
     except driver.RestartError as error:
         raise RuntimeError(f"S25 restart: {error}") from error
     os.environ["AM2020_RESTART_FROM"] = str(source)

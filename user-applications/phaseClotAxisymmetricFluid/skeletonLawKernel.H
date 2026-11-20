@@ -339,6 +339,49 @@ inline bool energy
     return true;
 }
 
+//- S34 B (design 2026-11-19-S34 rev. 3 section 2.3; DECISIONS D5): the
+//  isochoric energy per unit G that the phase-field driver H stores
+//  (solveDamage), at be (xx xy xz yy yz zz) with eigenvalues ev and the
+//  driver's J: LT's W under LT, else neo-Hookean 0.5 (J^(-2/3) tr be - 3).
+//  ev is read only under LT. False where LT's energy() is.
+inline bool damageEnergy
+(
+    const bool lt, const Law& L, const double be[6], const double ev[3],
+    const double J, double& W
+)
+{
+    if (!lt)
+    {
+        W = 0.5*(std::pow(J, -2.0/3.0)*(be[0] + be[3] + be[5]) - 3.0);
+        return true;
+    }
+    return energy(L, ev, J, W);
+}
+
+//- S34 B: the phase field's driver Hc = max(H - chiG wc, 0) (source 67
+//  eq. 126's form): wc is damageEnergy at the incompressible uniaxial state
+//  of the rupture stretch, chiG the cell's chi G, so the phase field acts
+//  only past the energy the fibre law tears at.
+inline double thresholdedDriver
+(
+    const double H, const double chiG, const double wc
+)
+{
+    const double e = H - chiG*wc;
+    return e < 0 ? 0.0 : e;    // a NaN passes through, never becomes 0
+}
+
+//- S34 B instrument (DECISIONS D6): a cell where Hc = 0 has no source, so by
+//  the M-matrix property its Dg lies below its largest face neighbour's;
+//  excess = Dg_P - max_N Dg_N above the damage solve's tolerance is a defect.
+inline bool hcZeroAboveNeighbours
+(
+    const double Hc, const double excess, const double tol
+)
+{
+    return Hc == 0 && excess > tol;
+}
+
 } // End namespace skeletonLawKernel
 
 #endif

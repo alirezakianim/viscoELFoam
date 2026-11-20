@@ -570,11 +570,44 @@ def frame_with(c: "S.Case", nm: str, th: list, geo: dict = None) -> dict:
     return f
 
 
+def event_rupture_fraction(log_path: Path, V, theta, t_end: float) -> tuple:
+    """(fraction, why). S34 (design 2026-11-19-S34 sections 2.3 and 9, choice B; Alireza D1): the ruptured fraction is the content TORN BY
+    EVENTS, sum over the PHASE_CLOT_S23_EVENT lines with time <= t_end of (1 - dStarBefore) theta V[cell], over sum theta V (theta > 0) at the
+    last scored frame. The logged rupturedContentFraction also counts the fibre law's progressive share (d up to its cap), which is not a
+    rupture (docket 20261119-1256 03-numerics-damage-forms: events 0.0528 of the logged 0.0686 on the control at 48.4 ms). A log with no
+    PHASE_CLOT_S23 step line to t_end has no event record (absent, not empty): None."""
+    if V is None:
+        return None, "no cell volumes (0/Vc)"
+    den = sum(th * v for th, v in zip(theta, V) if th > 0)
+    if not den > 0:
+        return None, "no content at the last scored frame"
+    num, steps = 0.0, 0
+    with open(log_path, "rb") as f:
+        for line in f:
+            if not line.startswith(b"PHASE_CLOT_S23"):
+                continue
+            kv = dict(x.split(b"=", 1) for x in line.split()[1:] if b"=" in x)
+            t = S._num(kv.get(b"time", b"").decode())
+            if t is None or t > t_end + 1e-12:
+                continue
+            if line.startswith(b"PHASE_CLOT_S23 "):
+                steps += 1
+            elif line.startswith(b"PHASE_CLOT_S23_EVENT "):
+                try:
+                    k, ds, th = int(kv[b"cell"]), float(kv[b"dStarBefore"]), float(kv[b"theta"])
+                    num += (1.0 - ds) * th * V[k]
+                except (KeyError, ValueError, IndexError) as e:
+                    raise Refused(f"{log_path}: a PHASE_CLOT_S23_EVENT line without a readable cell/dStarBefore/theta ({e!r}): {line[:120]!r}")
+    if not steps:
+        return None, "no PHASE_CLOT_S23 step line at or before t_end: the tear-event record is absent"
+    return num / den, None
+
+
 def ymca_measures(root: Path, c: "S.Case", m: dict, why: dict, frames: list, held: list, window_s: float) -> None:
     """the y_mca keys of lt_verdict (design 2026-11-12 section 4), on the scored frames only:
        centroid_y_D0             the content centroid's y (the parent axis is y = 0) at the last frame with content, in D0
        front_slope_D0_per_t_tr   [daughter 1, daughter 2]: the least-squares slope of reach_D0[d] against t / t_tr over the final window (None below 3 frames or with no clot on that side)
-       rupt_fraction_end         the solver's logged rupturedContentFraction (PHASE_CLOT_RUPTURE) at the last line at or before t_end
+       rupt_fraction_end         the content torn by tear EVENTS to t_end over the content at the last scored frame (event_rupture_fraction; S34)
        core_rupt_cells_end       core cells flagged `ruptured` > 0.5 at the last scored frame that holds `ruptured` (its time: core_rupt_cells_end_t)"""
     D0, ttr = S.PINNED["D0_m"], G.PINS["t_tr_sim_s"]
     none = "no scored frame with clot content"
@@ -589,10 +622,10 @@ def ymca_measures(root: Path, c: "S.Case", m: dict, why: dict, frames: list, hel
     if m["centroid_y_D0"] is None or m["front_slope_D0_per_t_tr"] is None:
         why["centroid_y_D0" if m["centroid_y_D0"] is None else "front_slope_D0_per_t_tr"] = none if not frames else f"{len(win)} frames in the final {window_s:.4g} s (a slope needs 3)"
     t_end = m.get("t_end")
-    rows = [v for t, v in log_series(root / "log.phaseClotAxisymmetricFluid", b"PHASE_CLOT_RUPTURE ", "rupturedContentFraction") if t_end is not None and t <= t_end + 1e-12]
-    m["rupt_fraction_end"] = rows[-1] if rows else None
-    if not rows:
-        why["rupt_fraction_end"] = "no PHASE_CLOT_RUPTURE line with rupturedContentFraction at or before t_end"
+    m["rupt_fraction_end"], w_rf = (None, "no scored frame") if t_end is None or not held else \
+        event_rupture_fraction(root / "log.phaseClotAxisymmetricFluid", c.V, held[-1][2], t_end)
+    if w_rf:
+        why["rupt_fraction_end"] = w_rf
     last = next(((t, nm, th) for t, nm, th in reversed(held) if (root / nm / "ruptured").is_file()), None)
     m["core_rupt_cells_end"] = m["core_rupt_cells_end_t"] = None
     if last is None:
@@ -1049,18 +1082,27 @@ def ymca_self_test(tmp: Path, check, child, Q0: float) -> None:
     near = {**geo, "outlets": [(o1, a1), geo["outlets"][1]]}
     def ochild(name):
         root = child(name, pos, qfn=lambda t: 0.02, rup_core=3, rup_from=0.05, t_end=0.06)
+        # S34: the ruptured fraction is counted from tear events: one event (dStarBefore 0.5) at 0.03 s tearing 0.004 of the content at the
+        # 0.04 s frame, one at 0.055 s that takes the 0.06 s fraction to 0.02; a PHASE_CLOT_RUPTURE line of 0.9 is NOT what is read
+        cs = S.Case(root)
+        con = {tt: sum(a * v for a, v in zip(cs.theta(S._tname(tt)), cs.V) if a > 0) for tt in (0.04, 0.06)}
+        k = max(range(cs.n), key=lambda i: cs.theta(S._tname(0.04))[i])
+        th1 = 0.004 * con[0.04] / (0.5 * cs.V[k])
+        th2 = (0.02 * con[0.06] - 0.5 * th1 * cs.V[k]) / cs.V[k]
         with open(root / "log.phaseClotAxisymmetricFluid", "a") as f:
-            f.write("".join(f"PHASE_CLOT_DAMAGE_DRIVER time={t!r} maxDg={d!r}\nPHASE_CLOT_RUPTURE time={t!r} rupturedContentFraction={x!r}\n" for t, d, x in ((0.03, 0.02, 0.004), (0.055, 0.5, 0.02))))
+            f.write("".join(f"PHASE_CLOT_DAMAGE_DRIVER time={t!r} maxDg={d!r}\nPHASE_CLOT_RUPTURE time={t!r} rupturedContentFraction=0.9\n"
+                            f"PHASE_CLOT_S23 time={t!r} step=1 events=1\nPHASE_CLOT_S23_EVENT time={t!r} step=1 cell={k} branch=stretch theta={th!r} "
+                            f"dStarBefore={ds!r} d=1\n" for t, d, th, ds in ((0.03, 0.02, th1, 0.5), (0.055, 0.5, th2, 0.0))))
         return root
     oc = ochild("outlet")
     mo, wo = measures(oc, window_s=0.04, q0=Q0, outlet_d0=1.0, geo=sg(oc) | {"outlets": near["outlets"]})
     rule = mo["outlet_rule"]
     check(rule["t_reached"] == 0.05 and rule["t_cut"] == 0.04 and rule["excluded_frames"] == 2 and mo["t_end"] == 0.04 and mo["q_series"][-1][0] <= 0.04 + 1e-12,
           f"outlet rule: the 0.05 s frame is within 1 D0 of the outlet; frames 0.05 and 0.06 excluded ({rule['excluded_frames']}), t_end {mo['t_end']}, Q rows to {mo['q_series'][-1][0]}")
-    check(mo["max_dg"] == 0.02 and mo["rupt_fraction_end"] == 0.004 and mo["core_rupt_cells_end"] == 0 and mo["core_rupt_cells_end_t"] == 0.04,
+    check(mo["max_dg"] == 0.02 and math.isclose(mo["rupt_fraction_end"], 0.004, rel_tol=1e-9) and mo["core_rupt_cells_end"] == 0 and mo["core_rupt_cells_end_t"] == 0.04,
           f"outlet rule: maxDg {mo['max_dg']}, rupturedContentFraction {mo['rupt_fraction_end']} and the core cells flagged ({mo['core_rupt_cells_end']}, at {mo['core_rupt_cells_end_t']} s) are read to the cut only")
     mu, wu = measures(oc, window_s=0.04, q0=Q0, outlet_d0=1.0, geo=sg(oc))
-    check(mu["outlet_rule"]["excluded_frames"] == 0 and mu["t_end"] == 0.06 and mu["max_dg"] == 0.5 and mu["rupt_fraction_end"] == 0.02 and mu["core_rupt_cells_end"] == 3,
+    check(mu["outlet_rule"]["excluded_frames"] == 0 and mu["t_end"] == 0.06 and mu["max_dg"] == 0.5 and math.isclose(mu["rupt_fraction_end"], 0.02, rel_tol=1e-9) and mu["core_rupt_cells_end"] == 3,
           f"outlet rule negative: the real outlets (~6 D0 away) exclude nothing; t_end 0.06, maxDg 0.5, fraction 0.02, {mu['core_rupt_cells_end']} core cells flagged at 0.06 s")
     card = G._mca_card()
     wc, wu_ = (G.lt_verdict(card, x, "")["ymca"]["whole"] for x in (mo, mu))

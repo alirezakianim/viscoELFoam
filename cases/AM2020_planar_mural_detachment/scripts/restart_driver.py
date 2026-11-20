@@ -332,8 +332,55 @@ def same_up_to_roundoff(ta: str, tb: str) -> bool:
 # S33 (case design 2026-11-18 section 4 item 2): a restart that differs from its source in a DECLARED way. child.json names a kind (`restart_kind`); with none, compare_dictionaries is
 # today's, byte for byte. step_halved: exactly these top-level entries are masked in the two dictionaries (a key inside a function-object block, or any other key, is compared as written),
 # after checking that none is larger than the source's. The mask is applied to a key only where it appears exactly once at the top level of BOTH files: an entry present in one only stays a difference.
-RESTART_KINDS = {"step_halved": {"system/controlDict": ("maxCo", "maxDeltaT"), "constant/phaseClotProperties": ("beAccuracyEpsilon",)}}
+RESTART_KINDS = {"step_halved": {"system/controlDict": ("maxCo", "maxDeltaT"), "constant/phaseClotProperties": ("beAccuracyEpsilon",)},
+                 # fixed_dt (probe design 2026-11-19-probe-held-clot-fixed-dt.md section 6): `adjustTimeStep no; deltaT <dt>` in controlDict and nothing else; nothing may be larger or smaller than the source's
+                 # (the values are the case's own declaration, checked by fixed_dt_declaration), so no numeric ordering applies (LOWER_ONLY).
+                 "fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT")}}
+# a READING child of fixed_dt (a sibling restart from the warm-up's stop write) differs from the warm-up in its write schedule too: a full write every step, purgeWrite 10.
+KIND_READER_KEYS = {"fixed_dt": {"system/controlDict": ("writeControl", "writeInterval", "purgeWrite")}}
+LOWER_ONLY = ("step_halved",)
 KIND_FREE_VALUE = "<declared-step-key>"
+# S34 design 2026-11-19-S34-content-passengers-and-realistic-damage.md section 5: a run must start from t = 0 (a restart from an earlier release's write imports its fringe ratios). The ONE deliberate
+# exception is restart_kind fixed_dt (the probe tests S34's operator on a held S33 state). The release of a state is read from EVIDENCE THE STATE CARRIES: the log of the session that wrote it. An S34 log has
+# the constructor's PHASE_CLOT_S34_CONFIG echo (printed by every run, clot or not) and/or refHullOut= on its PHASE_CLOT_CONTENT_FCT lines (phaseClotAxisymmetricFluid.C; assess_case G-S34-hull reads the same
+# key); a pre-S34 log has neither. Where the state carries no such evidence its release is UNDECIDED, and that is refused like a pre-S34 state (s34_state_refusal), never admitted.
+S34_LOG_MARKERS = (b"PHASE_CLOT_S34_CONFIG", b"refHullOut=")
+S34_LOG_MARKER = b" and no ".join(S34_LOG_MARKERS)       # the words the refusals print: "has no A and no B"
+S34_ALLOWED_KINDS = ("fixed_dt",)
+STATE_RELEASE_FILE = "state_release.json"      # written by extract_from_tarball next to the extracted source child, only when the tarball carries that child's log
+STATE_LOG = "log.phaseClotAxisymmetricFluid"   # the writing session's solver log, where a state is a case directory (a case-after-run `runs/<child>`) rather than an extraction
+
+
+def scan_release(fh) -> tuple[bool, int]:
+    """(an S34 marker is in the stream, the bytes scanned). Streams in 1 MiB blocks (a log is ~90 MB) and stops at the first marker; a marker split across two blocks is found."""
+    keep, n, tail = max(map(len, S34_LOG_MARKERS)) - 1, 0, b""
+    for block in iter(lambda: fh.read(1 << 20), b""):
+        n += len(block)
+        buf = tail + block
+        if any(m in buf for m in S34_LOG_MARKERS):
+            return True, n
+        tail = buf[-keep:]
+    return False, n
+
+
+def state_release(src: Path) -> dict | None:
+    """The release evidence of the state at `src` (a source child directory): the log it holds (STATE_LOG, scanned now), else the record extract_from_tarball wrote from the tarball's log (STATE_RELEASE_FILE).
+    None: the state carries neither, so its release cannot be decided."""
+    log = src / STATE_LOG
+    if log.is_file():
+        with open(log, "rb") as fh:
+            found, n = scan_release(fh)
+        return {"log": STATE_LOG, "s34_marker": found, "markers": [m.decode() for m in S34_LOG_MARKERS], "bytes_scanned": n}
+    f = src / STATE_RELEASE_FILE
+    if not f.is_file():
+        return None
+    try:
+        rel = json.loads(f.read_text())
+    except (OSError, ValueError) as error:
+        raise RestartError(4, f"{f} cannot be read ({error!r})") from error
+    if not isinstance(rel, dict) or not isinstance(rel.get("s34_marker"), bool):
+        raise RestartError(4, f"{f} holds no boolean s34_marker ({rel!r}): the release of {src} cannot be decided")
+    return rel
 
 
 def _top_level_entry(text: str, key: str):
@@ -345,26 +392,28 @@ def _top_level_entry(text: str, key: str):
     return None if m is None else (cand[0][0] + m.start(2), cand[0][0] + m.end(2), m.group(2).strip())
 
 
-def mask_declared(rel: str, ta: str, tb: str, kind: str) -> tuple[str, str, dict]:
-    """Mask the kind's entries of dictionary `rel` in both texts (case ta, source tb) -> (ta', tb', {key: (case value, source value)}); RestartError(3) when a case value exceeds the source's."""
+def mask_declared(rel: str, ta: str, tb: str, kind: str, reading: bool = False) -> tuple[str, str, dict]:
+    """Mask the kind's entries of dictionary `rel` in both texts (case ta, source tb) -> (ta', tb', {key: (case value, source value)}); RestartError(3) when a case value exceeds the source's (the kinds
+    in LOWER_ONLY). `reading`: a fixed_dt reading child, whose write schedule is masked too (KIND_READER_KEYS)."""
     seen = {}
-    for key in RESTART_KINDS[kind].get(rel, ()):
+    for key in RESTART_KINDS[kind].get(rel, ()) + (KIND_READER_KEYS.get(kind, {}).get(rel, ()) if reading else ()):
         ea, eb = _top_level_entry(ta, key), _top_level_entry(tb, key)
         if ea is None or eb is None:
             continue
-        try:
-            va, vb = float(ea[2]), float(eb[2])
-        except ValueError as error:
-            raise RestartError(3, f"{rel}: {key} is not a number ({ea[2]!r} / {eb[2]!r}): {error}") from error
-        if not (math.isfinite(va) and math.isfinite(vb)) or va > vb:
-            raise RestartError(3, f"{rel}: {key} {ea[2]} of the restarted case is larger than the source's {eb[2]}: a {kind} restart may only lower it")
+        if kind in LOWER_ONLY:
+            try:
+                va, vb = float(ea[2]), float(eb[2])
+            except ValueError as error:
+                raise RestartError(3, f"{rel}: {key} is not a number ({ea[2]!r} / {eb[2]!r}): {error}") from error
+            if not (math.isfinite(va) and math.isfinite(vb)) or va > vb:
+                raise RestartError(3, f"{rel}: {key} {ea[2]} of the restarted case is larger than the source's {eb[2]}: a {kind} restart may only lower it")
         seen[key] = (ea[2], eb[2])
         ta = ta[:ea[0]] + KIND_FREE_VALUE + ta[ea[1]:]
         tb = tb[:eb[0]] + KIND_FREE_VALUE + tb[eb[1]:]
     return ta, tb, seen
 
 
-def compare_dictionaries(case: Path, source: Path, kind: str | None = None, declared: dict | None = None) -> list[str]:
+def compare_dictionaries(case: Path, source: Path, kind: str | None = None, declared: dict | None = None, reading: bool = False) -> list[str]:
     """The dictionaries in both trees that differ. Only those the source holds are compared. `kind` (RESTART_KINDS) masks that kind's declared entries (each recorded in `declared`, if given)."""
     differing = []
     for rel in DICTIONARIES:
@@ -376,7 +425,7 @@ def compare_dictionaries(case: Path, source: Path, kind: str | None = None, decl
             continue
         ta, tb = a.read_text(), b.read_text()
         if kind is not None:
-            ta, tb, seen = mask_declared(rel, ta, tb, kind)
+            ta, tb, seen = mask_declared(rel, ta, tb, kind, reading)
             if declared is not None and seen:
                 declared[rel] = seen
         if rel == "system/controlDict":
@@ -443,6 +492,39 @@ def s26_inject_elastic_rate(time_dir: Path, factor: float) -> dict:
     return {"factor": float(factor), "deltaT_N0": dt0, "rate": rate, "rate_written": f"{rate:.17g}", "was": was}
 
 
+def fixed_dt_declaration(control: Path, dt) -> None:
+    """restart_kind fixed_dt: the case's own controlDict must say what the kind declares: exactly one top-level `adjustTimeStep no` and a `deltaT` equal to child.json's fixed_delta_t_s (the generator wrote and
+    read both back). The mask of compare_dictionaries lets any value of these two keys through, so a regenerated case that kept the free step would otherwise restart as 'fixed_dt' and test nothing."""
+    text = control.read_text()
+    ats, dts = _top_level_entry(text, "adjustTimeStep"), _top_level_entry(text, "deltaT")
+    if isinstance(dt, bool) or not isinstance(dt, (int, float)) or not math.isfinite(dt) or not dt > 0:
+        raise RestartError(3, f"{control}: restart_kind fixed_dt needs child.json fixed_delta_t_s a finite number > 0 (got {dt!r})")
+    if ats is None or ats[2] != "no":
+        raise RestartError(3, f"{control}: restart_kind fixed_dt needs `adjustTimeStep no` (found {None if ats is None else ats[2]!r}): the free step would run and the probe would test nothing")
+    try:
+        got = float(dts[2]) if dts is not None else None
+    except ValueError:
+        got = None
+    if got is None or got != float(dt):
+        raise RestartError(3, f"{control}: restart_kind fixed_dt needs deltaT = child.json fixed_delta_t_s {dt!r} (found {None if dts is None else dts[2]!r})")
+
+
+def s34_state_refusal(src: Path, kind: str | None) -> dict | None:
+    """S34 design section 5 ("a run must start from t = 0"): a state written before S34 is restarted ONLY under a kind in S34_ALLOWED_KINDS (fixed_dt, the probe's deliberate exception); every other restart of
+    it, with no kind or another, is refused (exit 4). The release is decided from state_release(src), the log the state carries. A state with NO such evidence (a directory laid out by hand, a tarball
+    without that child's log) is UNDECIDED and is refused the same way: only the allowed kinds may restart from a state of unknown release. Returns the evidence (None when there is none and the kind is allowed)."""
+    rel = state_release(src)
+    if kind in S34_ALLOWED_KINDS:
+        return rel
+    if rel is None:
+        raise RestartError(4, f"{src}: the release of this state cannot be decided: it carries neither {STATE_LOG} nor {STATE_RELEASE_FILE} (the extraction of a tarball that holds that child's log); S34 design section 5 says a run "
+                              f"starts from t = 0, and the one deliberate exception is restart_kind {'/'.join(S34_ALLOWED_KINDS)} (child.json restart_kind is {kind!r}); an undecided state is refused like a pre-S34 one")
+    if rel.get("s34_marker") is not True:
+        raise RestartError(4, f"{src}: the state was written by a session whose log has no {S34_LOG_MARKER.decode()} ({rel.get('log')}, {rel.get('bytes_scanned')} bytes scanned): a release before S34; S34 design "
+                              f"section 5 says a run starts from t = 0, and the one deliberate exception is restart_kind {'/'.join(S34_ALLOWED_KINDS)} (child.json restart_kind is {kind!r})")
+    return rel
+
+
 def restart(case: Path, source: Path | None, apply: bool, accept_differences: bool = False,
             index: int | None = None, sibling: str | None = None, inject_rate_factor: float | None = None) -> dict:
     case = case.resolve()
@@ -459,16 +541,21 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     spec_path = case / "child.json"
     want_index = None
     kind = None
+    fixed_dt = None
     if spec_path.is_file():
         try:
             _spec = json.loads(spec_path.read_text())
             want_index = _spec.get("restart_source_index")
             kind = _spec.get("restart_kind")           # S33: a declared difference from the source (RESTART_KINDS); none = today's path
+            fixed_dt = _spec.get("fixed_delta_t_s")
         except (OSError, ValueError, AttributeError) as error:
             raise RestartError(4, f"{spec_path} cannot be read ({error!r})") from error
-    if kind is not None and (kind not in RESTART_KINDS or src == case or type(want_index) is not int):
-        raise RestartError(4, f"{spec_path} restart_kind {kind!r}: it must be one of {sorted(RESTART_KINDS)} and names a restart probe of ANOTHER session's write (restart_source_index); "
+    reading = kind == "fixed_dt" and sibling is not None        # a fixed_dt reading child: a sibling restart, its index is the sibling's stop (restart_index), not a tarball's restart_source_index
+    if kind is not None and (kind not in RESTART_KINDS or src == case or (type(want_index) is not int and not reading)):
+        raise RestartError(4, f"{spec_path} restart_kind {kind!r}: it must be one of {sorted(RESTART_KINDS)} and names a restart probe of ANOTHER session's write (restart_source_index) or, for fixed_dt, a sibling's; "
                               f"in place, or without the index, the kind would be silently inert")
+    if kind == "fixed_dt":
+        fixed_dt_declaration(control, fixed_dt)
     # S32 probes: a probe whose source holds several full writes (the old run's 0.0242 s and 0.04196 s) restarts from the one it names, not from the latest; an index given on the command line wins (the guard below then compares).
     pinned = index is None and src != case and type(want_index) is int
     try:
@@ -489,8 +576,12 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     if not float(chosen.name) < float(end.group(1)):
         raise RestartError(4, f"the last full write {chosen.name} is not before endTime {end.group(1)}: nothing to run")
     declared = {}
+    release = None
     if src != case:
-        differing = compare_dictionaries(case, src, kind, declared) if kind is not None else compare_dictionaries(case, src)
+        # a SIBLING (RT-1's B, a fixed_dt reader) is the same session's own run, written by the package that is restarting from it: its release is this one. Every other source is a state from outside and is
+        # refused unless its release is decided (s34_state_refusal).
+        release = s34_state_refusal(src, kind) if sibling is None else None
+        differing = compare_dictionaries(case, src, kind, declared, reading) if kind is not None else compare_dictionaries(case, src)
         if kind is not None and not any(any(a != b for a, b in v.values()) for v in declared.values()):
             raise RestartError(3, f"restart_kind {kind}: none of {sorted(k for v in RESTART_KINDS[kind].values() for k in v)} differs from the source's: the kind would be silently inert")
         if differing and not accept_differences:
@@ -500,8 +591,12 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
               "requested_index": index, "sibling": sibling, "source": str(src), "in_place": src == case,
               "end_time": end.group(1), "directories": verdicts, "applied": apply,
               "dictionaries_differ_and_were_accepted": differing if src != case and accept_differences else []}
+    if release is not None:
+        record["state_release"] = release
     if kind is not None:
         record["restart_kind"], record["declared_differences"] = kind, {rel: {k: list(v) for k, v in d.items()} for rel, d in declared.items()}
+        if reading:
+            record["fixed_dt_reading"] = True
     if not apply:
         return record
     moved = []
@@ -584,6 +679,32 @@ def restart_sources(children: list[str], controls: Path | None = None) -> dict[s
     return out
 
 
+def tarball_children(children: list[str], controls: Path | None = None) -> list[str]:
+    """The selected children whose state comes from the --restart-from tarball: every child but a fixed_dt READING child (controls: restart_kind fixed_dt and restart_from_child), which restarts from its
+    warm-up's stop write in the SAME session (Allrun; sibling_source) and has nothing in the tarball. A controls file that cannot be read leaves every child in the list (restart_sources refuses it)."""
+    path = CONTROLS if controls is None else controls
+    readers = set()
+    if path.is_file():
+        try:
+            readers = {c["child_id"] for c in json.loads(path.read_text())["children"] if c.get("restart_kind") == "fixed_dt" and "restart_from_child" in c}
+        except (ValueError, KeyError, TypeError):
+            readers = set()
+    return [c for c in children if c not in readers]
+
+
+def restart_kinds(children: list[str], controls: Path | None = None) -> dict[str, str | None]:
+    """requested child -> its restart_kind in the controls (None: no kind, or a controls file that cannot be read: the strictest reading, under which no S34-exempt kind applies). The runner reads it at the
+    start of a session to apply s34_state_refusal to every tarball child (Allrun applies it again, per child, from child.json)."""
+    path = CONTROLS if controls is None else controls
+    kinds = {}
+    if path.is_file():
+        try:
+            kinds = {c["child_id"]: c.get("restart_kind") for c in json.loads(path.read_text())["children"]}
+        except (ValueError, KeyError, TypeError):
+            kinds = {}
+    return {c: kinds.get(c) for c in children}
+
+
 def extract_from_tarball(tarball: Path, children: list[str], dest: Path, controls: Path | None = None) -> dict:
     """Extract, for each child, runs/<source>/{constant,system} and every time directory that holds a `w`
     (the full writes; frames are not extracted) from a case-after-run-*.tar.gz into dest/<child>/, where <source> is the
@@ -626,8 +747,23 @@ def extract_from_tarball(tarball: Path, children: list[str], dest: Path, control
                 with tf.extractfile(m) as src, open(out, "wb") as dst:
                     shutil.copyfileobj(src, dst)
                 wanted += 1
+    # S34 section 5: the release of each source state, from the writing session's own log (a state written by S34 has S34_LOG_MARKER on its FCT lines). Read by streaming, never extracted (92 MB).
+    releases = {}
+    with tarfile.open(tarball, "r:*") as tf:
+        for m in tf:
+            hit = re.match(r"^[^/]+/runs/([^/]+)/(log\.phaseClotAxisymmetricFluid)$", m.name)
+            if not (m.isfile() and hit and hit.group(1) in full_src):
+                continue
+            with tf.extractfile(m) as fh:
+                found, n = scan_release(fh)
+            releases[hit.group(1)] = {"log": hit.group(2), "s34_marker": found, "markers": [m_.decode() for m_ in S34_LOG_MARKERS], "bytes_scanned": n}
+    for child in children:
+        if source_of[child] in releases:
+            (dest / child / STATE_RELEASE_FILE).write_text(json.dumps(releases[source_of[child]], indent=1) + "\n")
     rec = {"tarball": str(tarball), "children": {c: sorted(s, key=float) for c, s in full.items()},
            "members_extracted": wanted}
+    if releases:
+        rec["state_release"] = {c: releases[source_of[c]]["s34_marker"] for c in children if source_of[c] in releases}
     if any(source_of[c] != c for c in children):
         rec["restart_sources"] = {c: source_of[c] for c in children if source_of[c] != c}
     return rec

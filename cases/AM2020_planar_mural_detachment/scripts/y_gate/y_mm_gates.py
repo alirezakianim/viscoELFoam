@@ -1209,6 +1209,18 @@ def self_test() -> int:
     e60 = _mca_card(); e60["banner"].update(E1_sim_pa=60.0)
     r = lt_verdict(e60, mgood, elog.replace("ltE1=49.91696322336399", "ltE1=60.0"))
     check(r["verdict"] == FAIL and [f for f in r["fails"] if f.startswith("banner")] == ["banner G 24.9585 is not E1/2 30"], "LT banner E: card and log agree on E1 60 but G is not E1/2")
+    # the flat-fork tip-tear series (design 2026-11-19-case-fork-tip-tear section 3): a 36.5 kPa child's card carries ITS banner (G 31.0916, E1 62.1832, E2 37.1313 Pa: y_mm_units.child_material at G0 36500) and
+    # load.P_over_G0 0.21671 (7910/36500), read from the card like every other number, so no scorer code changes: it passes on a 36.5 log and FAILS `banner G` (and E1, E2) on the 29.3 kPa log, and the 29.3 card fails on the 36.5 log
+    c365 = _mca_card(core_median_dlam_sealed_max=0.0522)
+    c365["banner"].update(G_sim_pa=31.091623850730134, E1_sim_pa=62.18324770146027, E2_sim_pa=37.13126112748116)
+    c365["load"] = dict(c365.get("load") or {}, P_over_G0=7910.0 / 36500.0)
+    elog365 = elog.replace("G=24.958481611681997", "G=31.091623850730134").replace("ltE1=49.91696322336399", "ltE1=62.18324770146027").replace("ltE2=29.80673838452597", "ltE2=37.13126112748116")
+    mg365 = {**mgood, "lambda_sealed": (7910.0 / 36500.0) * 0.98}          # the sealed balance (P*/G0)(1 - Q/Q0) at the card's own P*/G0 (the fixture's Q/Q0 is 0.02: mgood's 0.891 is 0.909 x 0.98)
+    check(elog365 != elog and lt_verdict(c365, mg365, elog365)["verdict"] == "CLOG", "LT banner E: the 36.5 kPa card's G, E1, E2 and P*/G0 met on a 36.5 kPa log")
+    check(any(f.startswith("sealed Lambda") for f in lt_verdict(c365, mgood, elog365)["fails"]), "LT banner E: the 36.5 kPa card's load.P_over_G0 is what the sealed-Lambda balance reads (the old 0.891 fails it)")
+    for who, card_, log_ in (("the 36.5 kPa card on the 29.3 kPa log", c365, elog), ("the 29.3 kPa card on the 36.5 kPa log", ec, elog365)):
+        r = lt_verdict(card_, mg365 if card_ is c365 else mgood, log_)
+        check(r["verdict"] == FAIL and all(any(f.startswith(f"banner {w} ") for f in r["fails"]) for w in ("G", "E1", "E2")), f"LT banner E: {who} fails on banner G, E1 and E2")
     check("banner_E" in lt_verdict(ec, mgood, log.replace("G=7.41", "G=24.958481611681997"))["not_measured"], "LT banner E: a log without ltE1/ltE2 is NOT_MEASURED, not passed")
     check(lt_verdict(_card(), good, log.replace("x=1\n", "ltE1=1 ltE2=1\n"))["verdict"] == "CLOG", "LT banner E: a y_mm card (no E keys) does not judge ltE1 / ltE2")
     half = _card(); half["banner"]["E1_sim_pa"] = 49.9

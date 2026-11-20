@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import sys
@@ -53,6 +54,10 @@ def make_full(case: Path, name: str, index: int) -> Path:
     for f in ("w", "U", "p", "phiSkel", "thetaC", "thetaH", "nP", "Wp", "phiSkelOwn"):
         field(d / f)
     uniform_time(d, name, index)
+    # S34 section 5 (B6): a source state is refused unless the release it carries is decided; a state built here is an S34 state (the constructor's config echo in its log), as a returned run's `runs/<child>` is.
+    log = case / "log.phaseClotAxisymmetricFluid"
+    if not log.exists():
+        log.write_text("PHASE_CLOT_S34_CONFIG damageThresholdStretch=1.5 damageThresholdLaw=valanisLandelTrilinear\n")
     return d
 
 
@@ -266,7 +271,8 @@ def run_all(driver, tmp: Path) -> None:
     out = tmp / "extracted"
     info = driver.extract_from_tarball(tar, ["childA"], out)
     got = sorted(str(p.relative_to(out / "childA")).split("/")[0] for p in (out / "childA").iterdir())
-    assert got == ["0.01", "constant", "system"], got
+    assert got == ["0.01", "constant", "state_release.json", "system"], got        # state_release.json: the release read from the tarball's log (S34 section 5)
+    assert json.loads((out / "childA" / "state_release.json").read_text())["s34_marker"] is True
     assert info["children"] == {"childA": ["0.01"]}
     try:
         driver.extract_from_tarball(tar, ["childB"], tmp / "e2")
@@ -759,7 +765,7 @@ def guards_can_fail(tmp: Path) -> None:
         ("the step_halved masking", "        ta = ta[:ea[0]] + KIND_FREE_VALUE + ta[ea[1]:]\n", "        pass\n"),
         ("the step_halved key list (widened to writeInterval)", '"system/controlDict": ("maxCo", "maxDeltaT")', '"system/controlDict": ("maxCo", "maxDeltaT", "deltaT")'),
         ("the step_halved inert-kind refusal", "if kind is not None and not any(any(a != b for a, b in v.values()) for v in declared.values()):", "if False:"),
-        ("the step_halved kind check", "if kind is not None and (kind not in RESTART_KINDS or src == case or type(want_index) is not int):", "if False:"),
+        ("the step_halved kind check", "if kind is not None and (kind not in RESTART_KINDS or src == case or (type(want_index) is not int and not reading)):", "if False:"),
     )
     for what, old, new in edits:
         assert text.count(old) == 1, f"the guard text for {what} moved: {old!r}"
@@ -954,7 +960,7 @@ def generator_kind_mutants(tmp: Path) -> None:
              ("the 1.5 h cap", 'return RESTART_KINDS.get(child.get(RESTART_KIND_KEY), {}).get("wall_budget_max_h", RESTART_PROBE_WALL_BUDGET_MAX_H)', "return 99.0"),
              ("the fourth-key refusal", "free = free | set(RESTART_KINDS[child[RESTART_KIND_KEY]][\"keys\"])", "free = free | set(child)"),
              ("the max_co-without-kind refusal", '    elif any(k in child for k in ("max_co",)):', "    elif False:"),
-             ("the lone-kind refusal", "        if RESTART_KIND_KEY in child:\n            raise ValueError(f\"{child['child_id']}: {RESTART_KIND_KEY} is read only", "        if False:\n            raise ValueError(f\"{child['child_id']}: {RESTART_KIND_KEY} is read only"))
+             ("the lone-kind refusal", "        if RESTART_KIND_KEY in child and not is_fixed_dt_reader(child):\n            raise ValueError(f\"{child['child_id']}: {RESTART_KIND_KEY} is read only", "        if False:\n            raise ValueError(f\"{child['child_id']}: {RESTART_KIND_KEY} is read only"))
     for what, old, new in edits:
         assert text.count(old) == 1, f"the generator text for {what} moved: {old!r}"
         ns = {"__file__": str(path), "__name__": "create_cases_kind_mutant"}
@@ -991,6 +997,288 @@ def generator_guard(tmp: Path) -> None:
             raise AssertionError(f"the generator accepted a controlDict with {label}")
 
 
+PRE_S34_LOG = "PHASE_CLOT_CONTENT_FCT time=0.001 activeFaces=3 limitedFaces=1 lambdaMin=0.5 negAfter=0 zeroFluxRule=exactZero partitionSumDevMax=0\n"      # an FCT line of a build before S34: no refHullOut
+S34_FCT_LOG = PRE_S34_LOG.replace("exactZero", "exactZero refHullOut=0")                                                                              # the same line from an S34 build
+FD_CONTROL = CONTROL + "adjustTimeStep no;\ndeltaT 5e-08;\n"
+
+
+def s34_pair(root: Path, log: str | None, *, state_release: str | None = None, control: str = CONTROL) -> tuple[Path, Path]:
+    """(the regenerated case, a source state with one full write whose log is `log`; None = no log; `state_release` = the text of a state_release.json)."""
+    case = make_case(root / "a", control=control)
+    src = make_case(root / "b")
+    make_full(src, "0.01", 1)
+    (src / "log.phaseClotAxisymmetricFluid").unlink()
+    if log is not None:
+        (src / "log.phaseClotAxisymmetricFluid").write_text(log)
+    if state_release is not None:
+        (src / "state_release.json").write_text(state_release)
+    return case, src
+
+
+def s34_expect(mod, label: str, want_code: int | None, want_text: str, case: Path, src: Path, **kw):
+    """restart() of `case` from `src` under the module `mod`: refused with `want_code` for `want_text`, or (want_code None) accepted."""
+    try:
+        rec = mod.restart(case, src, False, **kw)
+    except mod.RestartError as error:
+        assert want_code is not None, f"{label}: refused ({error}) but must be accepted"
+        assert error.code == want_code and want_text in str(error), f"{label}: exit {error.code} for the WRONG reason: {error}"
+        return None
+    assert want_code is None, f"{label}: ACCEPTED, must be refused (exit {want_code}, {want_text!r})"
+    return rec
+
+
+def s34_cases(mod, tmp: Path) -> None:
+    """S34 design section 5 on every route a state can arrive by (verification 14 B6): the release is decided from the log the state carries; an undecided state is refused like a pre-S34 one; fixed_dt is the one exception;
+    a sibling of this session is exempt. Each refusal is asserted for its own words, so a refusal for another reason fails here."""
+    import io
+    import tarfile
+    n = [0]
+
+    def root(name):
+        n[0] += 1
+        r = tmp / f"s34_{name}_{n[0]}"
+        r.mkdir()
+        return r
+    # the directory path: a log with the marker decides S34 (accepted); a pre-S34 log refuses; no evidence refuses as undecided
+    case, src = s34_pair(root("dir_s34"), S34_FCT_LOG)
+    rec = s34_expect(mod, "directory, log with refHullOut=", None, "", case, src)
+    assert rec["state_release"]["s34_marker"] is True, rec
+    case, src = s34_pair(root("dir_cfg"), "PHASE_CLOT_S34_CONFIG damageThresholdStretch=1.5\n")
+    s34_expect(mod, "directory, log with the constructor's config echo only (a clot-free run)", None, "", case, src)
+    case, src = s34_pair(root("dir_pre"), PRE_S34_LOG)
+    s34_expect(mod, "directory, a pre-S34 log", 4, "a release before S34", case, src)
+    case, src = s34_pair(root("dir_none"), None)
+    s34_expect(mod, "directory, no log and no record", 4, "cannot be decided", case, src)
+    case, src = s34_pair(root("dir_badrec"), None, state_release='{"s34_marker": "yes"}')
+    s34_expect(mod, "directory, a state_release.json with no boolean", 4, "holds no boolean s34_marker", case, src)
+    case, src = s34_pair(root("dir_rec_true"), None, state_release='{"s34_marker": true}')
+    s34_expect(mod, "directory, a state_release.json recording an S34 log", None, "", case, src)
+    # a marker split by the scan's block boundary is found (1 MiB blocks)
+    pad = b"x" * ((1 << 20) - 5)
+    assert mod.scan_release(io.BytesIO(pad + b"PHASE_CLOT_S34_CONFIG a=1\n"))[0] is True, "a marker split across two blocks was missed"
+    assert mod.scan_release(io.BytesIO(pad + b"PHASE_CLOT_S34_CONFI"))[0] is False
+    # a state from the tarball path: with the log (marker or none) and WITHOUT the child's log
+    for name, log, want_code, want_text in (("tar_s34", S34_FCT_LOG, None, ""), ("tar_pre", PRE_S34_LOG, 4, "a release before S34"), ("tar_nolog", None, 4, "cannot be decided")):
+        r = root(name)
+        case, src = s34_pair(r, log)
+        pack = r / "pack" / "case-after-run-X" / "runs" / "childA"
+        shutil.copytree(src, pack)
+        tar = r / "case-after-run-X.tar.gz"
+        with tarfile.open(tar, "w:gz") as tf:
+            tf.add(r / "pack" / "case-after-run-X", arcname="case-after-run-X")
+        mod.extract_from_tarball(tar, ["childA"], r / "out")
+        assert (r / "out" / "childA" / "state_release.json").is_file() == (log is not None), name
+        s34_expect(mod, f"tarball child, {name}", want_code, want_text, case, r / "out" / "childA")
+    # fixed_dt, the one exception: admitted from a pre-S34 log and from a state of unknown release; a lone kind is not
+    for name, log in (("fd_pre", PRE_S34_LOG), ("fd_none", None)):
+        case, src = s34_pair(root(name), log, control=FD_CONTROL)
+        (src / "system" / "controlDict").write_text(CONTROL + "adjustTimeStep yes;\ndeltaT 1e-06;\n")
+        (case / "child.json").write_text(json.dumps({"child_id": "FD_W", "restart_kind": "fixed_dt", "fixed_delta_t_s": 5e-08, "restart_source_index": 1}))
+        s34_expect(mod, f"fixed_dt from {name}", None, "", case, src)
+        (case / "child.json").write_text(json.dumps({"child_id": "X", "restart_kind": "step_halved", "restart_source_index": 1}))
+        s34_expect(mod, f"step_halved from {name}", 4, "restart_kind fixed_dt", case, src)
+    # a sibling of this session (RT-1's B, a fixed_dt reader) is its own package's run: no log is not undecided there
+    runs, a_, b_ = rt1_fixture(root("sib"), "nolog")
+    (a_ / "log.phaseClotAxisymmetricFluid").unlink()
+    src_, idx, sib = mod.sibling_source(b_, b_ / "child.json", runs)
+    assert mod.restart(b_, src_, False, index=idx, sibling=sib)["chosen"] == "0.0042"
+
+
+def s34_release(driver, tmp: Path) -> None:
+    s34_cases(driver, tmp)
+    print("  directory: a log with refHullOut= or the config echo restarts; a pre-S34 log is refused (exit 4); NO log and no record is refused as undecided (exit 4); a malformed record is refused")
+    print("  tarball: with an S34 log restarts; with a pre-S34 log refused; WITHOUT the child's log refused as undecided; a marker split across scan blocks is found")
+    print("  fixed_dt restarts from a pre-S34 log and from an undecided state; step_halved does not; a sibling of this session needs no log")
+
+
+def s34_mutants(tmp: Path) -> None:
+    """Each S34 guard deleted in a scratch copy of the driver: s34_cases must then FAIL (the negatives are ACCEPTED, or the positive refused)."""
+    text = DRIVER.read_text()
+    edits = (("the undecided-state refusal", "    if rel is None:\n        raise RestartError(4, f\"{src}: the release of this state cannot be decided", "    if rel is None:\n        return None\n    if rel is None:\n        raise RestartError(4, f\"{src}: the release of this state cannot be decided"),
+             ("the pre-S34 refusal", "    if rel.get(\"s34_marker\") is not True:", "    if False:"),
+             ("the fixed_dt exemption", "    if kind in S34_ALLOWED_KINDS:\n        return rel", "    if False:\n        return rel"),
+             ("the log read", "    log = src / STATE_LOG\n", "    log = src / 'no-such-log'\n"),
+             ("the sibling exemption", "release = s34_state_refusal(src, kind) if sibling is None else None", "release = s34_state_refusal(src, kind)"),
+             ("the block-boundary overlap", "        tail = buf[-keep:]", "        tail = b\"\""),
+             ("the record's boolean test", "not isinstance(rel.get(\"s34_marker\"), bool)", "False"),
+             ("the second marker", 'S34_LOG_MARKERS = (b"PHASE_CLOT_S34_CONFIG", b"refHullOut=")', 'S34_LOG_MARKERS = (b"refHullOut=",)'))
+    for what, old, new in edits:
+        assert text.count(old) == 1, f"the S34 guard text for {what} moved: {old!r}"
+        scratch = tmp / f"driver_s34_no_{what.replace(' ', '_')}.py"
+        scratch.write_text(text.replace(old, new))
+        mod = load(scratch, f"restart_driver_s34_no_{what.replace(' ', '_')}")
+        scratch_root = tmp / f"m_{what.replace(' ', '_')}"
+        scratch_root.mkdir()
+        try:
+            s34_cases(mod, scratch_root)
+        except (AssertionError, mod.RestartError) as failure:          # a refused positive fixture raises RestartError, an accepted negative AssertionError
+            print(f"  can fail: without {what}, the S34 release cases fail: {str(failure)[:110]!r}")
+        else:
+            raise AssertionError(f"the S34 release cases still passed without {what}")
+
+
+# F3 of research/investigations/20261119-1411-case-fork-tip-tear/16-verification-fork-probe-close.md: the fixed_dt rules by BEHAVIOUR. A fixed_dt child (the shape the generator writes: `adjustTimeStep no; deltaT <dt>`
+# below an adaptive-dt block of maxCo / maxDeltaT / a write schedule) is restarted from a minimal synthetic source; each rule is one accepted fixture and the refused fixture that differs from it in that one thing.
+FDR_DIFFERS = "in system/controlDict"      # the refusal's own words for a dictionary that differs from the source's
+
+
+def fdr_tail(*, ats: str | None = "no", dt: str | None = "5e-08", **over: str) -> str:
+    """The adaptive-dt block of a child, in the generator's order: the declaration (ats/dt; None drops the entry) between the step bounds and the write schedule; `over` replaces any other key's value."""
+    k = {"maxCo": "0.3", "maxDeltaT": "5e-05", "writeControl": "adjustableRunTime", "writeInterval": "0.001", "purgeWrite": "0", **over}
+    decl = (f"adjustTimeStep {ats};\n" if ats is not None else "") + (f"deltaT {dt};\n" if dt is not None else "")
+    return f"maxCo {k['maxCo']};\nmaxDeltaT {k['maxDeltaT']};\n{decl}writeControl {k['writeControl']};\nwriteInterval {k['writeInterval']};\npurgeWrite {k['purgeWrite']};\n"
+
+
+FDR_SRC_TAIL = fdr_tail(ats="yes", dt="1e-06")      # the source's own free step
+
+
+def fdr_warmup(mod, label: str, tmp: Path, want_code: int | None, want_text: str, tail: str, *, dt=5e-08):
+    """The WARM-UP: a restart probe of another session's write (source index 1). Returns the record when accepted."""
+    root = tmp / f"fdr_w_{len(list(tmp.iterdir()))}"
+    root.mkdir()
+    case, src = make_case(root / "a", control=CONTROL + tail), make_case(root / "b", control=CONTROL + FDR_SRC_TAIL)
+    make_full(src, "0.01", 1)
+    (case / "child.json").write_text(json.dumps({"child_id": "FD_W", "restart_kind": "fixed_dt", "fixed_delta_t_s": dt, "restart_source_index": 1}))
+    return s34_expect(mod, f"fixed_dt warm-up, {label}", want_code, want_text, case, src)
+
+
+def fdr_reader(mod, label: str, tmp: Path, want_code: int | None, want_text: str, tail: str, *, sibling_tail: str | None = None, dt=2e-08):
+    """A READING child: a sibling restart (RT-1's B) from the warm-up's stop write. Returns the record when accepted."""
+    runs = tmp / f"fdr_r_{len(list(tmp.iterdir()))}"
+    runs.mkdir()
+    a = make_child(runs, "A", CONTROL + (sibling_tail if sibling_tail is not None else fdr_tail()))
+    for k in (1, 2, 3):
+        make_full(a, f"0.000{k}", k)
+    (a / "run-exit-code.txt").write_text("0\n")
+    b = make_child(runs, "B", CONTROL + tail)
+    (b / "child.json").write_text(json.dumps({"child_id": "B", "restart_kind": "fixed_dt", "fixed_delta_t_s": dt, "restart_from_child": "A", "restart_index": 2, "stop_after_step": 5}))
+    src, idx, sib = mod.sibling_source(b, b / "child.json", runs)
+    return s34_expect(mod, f"fixed_dt reader, {label}", want_code, want_text, b, src, index=idx, sibling=sib)
+
+
+def fixed_dt_cases(mod, tmp: Path) -> None:
+    """Each fixed_dt rule of restart(): the declaration (adjustTimeStep no, deltaT = child.json), the keys the kind frees (the declaration only; the write schedule too for a reader), and nothing else."""
+    # the declaration: the free step, a missing entry, a wrong or missing deltaT
+    rec = fdr_warmup(mod, "declared", tmp, None, "", fdr_tail())
+    assert rec["restart_kind"] == "fixed_dt" and "fixed_dt_reading" not in rec, rec
+    assert set(rec["declared_differences"]["system/controlDict"]) == {"adjustTimeStep", "deltaT"}, rec["declared_differences"]       # the warm-up frees these two keys and no others
+    fdr_warmup(mod, "adjustTimeStep yes", tmp, 3, "needs `adjustTimeStep no`", fdr_tail(ats="yes"))
+    fdr_warmup(mod, "no adjustTimeStep entry", tmp, 3, "needs `adjustTimeStep no`", fdr_tail(ats=None))
+    fdr_warmup(mod, "deltaT 5e-07 for child.json 5e-08", tmp, 3, "needs deltaT = child.json fixed_delta_t_s", fdr_tail(dt="5e-07"))
+    fdr_warmup(mod, "no deltaT entry", tmp, 3, "needs deltaT = child.json fixed_delta_t_s", fdr_tail(dt=None))
+    fdr_warmup(mod, "child.json 5e-07 for deltaT 5e-08", tmp, 3, "needs deltaT = child.json fixed_delta_t_s", fdr_tail(), dt=5e-07)
+    # the warm-up frees the declaration only: every other key, the write schedule and the step bounds included, is a difference from the source
+    for key, val in (("maxCo", "0.15"), ("maxDeltaT", "2.5e-05"), ("writeInterval", "1"), ("writeControl", "timeStep"), ("purgeWrite", "10")):
+        fdr_warmup(mod, f"{key} {val} differs from the source", tmp, 3, FDR_DIFFERS, fdr_tail(**{key: val}))
+    # a reader frees the write schedule too, and still nothing else (its own step 2e-08 against the warm-up's 5e-08)
+    rtail = lambda **kw: fdr_tail(**{"dt": "2e-08", **kw})
+    rec = fdr_reader(mod, "write schedule and step differ", tmp, None, "", rtail(writeControl="timeStep", writeInterval="1", purgeWrite="10"))
+    assert rec["fixed_dt_reading"] is True and set(rec["declared_differences"]["system/controlDict"]) == {"adjustTimeStep", "deltaT", "writeControl", "writeInterval", "purgeWrite"}, rec
+    for key, val in (("writeControl", "timeStep"), ("writeInterval", "1"), ("purgeWrite", "10")):          # each schedule key alone is freed
+        fdr_reader(mod, f"only {key} differs", tmp, None, "", rtail(**{key: val}))
+    for key, val in (("maxCo", "0.15"), ("maxDeltaT", "2.5e-05")):
+        fdr_reader(mod, f"{key} {val} differs from the sibling", tmp, 3, FDR_DIFFERS, rtail(writeInterval="1", **{key: val}))
+    fdr_reader(mod, "adjustTimeStep yes", tmp, 3, "needs `adjustTimeStep no`", rtail(ats="yes"))
+    fdr_reader(mod, "deltaT 5e-07 for child.json 2e-08", tmp, 3, "needs deltaT = child.json fixed_delta_t_s", rtail(dt="5e-07"))
+
+
+def fixed_dt_mutants(tmp: Path) -> None:
+    """Each fixed_dt rule deleted in a scratch copy of the driver (the anchors are unique): fixed_dt_cases must then FAIL."""
+    text = DRIVER.read_text()
+    edits = (("the adjustTimeStep no requirement", '    if ats is None or ats[2] != "no":', "    if False:"),
+             ("the deltaT = child.json requirement", "    if got is None or got != float(dt):", "    if False:"),
+             ("the maxCo difference (reader masks it)", '("writeControl", "writeInterval", "purgeWrite")}}', '("writeControl", "writeInterval", "purgeWrite", "maxCo")}}'),
+             ("the maxDeltaT difference (fixed_dt masks it)", '"fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT")}}', '"fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT", "maxDeltaT")}}'),
+             ("the warm-up/reader split", 'reading = kind == "fixed_dt" and sibling is not None', 'reading = kind == "fixed_dt"'))
+    for what, old, new in edits:
+        assert text.count(old) == 1, f"the fixed_dt rule text for {what} moved: {old!r}"
+        name = what.replace(" ", "_").replace("/", "_").replace("=", "")
+        scratch = tmp / f"driver_fd_no_{name}.py"
+        scratch.write_text(text.replace(old, new))
+        mod = load(scratch, f"restart_driver_fd_no_{name}")
+        scratch_root = tmp / f"mfd_{name}"
+        scratch_root.mkdir()
+        try:
+            fixed_dt_cases(mod, scratch_root)
+        except (AssertionError, mod.RestartError) as failure:
+            print(f"  can fail: without {what}, the fixed_dt cases fail: {str(failure)[:110]!r}")
+        else:
+            raise AssertionError(f"the fixed_dt cases still passed without {what}")
+
+
+def stage_restart_s34(tmp: Path) -> None:
+    """The runner's stage_restart (the session's start, minute 3) applies S34 section 5 per child before Allrun does (verification 14 B6): a source whose release is pre-S34 or cannot be decided from what it carries is refused unless the child's
+    restart_kind is fixed_dt. Run through the runner's own function and the REAL controls (FD_W is the fixed_dt warm-up restarting MCA_NT; MCA_NT itself has no kind). Each negative asserts its own words; the guard is then deleted in a scratch copy of the runner."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import check_notebook_batch_selector as nbsel
+    runner_text = nbsel.RUNNER.read_text()
+    guard = "            driver.s34_state_refusal(source / child, kinds[child])"
+    assert runner_text.count(guard) == 1, "the runner's S34 line moved"
+    driver_path = CASE_SCRIPTS / "restart_driver.py"
+    ns = nbsel.runner_namespace()
+    mutant = {"__name__": "runner_without_s34", "__file__": str(nbsel.RUNNER)}
+    exec(compile(runner_text.replace(guard, "            pass"), str(nbsel.RUNNER), "exec"), mutant)
+    n = [0]
+
+    def source(log: str | None, as_tarball: bool, child: str = "MCA_NT"):
+        """a source of `child` with one full write at 0.01 and the log `log` (None: no log); a directory <d>/<child> or a case-after-run tarball of it."""
+        n[0] += 1
+        r = tmp / f"stage34_{n[0]}"
+        pack = r / "case-after-run-X" / "runs" / child
+        pack.mkdir(parents=True)
+        make_full(pack, "0.01", 1)
+        (pack / "log.phaseClotAxisymmetricFluid").unlink()
+        if log is not None:
+            (pack / "log.phaseClotAxisymmetricFluid").write_text(log)
+        if not as_tarball:
+            return r / "case-after-run-X" / "runs", r / "dest"
+        tar = r / "case-after-run-X.tar.gz"
+        with tarfile.open(tar, "w:gz") as tf:
+            tf.add(r / "case-after-run-X", arcname="case-after-run-X")
+        return tar, r / "dest"
+
+    def stage(namespace, restart_from, dest, children):
+        return namespace["stage_restart"](str(restart_from), children, driver_path, dest)
+
+    def refused(namespace, label, restart_from, dest, children, want):
+        try:
+            stage(namespace, restart_from, dest, children)
+        except RuntimeError as error:
+            assert want in str(error), f"{label}: refused for the WRONG reason: {error}"
+            return
+        raise AssertionError(f"{label}: ACCEPTED, must be refused ({want!r})")
+    drv = load(driver_path, "restart_driver_kinds")
+    assert drv.restart_kinds(["FD_W", "FD_8", "MCA_NT"]) == {"FD_W": "fixed_dt", "FD_8": "fixed_dt", "MCA_NT": None}, drv.restart_kinds(["FD_W", "FD_8", "MCA_NT"])
+    broken = tmp / "controls_broken.json"
+    broken.write_text("{not json")
+    assert drv.restart_kinds(["FD_W"], broken) == {"FD_W": None}      # an unreadable controls file is the strictest reading: no exempt kind
+    saved = os.environ.get("AM2020_RESTART_FROM")
+    try:
+        for as_tar, where in ((False, "directory"), (True, "tarball")):
+            src_, dest = source(S34_FCT_LOG, as_tar)
+            assert stage(ns, src_, dest, ["MCA_NT"])["chosen"] == {"MCA_NT": "0.01"}, where
+            src_, dest = source(PRE_S34_LOG, as_tar)
+            refused(ns, f"{where}, a pre-S34 log, MCA_NT (no kind)", src_, dest, ["MCA_NT"], "a release before S34")
+            src_, dest = source(None, as_tar)
+            refused(ns, f"{where}, NO log, MCA_NT (no kind)", src_, dest, ["MCA_NT"], "cannot be decided")
+            fd_child = "MCA_NT" if as_tar else "FD_W"        # a tarball is read under the child's restart_source_child (MCA_NT); a directory is laid out by the REQUESTED child
+            src_, dest = source(PRE_S34_LOG, as_tar, fd_child)
+            assert stage(ns, src_, dest, ["FD_W", "FD_8"])["chosen"] == {"FD_W": "0.01"}, where       # fixed_dt: the exception; the READER FD_8 takes nothing from the tarball
+            src_, dest = source(None, as_tar, fd_child)
+            assert stage(ns, src_, dest, ["FD_W"])["chosen"] == {"FD_W": "0.01"}, where                # fixed_dt from a state of unknown release
+        # the guard deleted in a scratch copy of the runner: the undecided and the pre-S34 state are then ACCEPTED at the session's start
+        for log, label in ((None, "undecided"), (PRE_S34_LOG, "pre-S34")):
+            src_, dest = source(log, False)
+            assert stage(mutant, src_, dest, ["MCA_NT"])["chosen"] == {"MCA_NT": "0.01"}, label
+            print(f"  can fail: without the runner's S34 line a {label} directory is ACCEPTED at the session's start")
+    finally:
+        if saved is None:
+            os.environ.pop("AM2020_RESTART_FROM", None)
+        else:
+            os.environ["AM2020_RESTART_FROM"] = saved
+    print("  stage_restart (the session's start): a directory or a tarball whose log is pre-S34, or that carries no log, is refused for MCA_NT (no kind); the fixed_dt warm-up FD_W is admitted from both and its reader needs nothing from the tarball")
+
+
 def main() -> int:
     driver = load(DRIVER, "restart_driver")
     with tempfile.TemporaryDirectory(prefix="restart-driver-check-") as t:
@@ -1014,6 +1302,14 @@ def main() -> int:
         print("the generator's restart_kind rules (S33):")
         kind_guard_cases(load(CASE_SCRIPTS / "create_cases.py", "create_cases_for_restart_kind"))
         generator_kind_mutants(tmp)
+        print("a state's release is decided from the log it carries; an undecided one is refused (S34 section 5, verification 14 B6):")
+        s34_release(driver, tmp)
+        s34_mutants(tmp)
+        print("the fixed_dt rules, by behaviour (F3 of the fork-probe verification): the declaration, the keys the kind frees, a reader's write schedule:")
+        fixed_dt_cases(driver, tmp)
+        fixed_dt_mutants(tmp)
+        print("the runner's stage_restart applies the same rule at the session's start:")
+        stage_restart_s34(tmp)
         print("the guards can fail:")
         guards_can_fail(tmp)
         print("real data: " + real_data(driver, tmp))

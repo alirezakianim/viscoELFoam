@@ -94,7 +94,7 @@ EXPECT_FIELD = {
     "releaseDetachedMaterial": 3,         # booked, zeroed, patches
     "beginPlateletOuterTransaction": 2,   # checkpoint, inventory
     "solvePhaseField": 2,                 # roll-back
-    "solveContentComponents": 10,         # predictor, balance, FCT part, negAfter
+    "solveContentComponents": 8,          # predictor, balance, the S34 passenger alias (2026-11-19)
     "solvePlateletContent": 2,            # growth
     "reportIntactReference": 1,           # the log
 }
@@ -104,8 +104,7 @@ EXPECT_ALIASES = {
     "pIOldD74": {"ruptureOverstretchedNetwork": 3},   # S33 2.1: + the reference reset's emptying key
     "refITransfer": {"ruptureOverstretchedNetwork": 5},
     "refIR": {"reportIntactReference": 11},
-    "refILowI": {"solveContentComponents": 2},
-    "refIC": {"solveContentComponents": 3},
+    "refIS34": {"solveContentComponents": 4},   # S34 2.1: kernel input, write back, negAfter (D74's r_d block deleted)
     "refISolved": {"solveContentComponents": 2},
     "thetaNetRefIntactStepAccepted_": {"beginPlateletOuterTransaction": 1, "solvePhaseField": 2},
 }
@@ -157,23 +156,15 @@ CONTROL_KEYS = re.compile(r'refIControls\.set\(\s*"tolerance",\s*scalar\(0\)\);\
                           r'refIControls\.set\(\s*"minIter",\s*refIters\);\s*'
                           r'refIControls\.set\(\s*"maxIter",\s*refIters\);')
 
-FCT_AFTER = "fctLimiter(thetaNetRef_,thetaNetRef_.oldTime(),tAR()));}"
-FCT_PART = ('if(tAR.valid()){constlabelUList&ownI=mesh_.owner();constlabelUList&neiI=mesh_.neighbour();'
-            'constscalarField&lamI=lambda.primitiveField();constscalarField&aRI=tAR().primitiveField();'
-            'constscalarField&refLowI=thetaNetRef_.primitiveField();'
-            'constscalarField&refILowI=thetaNetRefIntact_.primitiveField();'
-            'constscalarField&VI=mesh_.V();constscalardtI=runTime.deltaTValue();'
-            'scalarFielddivI(mesh_.nCells(),0.0);forAll(ownI,facei){'
-            'constscalarlaI=lamI[facei]*aRI[facei];'
-            'constlabeldonorI=laI>0?ownI[facei]:neiI[facei];'
-            'constscalarrD=refLowI[donorI]!=0?refILowI[donorI]/refLowI[donorI]:0.0;'
-            'constscalarfluxI=rD*laI;divI[ownI[facei]]+=fluxI;divI[neiI[facei]]-=fluxI;}'
-            'scalarField&refIC=thetaNetRefIntact_.primitiveFieldRef();'
-            'forAll(refIC,celli){refIC[celli]-=dtI/VI[celli]*divI[celli];}'
-            'thetaNetRefIntact_.correctBoundaryConditions();}')
-FCT_BEFORE = "fctApply(thetaC_,lambda,AC);"
-NEG_REF = "if(thetaNetRef_[celli]<0){++negAfter;}"
-NEG_REFI = "if(thetaNetRefIntact_[celli]<0){++negAfter;}"
+# S34 2.1 (2026-11-19) deleted D74's r_d block: ref_I is a passenger of theta's limited flux, beside ref and H,
+# in ONE donorShares call (pinned in full by check_s34_passenger_transport.py); here: ref_I is in that call, at
+# index 1, written back from it, and has no correction of its own.
+PASSENGERS = "constscalar*XlowS34[3]={refS34.cdata(),refIS34.cdata(),hS34.cdata()};"
+REFI_ALIAS = "scalarField&refIS34=thetaNetRefIntact_.primitiveFieldRef();"
+REFI_BACK = "refIS34=XnewS34[1];"
+NEG_REF = "if(refS34[c]<0){++negS34;}"
+NEG_REFI = "if(refIS34[c]<0){++negS34;}"
+NEG_ADD = "fctNegAfter+=returnReduce(negS34,sumOp<label>());"
 
 CHECKPOINT = ('thetaNetRefIntactStepAccepted_=tmp<volScalarField>(newvolScalarField("",thetaNetRefIntact_));')
 ROLLBACK = ('thetaNetRefIntact_=thetaNetRefIntactStepAccepted_();'
@@ -246,15 +237,11 @@ def p_predictor(c: str) -> bool:
 
 def p_fct_part(c: str) -> bool:
     b = fn_body(c, "solveContentComponents")
-    i0, i1, i2 = b.find(FCT_AFTER), b.find(FCT_PART), b.find(FCT_BEFORE)
-    if not (0 <= i0 < i1 < i2 and b.count(FCT_PART) == 1):
-        return False
-    seg = b[i1:i1 + len(FCT_PART)]
-    # lambda and AR are read: no write to either, no limiter, no fctApply in ref_I's part
-    return ("lambda=" not in seg and "lambda.primitiveFieldRef" not in seg and "lamI[" + "facei]=" not in seg
-            and "aRI[facei]=" not in seg and "fctLimiter(" not in seg and "fctApply(" not in seg
-            and seg.count("primitiveFieldRef()") == 1
-            and b.count("contentFctLambda_=") == 1)
+    i0, i1, i2 = b.find(REFI_ALIAS), b.find(PASSENGERS), b.find(REFI_BACK)
+    # no correction of ref_I's own: no limiter, no fctApply, no antidiffusive flux of it anywhere in the step
+    return (0 <= i0 < i1 < i2 and b.count(REFI_ALIAS) == 1 and b.count(PASSENGERS) == 1 and b.count(REFI_BACK) == 1
+            and "fctLimiter(thetaNetRefIntact_" not in b and "fctApply(thetaNetRefIntact_" not in b
+            and "fctAntidiffusiveFlux(carrier,thetaNetRefIntact_" not in b and "fluxI=" not in b)
 
 
 def p_checkpoint(c: str) -> bool:
@@ -266,7 +253,7 @@ def p_checkpoint(c: str) -> bool:
             and bt.find("thetaNetRefStepAccepted_=") < bt.find(CHECKPOINT)
             and 0 <= i_ref < bp.find(ROLLBACK) < bp.find('restoreDamagePartition("")')
             and bp.count(ROLLBACK) == 1
-            and bc.find(NEG_REF) >= 0 and bc.find(NEG_REF + "" + NEG_REFI) >= 0)
+            and bc.count(NEG_REF + NEG_REFI) == 1 and bc.find(NEG_REF + NEG_REFI) < bc.find(NEG_ADD))
 
 
 def braced(b: str, head: str) -> str:
@@ -320,8 +307,8 @@ PREDICATES = (
      "ref_I = ref after ref's seed (section 2)", p_seed_and_write),
     ("predictor: ref's own label operator with the Sp term, ref's solver dictionary built in code, "
      "tolerance 0, minIter = maxIter = ref's executed iterations (section 2, RT36 change 2)", p_predictor),
-    ("FCT part: r_d lambda AR on the donor, denominator guarded, lambda/AR read only, between ref's "
-     "limiter and fctApply (section 2)", p_fct_part),
+    ("FCT part (S34 2.1): ref_I rides theta's limited flux in the passengers' donorShares call (index 1, "
+     "written back), no correction of its own", p_fct_part),
     ("checkpoint: beginPlateletOuterTransaction, the corrector roll-back after ref's, negAfter beside "
      "ref's (section 2, RT36 change 3)", p_checkpoint),
     ("transfers: rupture (1-dsNew)/(1-ds) only inside dsNew > ds, emptying 0 where pI_old > 0 and pI = 0, "
@@ -384,18 +371,12 @@ MUTATIONS = (
      "            thetaNetRefIntact_.correctBoundaryConditions();\n", 1),
     ("the all-or-none refusal removed (c)", "        if (hasRefI != hasPartition)\n",
      "        if (false)\n", 1),
-    ("lambda written by the kernel (d)",
-     "                const scalar fluxI = rD*laI;\n",
-     "                const scalar fluxI = rD*laI;\n                lambda[facei] = rD*lamI[facei];\n", 3),
-    ("lambda tightened by ref_I (d)",
-     "            const scalarField& lamI = lambda.primitiveField();\n",
-     "            lambda = min(lambda, lambda);\n"
-     "            const scalarField& lamI = lambda.primitiveField();\n", 3),
-    ("the donor ratio's product guarded, not its denominator (d)",
-     "                    refLowI[donorI] != 0\n", "                    laI != 0\n", 3),
-    ("the ratio's denominator not ref^low (d)",
-     "            const scalarField& refLowI = thetaNetRef_.primitiveField();\n",
-     "            const scalarField& refLowI = thetaNetRefIntact_.primitiveField();\n", 3),
+    ("ref_I given ref's ratio in the passengers' call (d)",
+     "                {refS34.cdata(), refIS34.cdata(), hS34.cdata()};\n",
+     "                {refS34.cdata(), refS34.cdata(), hS34.cdata()};\n", 3),
+    ("ref_I left at its predictor (d)", "            refIS34 = XnewS34[1];\n", "", 3),
+    ("ref_I given its own limiter back (d)", "            refIS34 = XnewS34[1];\n",
+     "            refIS34 = XnewS34[1];\n            fctApply(thetaNetRefIntact_, lambda, AC);\n", 3),
     ("the Sp term dropped (e)",
      "              - fvm::Sp(fvc::surfaceIntegrate(carrier), thetaNetRefIntact_)\n", "", 2),
     ("a plain solve to tolerance (e)", "            thetaNetRefIntactEqn.solve(refIControls);\n",
@@ -408,8 +389,7 @@ MUTATIONS = (
     ("the checkpoint omitted (f)",
      '                "thetaNetRefIntactStepAccepted", thetaNetRefIntact_\n',
      '                "thetaNetRefIntactStepAccepted", thetaNetRef_\n', 4),
-    ("negAfter omitted (f)", "            if (thetaNetRefIntact_[celli] < 0)\n",
-     "            if (false)\n", 4),
+    ("negAfter omitted (f)", "                if (refIS34[c] < 0) { ++negS34; }\n", "", 4),
     ("log key dropped", '        << " proxyDevP99=" << proxyDevP99\n', "", 6),
     ("log key dropped: proxyDevMin", '        << " proxyDevMin=" << proxyDevMin\n', "", 6),
     ("log key dropped: proxyDevP01", '        << " proxyDevP01=" << proxyDevP01\n', "", 6),

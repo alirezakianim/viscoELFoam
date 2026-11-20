@@ -719,10 +719,17 @@ def every_indicator_site_is_one_of_two_forms(src: str) -> bool:
     writeS17SecondDifferences() (1, i33), the segregated path, refused in the
     constructor. No site was added; the required set loses only
     writeS17SecondDifferences.
+
+    S34 (2026-11-19, design 2026-11-19-S34 section 7) took it to 31 across
+    23: the passengers' hull count (refHullOut on PHASE_CLOT_CONTENT_FCT)
+    reads the indicator for the tear law's isSkel rule. The scanner files it
+    under solvePhaseField() (solveContentComponents' definition line has no
+    `(`). It is a diagnostic and drives nothing: the required set is
+    unchanged.
     """
     sites = {f: v for f, v in sites_in(src, INDICATOR).items()
              if f not in INDICATOR_ACCESSORS}
-    return (sum(len(v) for v in sites.values()) == 30 and len(sites) == 22
+    return (sum(len(v) for v in sites.values()) == 31 and len(sites) == 23
             and {"updateReleasedIndicator", "updateBondHold", "tornNetworkCells",
                  "releaseDetachedMaterial", "skeletonFaceStress",
                  "writeBalanceDiagnostic", "intrinsicDragRate",
@@ -1406,15 +1413,15 @@ class IndicatorBasisTests(unittest.TestCase):
         self.assertTrue(every_indicator_site_is_one_of_two_forms(self.src))
 
     def test_site_inventory_sees_a_site_added_or_removed(self):
-        # S25 V25-11: the census must FAIL on a site appearing or vanishing (30 across 22 since S-01, 2026-11-17).
+        # S25 V25-11: the census must FAIL on a site appearing or vanishing (31 across 23 since S34, 2026-11-19).
         anchor = "    const volScalarField indLR(phaseIndicator());\n"
         self.assertEqual(self.src.count(anchor), 1, "census mutation anchor not unique")
         added = self.src.replace(anchor, anchor + "    const volScalarField indLR2(phaseIndicator());\n", 1)
         self.assertFalse(every_indicator_site_is_one_of_two_forms(added),
-                         "a 31st indicator read in the same function was not detected")
+                         "a 32nd indicator read in the same function was not detected")
         removed = self.src.replace(anchor, "", 1)
         self.assertFalse(every_indicator_site_is_one_of_two_forms(removed),
-                         "removing reportLoadRatio()'s read (29 across 21) was not detected")
+                         "removing reportLoadRatio()'s read (30 across 22) was not detected")
         self.assertTrue(every_indicator_site_is_one_of_two_forms(self.src + "\n// no-op control\n"))
 
 

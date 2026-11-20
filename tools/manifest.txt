@@ -154,6 +154,7 @@ scripts/check_s25_restart_cap_refusals.py
 scripts/check_s26_dt_bounds.py
 scripts/check_s27_wiring.py
 scripts/check_s28_wiring.py
+scripts/check_s34_damage_threshold.py
 scripts/check_saddle_mesh.py
 scripts/check_scheme_coverage.py
 scripts/check_stage2_case_generation.py

@@ -3129,6 +3129,14 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         << " ltD2=" << skeletonLawCoeffs_.D2
         << " ltKappa=" << skeletonLawCoeffs_.kappa
         << endl;
+    // S34 B (DECISIONS D5): the phase field's threshold per unit G, w_c, and
+    // the uniaxial rupture stretch it stands for (lc, refused above unless
+    // > 1); solveDamage drives Dg with max(H - chi G w_c, 0).
+    Info<< "PHASE_CLOT_S34_CONFIG"
+        << " damageThresholdStretch=" << networkCriticalStretch_
+        << " damageThresholdEnergy=" << damageThresholdEnergy()
+        << " damageThresholdLaw=" << skeletonLaw_
+        << endl;
 
     // ---- S26 (design 2026-10-17-S26 rev. 2 + rev. 2.1, D7) -----------------
     // The be accuracy bound's declared per-step tolerance on the be stress
@@ -3801,10 +3809,12 @@ Foam::solvers::phaseClotAxisymmetricFluid::networkPressure() const
     //     and Batch 16 compacted; a one-sided law would have fixed one run and
     //     left the other. Both are the same missing term.
     //
-    // K_n = networkPressureCoeff * gD * G. Same gD as the deviatoric stress,
-    // so broken material loses its bulk stiffness exactly as it loses its
-    // shear stiffness -- a fully damaged network must not resist compaction
-    // like an intact one. Reusing GField_ means the core/shell contrast is
+    // K_n = networkPressureCoeff * g * G. S34 D1 (design 2026-11-19-S34
+    // section 2.2): g = gD, the deviatoric stress's, on the TENSION branch
+    // only (a < phi_s0); the packing branch takes the undegraded gU (gD at Dg
+    // = 0): sources 115 eq.35 and 116 eq.23 do not degrade the compressive
+    // volumetric energy. Torn content keeps the packing branch too (a model
+    // choice, design 2.2). Reusing GField_ means the core/shell contrast is
     // inherited rather than re-declared.
     //
     // phi_s IS CLAMPED STRICTLY BELOW phi_s_max before the divide. Not
@@ -3852,12 +3862,48 @@ Foam::solvers::phaseClotAxisymmetricFluid::networkPressure() const
     {
         checkNetworkArgument(phiS, "convexExcess network pressure");
 
-        return volScalarField::New
+        tmp<volScalarField> tPn
         (
-            "networkPressure",
-            networkPressureCoeff_*gD*GField_
+            volScalarField::New
+            (
+                "networkPressure",
+                networkPressureCoeff_*gD*GField_
+               *(phiSMax - phiS0)*(phiS - phiS0)/(phiS*(phiSMax - phiS))
+            )
+        );
+        // S34 D1: the same expression at Dg = 0, then the branch per value.
+        const volScalarField pnU
+        (
+            networkPressureCoeff_*(1.0 + etaRes_)*GField_
            *(phiSMax - phiS0)*(phiS - phiS0)/(phiS*(phiSMax - phiS))
         );
+        volScalarField& pnD = tPn.ref();
+        {
+            scalarField& pnDI = pnD.primitiveFieldRef();
+            const scalarField& pnUI = pnU.primitiveField();
+            forAll(pnDI, celli)
+            {
+                pnDI[celli] =
+                    networkPressureKernel::tensionDegradedPressure
+                    (
+                        pnUI[celli], pnDI[celli]
+                    );
+            }
+        }
+        volScalarField::Boundary& pnDB = pnD.boundaryFieldRef();
+        forAll(pnDB, patchi)
+        {
+            forAll(pnDB[patchi], facei)
+            {
+                pnDB[patchi][facei] =
+                    networkPressureKernel::tensionDegradedPressure
+                    (
+                        pnU.boundaryField()[patchi][facei],
+                        pnDB[patchi][facei]
+                    );
+            }
+        }
+        return tPn;
     }
 }
 
@@ -4701,6 +4747,21 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                                    b1, lc, refI[celli], theta
                                )
                             << " refReset=" << refReset
+                            << " Rold="
+                            << (
+                                   s34ROld_.size() == bI.size()
+                                 ? s34ROld_[celli] : -1.0
+                               )
+                            << " Rlow="
+                            << (
+                                   s34RLow_.size() == bI.size()
+                                 ? s34RLow_[celli] : -1.0
+                               )
+                            << " RstencilD="
+                            << (
+                                   s34RStencilD_.size() == bI.size()
+                                 ? s34RStencilD_[celli] : -1.0
+                               )
                             << endl;
                     }
                     if (refReset)
@@ -4766,6 +4827,11 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
         // D74: ref_I's patches follow its cells; its transfers are booked.
         thetaNetRefIntact_.correctBoundaryConditions();
         refITransferStep_ += refITransfer;
+        // S34 T: this step's event keys are read; a step whose transport
+        // does not run prints -1, not a stale value.
+        s34ROld_.clear();
+        s34RLow_.clear();
+        s34RStencilD_.clear();
         // S23 section 2.5: the step's events, and R's max and quantiles over
         // isSkel BEFORE the reset (serial: the design's S23 is serial).
         reduce(nVol, sumOp<label>());
@@ -5137,6 +5203,56 @@ Foam::solvers::phaseClotAxisymmetricFluid::progressiveDamageCeiling() const
         networkDamageOnsetStretch_,
         networkDamageStretchScale_
     );
+}
+
+
+Foam::scalar
+Foam::solvers::phaseClotAxisymmetricFluid::damageIsochoricEnergy
+(
+    const symmTensor& beV,
+    const scalar JV
+) const
+{
+    const double beA[6] =
+        {beV.xx(), beV.xy(), beV.xz(), beV.yy(), beV.yz(), beV.zz()};
+    double eE[3] = {0, 0, 0};
+    vector evE(Zero);
+    if (skeletonLawLT_)
+    {
+        evE = eigenValues(beV);
+        eE[0] = evE.x();
+        eE[1] = evE.y();
+        eE[2] = evE.z();
+    }
+    double WV = 0;
+    if
+    (
+        !skeletonLawKernel::damageEnergy
+        (
+            skeletonLawLT_, skeletonLawTable_, beA, eE, JV, WV
+        )
+    )
+    {
+        FatalErrorInFunction
+            << "skeletonLaw valanisLandelTrilinear: be = " << beV
+            << " (eigenvalues " << evE << ", J " << JV << ") is "
+            << "not SPD, so LT's energy has no real stretches."
+            << exit(FatalError);
+    }
+    return WV;
+}
+
+
+Foam::scalar
+Foam::solvers::phaseClotAxisymmetricFluid::damageThresholdEnergy() const
+{
+    // S34 B (design section 2.3; DECISIONS D5): the energy the driver of H
+    // stores, by the driver's own function, at the uniaxial state of the
+    // rupture stretch, incompressible in the driver's measure (det be = 1,
+    // so J = 1 and the volumetric half 0.5 K <ln J>+^2 is 0).
+    const scalar lc = networkCriticalStretch_;
+    const symmTensor beU(sqr(lc), 0, 0, 1/lc, 0, 1/lc);
+    return damageIsochoricEnergy(beU, sqrt(det(beU)));
 }
 
 
@@ -8872,65 +8988,36 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
         (
             max(log(J), dimensionedScalar("zero", dimless, 0))
         );
-        const volScalarField I1bar(pow(J, -2.0/3.0)*tr(be_));
-
-        psiPlusRaw =
-            0.5*bulkK*sqr(lnJPos)
-          + 0.5*GField_*(I1bar - dimensionedScalar("three", dimless, 3));
-
-        if (skeletonLawLT_)
+        // S34 B (design section 2.3; DECISIONS D5): ONE energy function per
+        // cell for both laws, damageIsochoricEnergy, so that the threshold
+        // w_c (damageThresholdEnergy) is this same function at the rupture
+        // stretch. Neo-Hookean: 0.5 (I1bar - 3), I1bar = J^(-2/3) tr(be).
+        // LT (S25 A, design section 2A, physics 08 Q1): LT's own isochoric
+        // energy, G0 sum_i w(lbar_i) (w' = tauHat/l; 0.5 G (I1bar - 3) is
+        // the same sum for tauHat = l^2). Both with today's vol/dev split:
+        // the same J and the same volumetric half.
+        volScalarField Wiso("Wiso", 0.0*lnJPos);
         {
-            // S25 A (design section 2A, physics 08 Q1): the damage energy
-            // under LT is LT's own isochoric energy, G0 sum_i w(lbar_i)
-            // (w' = tauHat/l; 0.5 G (I1bar - 3) is the same sum for
-            // tauHat = l^2), with today's vol/dev split: the same J and
-            // the same volumetric half.
-            volScalarField WLT("WLT", 0.0*I1bar);
-            const auto lawEnergy = [this]
-            (
-                const symmTensor& beV, const scalar JV
-            )
+            scalarField& WI = Wiso.primitiveFieldRef();
+            const symmTensorField& beW = be_.primitiveField();
+            const scalarField& JW = J.primitiveField();
+            forAll(WI, celli)
             {
-                const vector evE(eigenValues(beV));
-                const double eE[3] = {evE.x(), evE.y(), evE.z()};
-                double WV = 0;
-                if
-                (
-                    !skeletonLawKernel::energy
-                    (
-                        skeletonLawTable_, eE, JV, WV
-                    )
-                )
-                {
-                    FatalErrorInFunction
-                        << "skeletonLaw valanisLandelTrilinear: be = " << beV
-                        << " (eigenvalues " << evE << ", J " << JV << ") is "
-                        << "not SPD, so LT's energy has no real stretches."
-                        << exit(FatalError);
-                }
-                return WV;
-            };
+                WI[celli] = damageIsochoricEnergy(beW[celli], JW[celli]);
+            }
+            volScalarField::Boundary& WB = Wiso.boundaryFieldRef();
+            forAll(WB, patchi)
             {
-                scalarField& WI = WLT.primitiveFieldRef();
-                const symmTensorField& beW = be_.primitiveField();
-                const scalarField& JW = J.primitiveField();
-                forAll(WI, celli)
+                const symmTensorField& beP = be_.boundaryField()[patchi];
+                const scalarField& JP = J.boundaryField()[patchi];
+                forAll(WB[patchi], facei)
                 {
-                    WI[celli] = lawEnergy(beW[celli], JW[celli]);
-                }
-                volScalarField::Boundary& WB = WLT.boundaryFieldRef();
-                forAll(WB, patchi)
-                {
-                    const symmTensorField& beP = be_.boundaryField()[patchi];
-                    const scalarField& JP = J.boundaryField()[patchi];
-                    forAll(WB[patchi], facei)
-                    {
-                        WB[patchi][facei] = lawEnergy(beP[facei], JP[facei]);
-                    }
+                    WB[patchi][facei] =
+                        damageIsochoricEnergy(beP[facei], JP[facei]);
                 }
             }
-            psiPlusRaw = 0.5*bulkK*sqr(lnJPos) + GField_*WLT;
         }
+        psiPlusRaw = 0.5*bulkK*sqr(lnJPos) + GField_*Wiso;
     }
 
     // WEIGHT THE DRIVING ENERGY BY THE SOLID FRACTION.
@@ -9085,8 +9172,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
             << " HrawMax=" << HrawMax_ << endl;
     }
 
-    // (Gc/ell)(Dg - ell^2 lap Dg) = 2 (1 - Dg) H
-    //  => [Gc/ell + 2H] Dg - (Gc ell) lap Dg = 2H
+    // (Gc/ell)(Dg - ell^2 lap Dg) = 2 (1 - Dg) Hc
+    //  => [Gc/ell + 2Hc] Dg - (Gc ell) lap Dg = 2Hc
     //
     // Gc IS A FIELD. A core at the physiological 5.547 J/m2 under a shell at a
     // calibrated value cannot be damaged by any load this model reaches --
@@ -9094,18 +9181,132 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
     // its shape" is a property of the material assignment rather than an
     // outcome to be hoped for. That is the guarantee the core/shell case rests
     // on.
-    const volScalarField coeff(GcField_/ell_ + 2.0*H_);
+    //
+    // S34 B (design section 2.3, DECISIONS D1 and D5): the equation is driven
+    // by Hc = max(H - chi G w_c, 0), source 67 eq. 126's form, not by H. w_c
+    // is the driver's own energy per unit G at the incompressible uniaxial
+    // state of the rupture stretch (damageThresholdEnergy), in the measure H
+    // stores (chi psi+raw), so the phase field acts only past the energy at
+    // which the fibre law tears. H itself, its transport and its readers
+    // above are unchanged.
+    const scalar wcS34 = damageThresholdEnergy();
+    volScalarField Hc("Hc", H_);
+    {
+        scalarField& hcI = Hc.primitiveFieldRef();
+        const scalarField& hI = H_.primitiveField();
+        const scalarField& cI = chiDamage.primitiveField();
+        const scalarField& gI = GField_.primitiveField();
+        forAll(hcI, celli)
+        {
+            hcI[celli] = skeletonLawKernel::thresholdedDriver
+            (
+                hI[celli], cI[celli]*gI[celli], wcS34
+            );
+        }
+        volScalarField::Boundary& hcB = Hc.boundaryFieldRef();
+        forAll(hcB, patchi)
+        {
+            const scalarField& hP = H_.boundaryField()[patchi];
+            const scalarField& cP = chiDamage.boundaryField()[patchi];
+            const scalarField& gP = GField_.boundaryField()[patchi];
+            forAll(hcB[patchi], facei)
+            {
+                hcB[patchi][facei] = skeletonLawKernel::thresholdedDriver
+                (
+                    hP[facei], cP[facei]*gP[facei], wcS34
+                );
+            }
+        }
+    }
+    const volScalarField coeff(GcField_/ell_ + 2.0*Hc);
 
     fvScalarMatrix DgEqn
     (
         fvm::Sp(coeff, Dg_)
       - fvm::laplacian(GcField_*ell_, Dg_)
      ==
-        2.0*H_
+        2.0*Hc
     );
 
+    // fvMatrix::solve()'s own selection, held so the instrument below reads
+    // the tolerance from the dictionary the solve used.
+    const dictionary& dgSolverDict = mesh_.solution().solverDict
+    (
+        Dg_.select
+        (
+            !mesh_.schemes().steady()
+         && solutionControl::finalIteration(mesh_)
+        )
+    );
     fvConstraints().constrain(DgEqn);
-    DgEqn.solve();
+    DgEqn.solve(dgSolverDict);
+
+    // S34 B instrument (DECISIONS D6): where Hc = 0 there is no source, so by
+    // the M-matrix property Dg_P <= max over face neighbours; count the cells
+    // exceeding it by more than the solve's tolerance (lduMatrix::solver's
+    // own read: lookupOrDefault 1e-6). Face neighbours: internal faces, a
+    // coupled patch's other side, a fixed value; zeroGradient, wedge and
+    // empty faces carry the cell's own value and are none. Before the clip,
+    // which could hide an excess at 0 or 1.
+    {
+        const scalar dgTol =
+            dgSolverDict.lookupOrDefault<scalar>("tolerance", 1e-6);
+        const scalarField& dgI = Dg_.primitiveField();
+        scalarField dgNbrMax(dgI.size(), -vGreat);
+        const labelUList& own = mesh_.owner();
+        const labelUList& nei = mesh_.neighbour();
+        forAll(own, facei)
+        {
+            dgNbrMax[own[facei]] = max(dgNbrMax[own[facei]], dgI[nei[facei]]);
+            dgNbrMax[nei[facei]] = max(dgNbrMax[nei[facei]], dgI[own[facei]]);
+        }
+        forAll(Dg_.boundaryField(), patchi)
+        {
+            const fvPatchScalarField& dgPf = Dg_.boundaryField()[patchi];
+            if (!dgPf.coupled() && !dgPf.fixesValue())
+            {
+                continue;
+            }
+            const scalarField dgN
+            (
+                dgPf.coupled() ? dgPf.patchNeighbourField()() : dgPf
+            );
+            const labelUList& fc = dgPf.patch().faceCells();
+            forAll(fc, facei)
+            {
+                dgNbrMax[fc[facei]] = max(dgNbrMax[fc[facei]], dgN[facei]);
+            }
+        }
+        const scalarField& hcC = Hc.primitiveField();
+        label hcZeroCells = 0, hcZeroDgAbove = 0;
+        scalar hcZeroDgMaxExcess = -vGreat;
+        forAll(dgI, celli)
+        {
+            if (hcC[celli] != 0)
+            {
+                continue;
+            }
+            const scalar excess = dgI[celli] - dgNbrMax[celli];
+            ++hcZeroCells;
+            hcZeroDgMaxExcess = max(hcZeroDgMaxExcess, excess);
+            if
+            (
+                skeletonLawKernel::hcZeroAboveNeighbours
+                (
+                    hcC[celli], excess, dgTol
+                )
+            )
+            {
+                ++hcZeroDgAbove;
+            }
+        }
+        Info<< "PHASE_CLOT_S34_HC_DG time=" << runTime.userTimeValue()
+            << " hcZeroCells=" << returnReduce(hcZeroCells, sumOp<label>())
+            << " hcZeroDgAbove=" << returnReduce(hcZeroDgAbove, sumOp<label>())
+            << " hcZeroDgMaxExcess="
+            << returnReduce(hcZeroDgMaxExcess, maxOp<scalar>())
+            << " dgTolerance=" << dgTol << endl;
+    }
 
     // Damage is bounded and monotone by construction; clip against round-off.
     Dg_ = min
@@ -10876,14 +11077,20 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveContentComponents
     scalar fctLamMin = -1;
     scalar fctLamFluxMean = -1;
     label fctNegAfter = -1;
+    // S34 T (design section 7): skeleton cells whose ref/theta after the
+    // passenger step leaves the hull of ref/theta after the predictor over
+    // the cell and its active donors (1e-12 relative to the magnitudes the
+    // step sums, fix 14). -1: not yet set.
+    label s34HullOut = -1;
 
     // S10 FIX 3: THE FLUX CORRECTION. Everything above is the upwind
     // predictor; this adds, face by face, as much of the (linear - upwind)
-    // flux as keeps EVERY transported field within its local bounds. ONE
+    // flux as keeps EVERY transported content within its local bounds. ONE
     // limiter for all of them -- the minimum -- so thetaC + thetaH still obeys
-    // the equation its parts obey, and thetaNetRef moves with them exactly
-    // where the carrier is divergence-free. The total is limited in its own
-    // right as well, so theta itself creates no new extremum.
+    // the equation its parts obey. The total is limited in its own right as
+    // well, so theta itself creates no new extremum. S34 T: the reference
+    // has no limiter and no correction of its own here; it rides theta's
+    // limited flux with ref_I and H (the partition block below).
     {
         const volScalarField thetaLow("thetaLow", thetaC_ + thetaH_);
         const volScalarField thetaOld
@@ -10902,61 +11109,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveContentComponents
         lambda = min(lambda, fctLimiter(thetaH_, thetaH_.oldTime(), AH));
         lambda = min(lambda, fctLimiter(thetaLow, thetaOld, AT));
 
-        tmp<surfaceScalarField> tAR;
-        {
-            tAR = fctAntidiffusiveFlux(carrier, thetaNetRef_);
-            lambda = min
-            (
-                lambda,
-                fctLimiter(thetaNetRef_, thetaNetRef_.oldTime(), tAR())
-            );
-        }
-
-        // D74 (design section 2): ref_I's FCT PART, ref_I -= (dt/V) sum
-        // +-(r_d lambda AR), with r_d = ref_I^low/ref^low of the cell the
-        // face's lambda AR LEAVES (owner where lambda AR > 0, as fctApply
-        // takes it from the owner), read here, after both predictors and
-        // before fctApply moves ref. r_d = 0 where ref^low = 0: the
-        // DENOMINATOR is guarded (its outflow is then zero anyway, red team
-        // 36 F9). lambda and AR are READ, never written: theta's, ref's and
-        // the partition's limited fluxes are the shipped ones.
-        if (tAR.valid())
-        {
-            const labelUList& ownI = mesh_.owner();
-            const labelUList& neiI = mesh_.neighbour();
-            const scalarField& lamI = lambda.primitiveField();
-            const scalarField& aRI = tAR().primitiveField();
-            const scalarField& refLowI = thetaNetRef_.primitiveField();
-            const scalarField& refILowI = thetaNetRefIntact_.primitiveField();
-            const scalarField& VI = mesh_.V();
-            const scalar dtI = runTime.deltaTValue();
-            scalarField divI(mesh_.nCells(), 0.0);
-            forAll(ownI, facei)
-            {
-                const scalar laI = lamI[facei]*aRI[facei];
-                const label donorI = laI > 0 ? ownI[facei] : neiI[facei];
-                const scalar rD =
-                    refLowI[donorI] != 0
-                  ? refILowI[donorI]/refLowI[donorI]
-                  : 0.0;
-                const scalar fluxI = rD*laI;
-                divI[ownI[facei]] += fluxI;
-                divI[neiI[facei]] -= fluxI;
-            }
-            scalarField& refIC = thetaNetRefIntact_.primitiveFieldRef();
-            forAll(refIC, celli)
-            {
-                refIC[celli] -= dtI/VI[celli]*divI[celli];
-            }
-            thetaNetRefIntact_.correctBoundaryConditions();
-        }
-
         fctApply(thetaC_, lambda, AC);
         fctApply(thetaH_, lambda, AH);
-        if (tAR.valid())
-        {
-            fctApply(thetaNetRef_, lambda, tAR());
-        }
 
         contentFctLambda_ = tmp<surfaceScalarField>
         (
@@ -10991,18 +11145,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveContentComponents
         forAll(thetaC_, celli)
         {
             if (thetaC_[celli] < 0 || thetaH_[celli] < 0) { ++negAfter; }
-            if
-            (
-                thetaNetRef_[celli] < 0
-            )
-            {
-                ++negAfter;
-            }
-            // D74: and the intact reference (design section 2).
-            if (thetaNetRefIntact_[celli] < 0)
-            {
-                ++negAfter;
-            }
         }
         reduce(active, sumOp<label>());
         reduce(limited, sumOp<label>());
@@ -11081,6 +11223,217 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveContentComponents
                 << exit(FatalError);
         }
         P2afterC = Pnew[1];
+
+        // S34 T (design 2026-11-19-S34 section 2.1): THE REFERENCE, THE
+        // INTACT REFERENCE AND H RIDE THETA'S LIMITED FLUX. The same donor
+        // content thL and the same g = lambda_theta A_theta as the partition's
+        // call above, so each of ref/theta, ref_I/theta and H/theta after the
+        // step is a content-weighted convex mix of its donors' values after
+        // the predictor. The predictors stay as they are: ref's and ref_I's
+        // -Sp(surfaceIntegrate(carrier)) is where the volume change enters.
+        {
+            const scalarField& thOldS34 =
+                thetaC_.oldTime().primitiveField();
+            const scalarField& thHOldS34 =
+                thetaH_.oldTime().primitiveField();
+            const scalarField& refOldS34 =
+                thetaNetRef_.oldTime().primitiveField();
+            scalarField& refS34 = thetaNetRef_.primitiveFieldRef();
+            scalarField& refIS34 = thetaNetRefIntact_.primitiveFieldRef();
+            scalarField& hS34 = H_.primitiveFieldRef();
+
+            // log-only: ratios before the step and after the predictor, and
+            // the stencil's largest ratio times the carrier's dilation, in
+            // the form the implicit upwind predictors give EXACTLY (fix 14,
+            // B3): ref's row is (V/dt + in_int) r = (V/dt) r_old + sum_in
+            // |F| r_N and theta's (V/dt + out - in_B) t = (V/dt) t_old +
+            // sum_in |F| t_N (zeroGradient patches: an inflow face takes the
+            // cell's own value), so R_low is a convex mix of the cell's OLD
+            // ratio and its inflow neighbours' PREDICTOR ratios times
+            // (V/dt + out - in_B)/(V/dt + in_int). Serial: no coupled patch.
+            // Every denominator here is > 0 or replaced by 1 before the
+            // division (FOAM_SIGFPE).
+            s34ROld_.setSize(nC);
+            s34RLow_.setSize(nC);
+            s34RStencilD_.setSize(nC);
+            scalarField inS34(nC, 0.0);
+            scalarField inBS34(nC, 0.0);
+            scalarField outS34(nC, 0.0);
+            {
+                const scalarField& carI = carrier.primitiveField();
+                forAll(own, facei)
+                {
+                    const scalar fl = carI[facei];
+                    if (fl > 0)
+                    {
+                        outS34[own[facei]] += fl;
+                        inS34[nei[facei]] += fl;
+                    }
+                    else
+                    {
+                        inS34[own[facei]] -= fl;
+                        outS34[nei[facei]] -= fl;
+                    }
+                }
+                forAll(carrier.boundaryField(), patchi)
+                {
+                    const scalarField& carP = carrier.boundaryField()[patchi];
+                    const labelUList& fcP =
+                        mesh_.boundary()[patchi].faceCells();
+                    forAll(carP, facei)
+                    {
+                        if (carP[facei] > 0)
+                        {
+                            outS34[fcP[facei]] += carP[facei];
+                        }
+                        else
+                        {
+                            inBS34[fcP[facei]] -= carP[facei];
+                        }
+                    }
+                }
+            }
+            for (label c = 0; c < nC; ++c)
+            {
+                const scalar tO = thOldS34[c] + thHOldS34[c];
+                s34ROld_[c] =
+                    tO > 0 ? refOldS34[c]/(tO > 0 ? tO : 1.0) : -1.0;
+                s34RLow_[c] =
+                    thL[c] > 0 ? refS34[c]/(thL[c] > 0 ? thL[c] : 1.0) : -1.0;
+                s34RStencilD_[c] = s34ROld_[c];
+            }
+            {
+                const scalarField& carI = carrier.primitiveField();
+                forAll(own, facei)
+                {
+                    const label o = own[facei];
+                    const label n = nei[facei];
+                    if (carI[facei] > 0)
+                    {
+                        s34RStencilD_[n] = max(s34RStencilD_[n], s34RLow_[o]);
+                    }
+                    else if (carI[facei] < 0)
+                    {
+                        s34RStencilD_[o] = max(s34RStencilD_[o], s34RLow_[n]);
+                    }
+                }
+            }
+            for (label c = 0; c < nC; ++c)
+            {
+                const scalar vdt = V[c]/dt;
+                if (s34RStencilD_[c] >= 0)
+                {
+                    s34RStencilD_[c] *=
+                        (vdt + outS34[c] - inBS34[c])/(vdt + inS34[c]);
+                }
+            }
+
+            const scalar* XlowS34[3] =
+                {refS34.cdata(), refIS34.cdata(), hS34.cdata()};
+            scalarField XnewS34[3];
+            scalar* XnewPS34[3];
+            for (label x = 0; x < 3; ++x)
+            {
+                XnewS34[x].setSize(nC);
+                XnewPS34[x] = XnewS34[x].data();
+            }
+            std::vector<scalar> fFaceS34;
+            const damagePartitionKernel::Stats<scalar> stS34 =
+                damagePartitionKernel::donorShares<scalar, label>
+                (
+                    nC, nF, own.cdata(), nei.cdata(), V.cdata(), dt,
+                    thL.cdata(), g.cdata(), 3, XlowS34, XnewPS34, fFaceS34
+                );
+            if (stS34.error)
+            {
+                FatalErrorInFunction
+                    << "S34 passenger transport (ref, ref_I, H) refused: "
+                    << stS34.error << " (index " << label(stS34.where)
+                    << ")." << exit(FatalError);
+            }
+
+            // section 7's hull, over skeleton cells (the tear law's isSkel
+            // rule), BEFORE ref is overwritten below.
+            {
+                scalarField loS34(nC, -1.0);
+                scalarField hiS34(nC, -1.0);
+                for (label c = 0; c < nC; ++c)
+                {
+                    if (thL[c] > 0)
+                    {
+                        loS34[c] = s34RLow_[c];
+                        hiS34[c] = s34RLow_[c];
+                    }
+                }
+                forAll(own, facei)
+                {
+                    if (g[facei] == 0) { continue; }
+                    const label d = g[facei] > 0 ? own[facei] : nei[facei];
+                    const label r = g[facei] > 0 ? nei[facei] : own[facei];
+                    const scalar Rd = s34RLow_[d];
+                    loS34[r] = hiS34[r] < 0 ? Rd : min(loS34[r], Rd);
+                    hiS34[r] = max(hiS34[r], Rd);
+                }
+                const volScalarField indS34(phaseIndicator());
+                const scalarField& indS34I = indS34.primitiveField();
+                const scalarField& phiSkelS34 = phiSkel_.primitiveField();
+                const scalarField& thCN = thetaC_.primitiveField();
+                const scalarField& thHN = thetaH_.primitiveField();
+                // fix 14 (B2): 1e-12 relative to the magnitudes theta and X
+                // are summed from, thL + (dt/V) sum |g|, not to their
+                // difference: where the limiter drains a cell, R = X/theta
+                // loses ~1e-16 thL/theta to cancellation (13: 2.78e-12 out
+                // on a correct step). tN <= magS34, so the tolerance is
+                // >= 1e-12; it does not depend on R.
+                scalarField magS34(thL);
+                forAll(own, facei)
+                {
+                    if (g[facei] == 0) { continue; }
+                    magS34[own[facei]] += mag(g[facei])*(dt/V[own[facei]]);
+                    magS34[nei[facei]] += mag(g[facei])*(dt/V[nei[facei]]);
+                }
+                label out = 0;
+                for (label c = 0; c < nC; ++c)
+                {
+                    const bool isSkelS34 =
+                        residualChi_ > 0
+                      ? indS34I[c] - 0.5*residualChi_ >= 0
+                      : phiSkelS34[c] - 0.5*residualPhiS_ >= 0;
+                    const scalar tN = thCN[c] + thHN[c];
+                    if (!isSkelS34 || !(tN > 0)) { continue; }
+                    const scalar RN = XnewS34[0][c]/tN;
+                    const scalar tolS34 = 1e-12*magS34[c]/tN;
+                    if
+                    (
+                        hiS34[c] < 0
+                     || RN > hiS34[c]*(1 + tolS34)
+                     || RN < loS34[c]*(1 - tolS34)
+                    )
+                    {
+                        ++out;
+                    }
+                }
+                s34HullOut = returnReduce(out, sumOp<label>());
+            }
+
+            refS34 = XnewS34[0];
+            refIS34 = XnewS34[1];
+            hS34 = XnewS34[2];
+            thetaNetRef_.correctBoundaryConditions();
+            thetaNetRefIntact_.correctBoundaryConditions();
+            H_.correctBoundaryConditions();
+
+            // The FCT line's negAfter, for the two references (moved here
+            // from the FCT block: non-negative by the kernel's construction).
+            label negS34 = 0;
+            for (label c = 0; c < nC; ++c)
+            {
+                if (refS34[c] < 0) { ++negS34; }
+                if (refIS34[c] < 0) { ++negS34; }
+            }
+            fctNegAfter += returnReduce(negS34, sumOp<label>());
+        }
+
         std::vector<scalar> muF;
         std::vector<std::vector<scalar>> EF;
         const damagePartitionKernel::Stats<scalar> stE =
@@ -11209,6 +11562,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveContentComponents
             << " lambdaFluxMean=" << fctLamFluxMean
             << " negAfter=" << fctNegAfter
             << " zeroFluxRule=exactZero"
+            << " refHullOut=" << s34HullOut
             << " partitionSumDevMax="
             << (thetaTop > 0 ? devT/thetaTop : 0)
             << endl;
@@ -14374,7 +14728,14 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
             }
             const scalar aC = aS25[celli];
             const scalar gDS25 = sqr(1.0 - DgS25[celli]) + etaRes_;
-            const scalar KnS25 = networkPressureCoeff_*gDS25*GS25[celli];
+            // S34 D1: the packing slope is undegraded, as the pressure is.
+            const scalar KnS25 =
+                networkPressureCoeff_
+               *networkPressureKernel::packingSlopeDegradation
+                (
+                    aC, phi0S25, gDS25, 1.0 + etaRes_
+                )
+               *GS25[celli];
             const scalar dpdaS25 =
                 KnS25*(pmS25 - phi0S25)
                *(sqr(aC - phi0S25) + phi0S25*(pmS25 - phi0S25))
