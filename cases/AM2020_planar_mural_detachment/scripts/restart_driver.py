@@ -336,7 +336,7 @@ RESTART_KINDS = {"step_halved": {"system/controlDict": ("maxCo", "maxDeltaT"), "
                  # fixed_dt (probe design 2026-11-19-probe-held-clot-fixed-dt.md section 6): `adjustTimeStep no; deltaT <dt>` in controlDict and nothing else; nothing may be larger or smaller than the source's
                  # (the values are the case's own declaration, checked by fixed_dt_declaration), so no numeric ordering applies (LOWER_ONLY).
                  "fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT")}}
-# a READING child of fixed_dt (a sibling restart from the warm-up's stop write) differs from the warm-up in its write schedule too: a full write every step, purgeWrite 10.
+# a READING child of fixed_dt (a tarball restart of the warm-up's returned write, child.json write_every_step true) differs from the warm-up in its write schedule too: a full write every step, purgeWrite 10.
 KIND_READER_KEYS = {"fixed_dt": {"system/controlDict": ("writeControl", "writeInterval", "purgeWrite")}}
 LOWER_ONLY = ("step_halved",)
 KIND_FREE_VALUE = "<declared-step-key>"
@@ -347,6 +347,10 @@ KIND_FREE_VALUE = "<declared-step-key>"
 S34_LOG_MARKERS = (b"PHASE_CLOT_S34_CONFIG", b"refHullOut=")
 S34_LOG_MARKER = b" and no ".join(S34_LOG_MARKERS)       # the words the refusals print: "has no A and no B"
 S34_ALLOWED_KINDS = ("fixed_dt",)
+# probe design 2026-11-19-probe-held-clot-fixed-dt.md rev. 3, R3.5 row 12: a fixed_dt child whose source state was WRITTEN BY S34 (the three readers of FD_W's returned write) declares it in the controls
+# (`restart_state_release "s34"`, copied to child.json by the generator); the fixed_dt exemption above is then NOT applied to it, and a state without the markers (or of undecided release) is exit 4.
+STATE_RELEASE_KEY = "restart_state_release"
+STATE_RELEASE_VALUES = ("s34",)
 STATE_RELEASE_FILE = "state_release.json"      # written by extract_from_tarball next to the extracted source child, only when the tarball carries that child's log
 STATE_LOG = "log.phaseClotAxisymmetricFluid"   # the writing session's solver log, where a state is a case directory (a case-after-run `runs/<child>`) rather than an extraction
 
@@ -509,19 +513,23 @@ def fixed_dt_declaration(control: Path, dt) -> None:
         raise RestartError(3, f"{control}: restart_kind fixed_dt needs deltaT = child.json fixed_delta_t_s {dt!r} (found {None if dts is None else dts[2]!r})")
 
 
-def s34_state_refusal(src: Path, kind: str | None) -> dict | None:
+def s34_state_refusal(src: Path, kind: str | None, declared: str | None = None) -> dict | None:
     """S34 design section 5 ("a run must start from t = 0"): a state written before S34 is restarted ONLY under a kind in S34_ALLOWED_KINDS (fixed_dt, the probe's deliberate exception); every other restart of
     it, with no kind or another, is refused (exit 4). The release is decided from state_release(src), the log the state carries. A state with NO such evidence (a directory laid out by hand, a tarball
-    without that child's log) is UNDECIDED and is refused the same way: only the allowed kinds may restart from a state of unknown release. Returns the evidence (None when there is none and the kind is allowed)."""
+    without that child's log) is UNDECIDED and is refused the same way: only the allowed kinds may restart from a state of unknown release. Returns the evidence (None when there is none and the kind is allowed).
+    `declared` (child.json restart_state_release, "s34"): the child says its state was written by S34, so the exemption is NOT applied: the markers must be there (FD_8 / FD_7 / FD_6 read FD_W's returned write)."""
     rel = state_release(src)
-    if kind in S34_ALLOWED_KINDS:
+    if declared is not None and declared not in STATE_RELEASE_VALUES:
+        raise RestartError(4, f"{src}: restart_state_release {declared!r} must be one of {list(STATE_RELEASE_VALUES)}")
+    if kind in S34_ALLOWED_KINDS and declared is None:
         return rel
+    why = (f"child.json declares {STATE_RELEASE_KEY} {declared!r} (the state is S34's, so the fixed_dt exemption does not apply)" if declared is not None
+           else f"S34 design section 5 says a run starts from t = 0, and the one deliberate exception is restart_kind {'/'.join(S34_ALLOWED_KINDS)} (child.json restart_kind is {kind!r})")
     if rel is None:
-        raise RestartError(4, f"{src}: the release of this state cannot be decided: it carries neither {STATE_LOG} nor {STATE_RELEASE_FILE} (the extraction of a tarball that holds that child's log); S34 design section 5 says a run "
-                              f"starts from t = 0, and the one deliberate exception is restart_kind {'/'.join(S34_ALLOWED_KINDS)} (child.json restart_kind is {kind!r}); an undecided state is refused like a pre-S34 one")
+        raise RestartError(4, f"{src}: the release of this state cannot be decided: it carries neither {STATE_LOG} nor {STATE_RELEASE_FILE} (the extraction of a tarball that holds that child's log); {why}; "
+                              f"an undecided state is refused like a pre-S34 one")
     if rel.get("s34_marker") is not True:
-        raise RestartError(4, f"{src}: the state was written by a session whose log has no {S34_LOG_MARKER.decode()} ({rel.get('log')}, {rel.get('bytes_scanned')} bytes scanned): a release before S34; S34 design "
-                              f"section 5 says a run starts from t = 0, and the one deliberate exception is restart_kind {'/'.join(S34_ALLOWED_KINDS)} (child.json restart_kind is {kind!r})")
+        raise RestartError(4, f"{src}: the state was written by a session whose log has no {S34_LOG_MARKER.decode()} ({rel.get('log')}, {rel.get('bytes_scanned')} bytes scanned): a release before S34; {why}")
     return rel
 
 
@@ -542,17 +550,23 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     want_index = None
     kind = None
     fixed_dt = None
+    reading_child = False
+    declared_release = None
     if spec_path.is_file():
         try:
             _spec = json.loads(spec_path.read_text())
             want_index = _spec.get("restart_source_index")
             kind = _spec.get("restart_kind")           # S33: a declared difference from the source (RESTART_KINDS); none = today's path
             fixed_dt = _spec.get("fixed_delta_t_s")
+            reading_child = _spec.get("write_every_step") is True
+            declared_release = _spec.get(STATE_RELEASE_KEY)
         except (OSError, ValueError, AttributeError) as error:
             raise RestartError(4, f"{spec_path} cannot be read ({error!r})") from error
-    reading = kind == "fixed_dt" and sibling is not None        # a fixed_dt reading child: a sibling restart, its index is the sibling's stop (restart_index), not a tarball's restart_source_index
-    if kind is not None and (kind not in RESTART_KINDS or src == case or (type(want_index) is not int and not reading)):
-        raise RestartError(4, f"{spec_path} restart_kind {kind!r}: it must be one of {sorted(RESTART_KINDS)} and names a restart probe of ANOTHER session's write (restart_source_index) or, for fixed_dt, a sibling's; "
+    # a fixed_dt READING child is told by child.json `write_every_step` (the generator refuses it on a warm-up and demands it on a reader), NOT by a sibling source: the sibling-reader role is deleted, every
+    # fixed_dt child restarts from a tarball write named by restart_source_index (rev. 3, R3.5 row 10).
+    reading = kind == "fixed_dt" and reading_child
+    if kind is not None and (kind not in RESTART_KINDS or src == case or type(want_index) is not int):
+        raise RestartError(4, f"{spec_path} restart_kind {kind!r}: it must be one of {sorted(RESTART_KINDS)} and names a restart probe of ANOTHER session's write (restart_source_index); "
                               f"in place, or without the index, the kind would be silently inert")
     if kind == "fixed_dt":
         fixed_dt_declaration(control, fixed_dt)
@@ -578,10 +592,12 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     declared = {}
     release = None
     if src != case:
-        # a SIBLING (RT-1's B, a fixed_dt reader) is the same session's own run, written by the package that is restarting from it: its release is this one. Every other source is a state from outside and is
+        # a SIBLING (RT-1's B) is the same session's own run, written by the package that is restarting from it: its release is this one. Every other source is a state from outside and is
         # refused unless its release is decided (s34_state_refusal).
-        release = s34_state_refusal(src, kind) if sibling is None else None
+        release = s34_state_refusal(src, kind, declared_release) if sibling is None else None
         differing = compare_dictionaries(case, src, kind, declared, reading) if kind is not None else compare_dictionaries(case, src)
+        # "the kind would be silently inert": at least one masked key must differ. A fixed_dt READER at the warm-up's own dt (FD_8, 5e-8 = FD_W's) differs from it in the WRITE keys only (writeControl,
+        # writeInterval, purgeWrite), not in deltaT: the check is passed by the schedule keys, and it still fails for a reader whose child.json lost write_every_step (then nothing is masked, exit 3).
         if kind is not None and not any(any(a != b for a, b in v.values()) for v in declared.values()):
             raise RestartError(3, f"restart_kind {kind}: none of {sorted(k for v in RESTART_KINDS[kind].values() for k in v)} differs from the source's: the kind would be silently inert")
         if differing and not accept_differences:
@@ -680,16 +696,21 @@ def restart_sources(children: list[str], controls: Path | None = None) -> dict[s
 
 
 def tarball_children(children: list[str], controls: Path | None = None) -> list[str]:
-    """The selected children whose state comes from the --restart-from tarball: every child but a fixed_dt READING child (controls: restart_kind fixed_dt and restart_from_child), which restarts from its
-    warm-up's stop write in the SAME session (Allrun; sibling_source) and has nothing in the tarball. A controls file that cannot be read leaves every child in the list (restart_sources refuses it)."""
+    """The selected children whose state comes from the --restart-from tarball: EVERY selected child (probe design rev. 3: the fixed_dt readers restart from FD_W's returned write in a tarball, the sibling-reader
+    role and its carve-out are deleted). Kept as the one place the runner asks, so a future child that restarts from elsewhere has a single seam."""
+    return list(children)
+
+
+def restart_state_releases(children: list[str], controls: Path | None = None) -> dict[str, str | None]:
+    """requested child -> its `restart_state_release` in the controls (None: not declared, or a controls file that cannot be read). The runner passes it to s34_state_refusal at the start of a session."""
     path = CONTROLS if controls is None else controls
-    readers = set()
+    rel = {}
     if path.is_file():
         try:
-            readers = {c["child_id"] for c in json.loads(path.read_text())["children"] if c.get("restart_kind") == "fixed_dt" and "restart_from_child" in c}
+            rel = {c["child_id"]: c.get(STATE_RELEASE_KEY) for c in json.loads(path.read_text())["children"]}
         except (ValueError, KeyError, TypeError):
-            readers = set()
-    return [c for c in children if c not in readers]
+            rel = {}
+    return {c: rel.get(c) for c in children}
 
 
 def restart_kinds(children: list[str], controls: Path | None = None) -> dict[str, str | None]:

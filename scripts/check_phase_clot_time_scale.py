@@ -41,6 +41,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TOP_LEVEL_EXCLUDED = ("preflight", "packages", ".git")
 EXCLUDED_ANYWHERE = ("runs",)
+# Returned-run evidence copied in as test fixtures (scripts/fixtures/fdw_returned_dictionaries: FD_W's seven dictionaries, timeScale
+# 0.666 as that run wrote it, read by check_restart_driver.py B-REAL). Evidence of a run, not a committed case dictionary.
+EXCLUDED_PATHS = (Path("scripts") / "fixtures",)
 NAME = "phaseClotProperties"
 COMMITTED_VALUE = 1.0
 
@@ -54,6 +57,7 @@ def population(root: Path) -> list:
             d for d in dirs
             if d not in EXCLUDED_ANYWHERE
             and not (rel == Path(".") and d in TOP_LEVEL_EXCLUDED)
+            and (rel / d) not in EXCLUDED_PATHS
         )
         for name in sorted(files):
             if name.startswith(NAME):
@@ -165,6 +169,18 @@ def self_test() -> int:
             d.mkdir(parents=True)
             (d / NAME).write_text("rho 1;\n")
     expect("keyless dictionaries under preflight/, packages/ and runs/ are NOT part of the population", excluded, False)
+
+    def fixture(t):
+        d = t / "scripts" / "fixtures" / "fdw_returned_dictionaries" / "constant"   # returned-run evidence: excluded
+        d.mkdir(parents=True)
+        (d / NAME).write_text("timeScale 0.6662239929172198;\n")
+    expect("a returned run's dictionary copied under scripts/fixtures/ is NOT part of the population", fixture, False)
+
+    def fixture_elsewhere(t):
+        d = t / "cases" / "AM2020_x" / "fixtures" / "constant"                      # only scripts/fixtures is excluded
+        d.mkdir(parents=True)
+        (d / NAME).write_text("timeScale 0.6662239929172198;\n")
+    expect("a directory called fixtures anywhere else is NOT excluded", fixture_elsewhere, True, "cases/AM2020_x/fixtures")
 
     def not_excluded_nested(t):
         d = t / "cases" / "AM2020_x" / "preflight" / "constant"   # preflight is excluded at the TOP level only

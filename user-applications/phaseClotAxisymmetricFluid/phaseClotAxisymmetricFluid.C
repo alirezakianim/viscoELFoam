@@ -31,6 +31,8 @@
 #include "gaussGrad.H"
 #include "surfaceInterpolate.H"
 #include "harmonic.H"   // harmonic-mean face diffusivity; see solvePlatelets()
+#include "gaussLaplacianScheme.H"   // S36: the uncorrected damage Laplacian
+#include "linear.H"                 // ... with linear face diffusivity
 #include "fvcLaplacian.H"
 #include "fvcSnGrad.H"
 #include "fvcVolumeIntegrate.H"
@@ -3136,6 +3138,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         << " damageThresholdStretch=" << networkCriticalStretch_
         << " damageThresholdEnergy=" << damageThresholdEnergy()
         << " damageThresholdLaw=" << skeletonLaw_
+        << " damageLaplacian=" << "GaussLinearUncorrected"
         << endl;
 
     // ---- S26 (design 2026-10-17-S26 rev. 2 + rev. 2.1, D7) -----------------
@@ -9220,10 +9223,26 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
     }
     const volScalarField coeff(GcField_/ell_ + 2.0*Hc);
 
+    // S36 (design 2026-11-21-S36 section 3; DECISIONS D5, D6): the Laplacian
+    // WITHOUT the explicit, one-step-lagged non-orthogonal correction, built
+    // here and not read from fvSchemes (no switch). The implicit part is
+    // today's (a_f = linear(Gc ell)_f |S_f| nonOrthDeltaCoeffs_f > 0); the
+    // matrix is an M-matrix, so 0 <= Dg < 1 and a cell with Hc = 0 cannot
+    // exceed its neighbours, by construction.
+    const surfaceScalarField dgGammaMagSf
+    (
+        "dgGammaMagSf",
+        linear<scalar>(mesh_).interpolate(GcField_*ell_)*mesh_.magSf()
+    );
     fvScalarMatrix DgEqn
     (
         fvm::Sp(coeff, Dg_)
-      - fvm::laplacian(GcField_*ell_, Dg_)
+      - fv::gaussLaplacianScheme<scalar, scalar>::fvmLaplacianUncorrected
+        (
+            dgGammaMagSf,
+            mesh_.nonOrthDeltaCoeffs(),
+            Dg_
+        )
      ==
         2.0*Hc
     );
@@ -9238,19 +9257,45 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
          && solutionControl::finalIteration(mesh_)
         )
     );
+    // S36 (design 2026-11-21-S36 sections 3 and 5; DECISIONS D6): the gate's
+    // tau_P reads this solve's residual, so a looser solve would loosen it:
+    // tolerance above 1e-12 (lduMatrix::solver's default 1e-6 when absent)
+    // or a nonzero relTol is refused.
+    const scalar dgTol =
+        dgSolverDict.lookupOrDefault<scalar>("tolerance", 1e-6);
+    const scalar dgRelTol =
+        dgSolverDict.lookupOrDefault<scalar>("relTol", 0.0);
+    if (dgTol > 1e-12 || dgRelTol != 0)
+    {
+        FatalErrorInFunction
+            << "S36: the Dg solver dictionary " << dgSolverDict.name()
+            << " reads tolerance " << dgTol << " and relTol " << dgRelTol
+            << "; solveDamage requires tolerance <= 1e-12 (1e-6 when the key"
+            << " is absent) and relTol 0, because the G-S34-HC gate's"
+            << " tolerance reads the solve's residual (design"
+            << " 2026-11-21-S36 section 3, DECISIONS D6)"
+            << exit(FatalError);
+    }
     fvConstraints().constrain(DgEqn);
     DgEqn.solve(dgSolverDict);
 
-    // S34 B instrument (DECISIONS D6): where Hc = 0 there is no source, so by
-    // the M-matrix property Dg_P <= max over face neighbours; count the cells
-    // exceeding it by more than the solve's tolerance (lduMatrix::solver's
-    // own read: lookupOrDefault 1e-6). Face neighbours: internal faces, a
-    // coupled patch's other side, a fixed value; zeroGradient, wedge and
-    // empty faces carry the cell's own value and are none. Before the clip,
-    // which could hide an excess at 0 or 1.
+    // G-S34-HC, S36 form (design 2026-11-21-S36 section 7; DECISIONS D6):
+    // with the uncorrected Laplacian the matrix solved is an M-matrix, so
+    // where Hc = 0 its source is exactly 0 and Dg_P cannot exceed its largest
+    // face neighbour by more than the cell's own tau_P = hcGateTolerance(|r_P|,
+    // D_P, maxN, Gc V_P/ell), r the solved matrix's residual and D its
+    // diagonal (raw matrix units, after the constraint). hcZeroSourceMax, the
+    // largest |source| over the Hc = 0 cells, must read exactly 0: the proof
+    // that no correction term is in the matrix. Face neighbours: internal
+    // faces, a coupled patch's other side, a fixed value; zeroGradient, wedge
+    // and empty faces carry the cell's own value and are none. Before the
+    // clip, which could hide an excess at 0 or 1.
     {
-        const scalar dgTol =
-            dgSolverDict.lookupOrDefault<scalar>("tolerance", 1e-6);
+        const scalarField dgRes(DgEqn.residual());
+        const scalarField& dgDiag = DgEqn.diag();
+        const scalarField& dgSrc = DgEqn.source();
+        const scalarField& gcC = GcField_.primitiveField();
+        const scalarField& volC = mesh_.V();
         const scalarField& dgI = Dg_.primitiveField();
         scalarField dgNbrMax(dgI.size(), -vGreat);
         const labelUList& own = mesh_.owner();
@@ -9280,6 +9325,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
         const scalarField& hcC = Hc.primitiveField();
         label hcZeroCells = 0, hcZeroDgAbove = 0;
         scalar hcZeroDgMaxExcess = -vGreat;
+        scalar hcGateTol = -vGreat, hcZeroSrcMax = 0;
         forAll(dgI, celli)
         {
             if (hcC[celli] != 0)
@@ -9287,13 +9333,20 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
                 continue;
             }
             const scalar excess = dgI[celli] - dgNbrMax[celli];
+            const scalar tauP = skeletonLawKernel::hcGateTolerance
+            (
+                mag(dgRes[celli]), dgDiag[celli], dgNbrMax[celli],
+                gcC[celli]*volC[celli]/ell_.value()
+            );
             ++hcZeroCells;
             hcZeroDgMaxExcess = max(hcZeroDgMaxExcess, excess);
+            hcGateTol = max(hcGateTol, tauP);
+            hcZeroSrcMax = max(hcZeroSrcMax, mag(dgSrc[celli]));
             if
             (
                 skeletonLawKernel::hcZeroAboveNeighbours
                 (
-                    hcC[celli], excess, dgTol
+                    hcC[celli], excess, tauP
                 )
             )
             {
@@ -9305,7 +9358,11 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
             << " hcZeroDgAbove=" << returnReduce(hcZeroDgAbove, sumOp<label>())
             << " hcZeroDgMaxExcess="
             << returnReduce(hcZeroDgMaxExcess, maxOp<scalar>())
-            << " dgTolerance=" << dgTol << endl;
+            << " dgTolerance=" << dgTol
+            << " hcGateTolerance=" << returnReduce(hcGateTol, maxOp<scalar>())
+            << " hcZeroSourceMax="
+            << returnReduce(hcZeroSrcMax, maxOp<scalar>())
+            << endl;
     }
 
     // Damage is bounded and monotone by construction; clip against round-off.

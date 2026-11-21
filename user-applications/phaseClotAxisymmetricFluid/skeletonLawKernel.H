@@ -31,6 +31,7 @@
 #define skeletonLawKernel_H
 
 #include <cmath>
+#include <limits>
 
 namespace skeletonLawKernel
 {
@@ -371,15 +372,31 @@ inline double thresholdedDriver
     return e < 0 ? 0.0 : e;    // a NaN passes through, never becomes 0
 }
 
-//- S34 B instrument (DECISIONS D6): a cell where Hc = 0 has no source, so by
-//  the M-matrix property its Dg lies below its largest face neighbour's;
-//  excess = Dg_P - max_N Dg_N above the damage solve's tolerance is a defect.
+//- S34 B instrument, S36 form (design 2026-11-21-S36 section 7): a cell where
+//  Hc = 0 has no source and, with the damage Laplacian uncorrected, its row is
+//  an M-matrix row, so its Dg lies below its largest face neighbour's; excess
+//  = Dg_P - max_N Dg_N above the cell's own tol (hcGateTolerance) is a defect.
 inline bool hcZeroAboveNeighbours
 (
     const double Hc, const double excess, const double tol
 )
 {
     return Hc == 0 && excess > tol;
+}
+
+//- S36 (design 2026-11-21-S36 section 7; DECISIONS D6): the gate's tolerance
+//  tau_P at an Hc = 0 cell, from its own row. There b_P = 0, so the solved row
+//  reads D_P Dg_P - sum_f a_f Dg_N = -r_P with D_P = Gc V_P/ell + sum_f a_f,
+//  hence Dg_P - maxN <= (|r_P| + max(-maxN, 0) Gc V_P/ell)/D_P; 8 eps is the
+//  round-off of an O(1) variable. b enters only through r. D_P >= Gc V_P/ell
+//  > 0: the damage solve's DIC already divides by it.
+inline double hcGateTolerance
+(
+    const double absR, const double D, const double maxN, const double GcVoverEll
+)
+{
+    const double below = maxN < 0 ? -maxN : 0.0;
+    return (absR + below*GcVoverEll)/D + 8.0*std::numeric_limits<double>::epsilon();
 }
 
 } // End namespace skeletonLawKernel

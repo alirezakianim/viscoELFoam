@@ -3,6 +3,37 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release ee3551ab (2026-11-21): the damage Laplacian without the lagged non-orthogonal correction; the fixed-time-step probe re-defined (BATCH 94); the round vessel's taper fixed (BATCH 93)
+
+### Solver
+
+- The phase-field damage equation's Laplacian is discretised without the
+  explicit non-orthogonal correction (stage S36). The correction was built
+  from the previous step's damage field and let a cell with no damage source
+  exceed its neighbours on the skewed cells of the fork mesh. The uncorrected
+  operator keeps the M-matrix property, so such a cell cannot exceed its
+  neighbours. The implicit part is unchanged; there is no dictionary entry.
+- `PHASE_CLOT_S34_HC_DG` gains `hcGateTolerance` (a per-cell tolerance from
+  the solve's residual) and `hcZeroSourceMax` (the largest source over cells
+  with no damage source, exactly 0 by construction).
+- The solver refuses a damage-solver tolerance above 1e-12 or a non-zero
+  `relTol`, so the gate's tolerance cannot be loosened from a dictionary.
+
+### Cases and tools
+
+- The step-count watcher takes its deadline from the case's own clock budget
+  plus a margin, and logs when it starts, when it stops the run and when it
+  gives up. It no longer gives up silently after a fixed hour.
+- The fixed-time-step probe (BATCH 94): three children restart from the
+  warm-up's last write of an earlier session at 5e-8, 5e-7 and 5e-6 s. The
+  sibling-restart form of this kind is removed. A restart may name the
+  release its state must come from (`restart_state_release`).
+- The round vessel's taper finds the outlet column of points by tolerance:
+  the mesh generator writes one column's x-coordinates with last-digit
+  differences, and an exact comparison picked the wrong points.
+- Checks: the selector's self-test prints each refusal in full; the
+  time-scale check leaves copied returned-run fixtures out of its population.
+
 ## Release a4fd7b96 (2026-11-21): a round vessel, release 1: the wedge mesh and a flow-only geometry gate (BATCH 93)
 
 ### Cases and tools

@@ -231,7 +231,7 @@ def synthesise_y_plug_child(case: Path, spec: dict, exit_code: int = 0, short: b
     (case / "run-exit-code.txt").write_text(f"{exit_code}\n")
 
 
-def synthesise_child(
+def _synthesise_child_body(
     case: Path,
     spec: dict,
     peak_traction: float | None = None,
@@ -863,6 +863,21 @@ def synthesise_child(
         write_vector(d / "Us", us)
 
     make_theta_native()
+
+
+def synthesise_child(case: Path, spec: dict, *args, **kwargs) -> None:
+    """_synthesise_child_body, then the step watcher's log (probe design 2026-11-19-probe-held-clot-fixed-dt.md rev. 3, R3.3): a stop_after_step child is stopped by scripts/step_stop_watcher.py, whose stdout Allrun
+    redirects to log.stepWatcher, and the assessor marks a stop_after_step child INADMISSIBLE without that log's `start` line (assess_case.step_watcher_defect). The fixture carries what the new watcher prints: the
+    start line and, unless the log is cut short (`short`, the INCOMPLETE negative), the touch. Every other child is as before."""
+    _synthesise_child_body(case, spec, *args, **kwargs)
+    stop = spec.get("stop_after_step")
+    if stop is None:
+        return
+    stop = stop["leg2"] if isinstance(stop, dict) and (case / "restart.json").is_file() else stop["leg1"] if isinstance(stop, dict) else stop
+    text = f"step_stop_watcher: start case=runs/{spec.get('child_id')} stop_after_step={stop} deadline=3600 s (stopTime 3000 from system/controlDict + margin 600 s)\n"
+    if not kwargs.get("short"):
+        text += f"step_stop_watcher: touched stopAfterStep at PHASE_CLOT_DT step={int(stop) - 1}\n"
+    (case / "log.stepWatcher").write_text(text)
 
 
 def generate_whole(root: Path):
@@ -3379,6 +3394,61 @@ def _s25_rt1_watch_section() -> None:
         done = subprocess.run([sys.executable, "-B", str(p3), str(c7), "--max-wait-s", "2", "--poll-s", "0.02"], capture_output=True, text=True)
         assert (c7 / "stopAfterStep").exists(), "the type-check mutation did not accept stop_after_step true"
         removed.append("no type check: stop_after_step true is accepted and touches at once")
+        # ---- REV. 3 (probe design 2026-11-19-probe-held-clot-fixed-dt.md R3.3, R3.5 rows 1-3): the deadline is the case's OWN clock budget + a margin, the watcher says so on start, touch and give-up, and it refuses to guess
+        def wbudget(t: int) -> str:
+            return ("functions\n{\n    wallBudget\n    {\n        type            stopAtClockTime;\n        libs            (\"libutilityFunctionObjects.so\");\n"
+                    f"        stopTime        {t:d};\n        action          writeNow;\n    }}\n}}\n")
+
+        def deadline_case(name: str, controldict: str | None, child_json: str, args: list, script: Path = wp, log_text: str = ""):
+            c = tmp / name
+            (c / "system").mkdir(parents=True)
+            (c / "child.json").write_text(child_json)
+            if controldict is not None:
+                (c / "system" / "controlDict").write_text(controldict)
+            if log_text:
+                (c / w.LOG_NAME).write_text(log_text)
+            done = subprocess.run([sys.executable, "-B", str(script), str(c), "--poll-s", "0.02"] + args, capture_output=True, text=True, timeout=60)
+            return c, done
+        at_trigger = rec(46)                       # S = 47: the first record is already at the trigger, the watcher touches at once
+        cj = json.dumps({"child_id": "x", "stop_after_step": 47})
+        # (1) a controlDict budget of 5400 s prints deadline=6000 (= 5400 + the default margin 600) and the touch
+        c, d = deadline_case("dl_cd", wbudget(5400), cj, [], log_text=at_trigger)
+        assert d.returncode == 0 and "deadline=6000 s" in d.stdout and "stopTime 5400 from system/controlDict + margin 600 s" in d.stdout and "touched stopAfterStep at PHASE_CLOT_DT step=46" in d.stdout and (c / "stopAfterStep").exists(), (d.returncode, d.stdout, d.stderr)
+        # (2) with no controlDict block, child.json wall_budget_h 1.5 (5400 s) gives the same; where both exist and differ by more than 1 s the controlDict wins and the start line says so
+        c, d = deadline_case("dl_cj", None, json.dumps({"child_id": "x", "stop_after_step": 47, "wall_budget_h": 1.5}), [], log_text=at_trigger)
+        assert d.returncode == 0 and "deadline=6000 s" in d.stdout and "wall_budget_h x 3600 = 5400 from child.json" in d.stdout, (d.stdout, d.stderr)
+        c, d = deadline_case("dl_both", wbudget(2700), json.dumps({"child_id": "x", "stop_after_step": 47, "wall_budget_h": 1.5}), ["--margin-s", "10"], log_text=at_trigger)
+        assert d.returncode == 0 and "deadline=2710 s" in d.stdout and "NOT used" in d.stdout, (d.stdout, d.stderr)
+        # (3) a deadline shorter than the run reads GAVE UP, on stdout, and exit 3 with no stopAfterStep (the silent give-up of run 20261120-205355's FD_W is gone)
+        t0 = _t.monotonic()
+        c, d = deadline_case("dl_gaveup", wbudget(3), cj, ["--margin-s", "1"], log_text="".join(rec(k) for k in range(1, 10)))
+        took = _t.monotonic() - t0
+        assert d.returncode == 3 and "deadline=4 s" in d.stdout and "GAVE UP after" in d.stdout and "last PHASE_CLOT_DT step=9" in d.stdout and "NOT touched" in d.stdout and not (c / "stopAfterStep").exists() and took < 15, (d.returncode, d.stdout, took)
+        # (4) no budget anywhere and no --max-wait-s: exit 2, the message names both sources, nothing touched even with a log at the trigger
+        c, d = deadline_case("dl_none", None, cj, [], log_text=at_trigger)
+        assert d.returncode == 2 and "wallBudget stopTime" in d.stderr and "wall_budget_h" in d.stderr and "--max-wait-s" in d.stderr and not (c / "stopAfterStep").exists(), (d.returncode, d.stderr)
+        # (5) non-positive or non-finite --max-wait-s / --margin-s: exit 2
+        for flag, val in (("--max-wait-s", "0"), ("--max-wait-s", "-1"), ("--max-wait-s", "nan"), ("--max-wait-s", "inf"), ("--margin-s", "-1"), ("--margin-s", "0"), ("--margin-s", "nan")):
+            c, d = deadline_case(f"dl_bad{flag}{val}", wbudget(5400), cj, [flag, val], log_text=at_trigger)
+            assert d.returncode == 2 and not (c / "stopAfterStep").exists(), (flag, val, d.returncode, d.stderr)
+        print("   rt1watch rev. 3: deadline = controlDict stopTime (or child.json wall_budget_h) + margin, printed on start (5400 -> 6000); the controlDict wins a disagreement; GAVE UP printed with exit 3 and no touch; no budget source -> exit 2 naming both; 7 bad values -> exit 2")
+        # ---- each rev. 3 guard deleted from a scratch copy: the matching negative is then wrong
+        m = mutated("wait, source = b[0] + margin, f\"{b[1]} + margin {margin:g} s\"", "wait, source = 3600.0, 'the old default'", "default3600")
+        c, d = deadline_case("m_dl", wbudget(5400), cj, [], script=m, log_text=at_trigger)
+        assert "deadline=6000 s" not in d.stdout and "deadline=3600 s" in d.stdout, "the 3600 s default mutation must print the old deadline"
+        removed.append("the deadline from the case's budget replaced by the fixed 3600 s: a case with budget 5400 prints deadline=3600, not 6000")
+        m = mutated("print(f\"step_stop_watcher: GAVE UP after", "(lambda *a, **k: None)(f\"step_stop_watcher: GAVE UP after", "silent")
+        c, d = deadline_case("m_silent", wbudget(3), cj, ["--margin-s", "1"], script=m, log_text=rec(1))
+        assert d.returncode == 3 and "GAVE UP" not in d.stdout and d.stdout.count("\n") == 1, "the silent mutation must give up without a word"
+        removed.append("the GAVE UP line removed: the watcher exits 3 with only its start line (the silent give-up)")
+        m = mutated("        if b is None:\n", "        if b is None:\n            b = (3600.0, 'the old default')\n        if False:\n", "nosource")
+        c, d = deadline_case("m_none", None, cj, [], script=m, log_text=at_trigger)
+        assert d.returncode == 0 and (c / "stopAfterStep").exists() and "deadline=4200 s" in d.stdout, "the no-source mutation must guess a deadline and touch"
+        removed.append("no budget source falls back to a guessed 3600 s: it starts with deadline=4200 instead of exiting 2")
+        m = mutated("margin = positive_finite(\"--margin-s\", args.margin_s)", "margin = args.margin_s", "margin")
+        c, d = deadline_case("m_margin", wbudget(5400), cj, ["--margin-s", "-1"], script=m, log_text=at_trigger)
+        assert d.returncode == 0 and "deadline=5399 s" in d.stdout, "the margin-check mutation must accept --margin-s -1"
+        removed.append("the --margin-s check removed: --margin-s -1 is accepted and the deadline is 5399 s")
         for s in removed:
             print("   rt1watch guard removed:", s)
         for pr in (proc, proc2, proc3, proc4, pr5, pr6):
@@ -3392,11 +3462,12 @@ def _s25_rt1_allrun_section() -> None:
     text = (CASE / "Allrun").read_text()
     a0 = text.index('    if [ "$setup_code" -eq 0 ] && [ -f "$case/child.json" ] && grep -q \'"restart_from_child"\' "$case/child.json"; then')
     a1 = text.index("\n    fi\n", text.index("setup_code=$?\n        fi", a0)) + len("\n    fi\n")
-    # The RT-1 block reads fixed_dt_reader, which Allrun sets just above it (probe design 2026-11-19-probe-held-clot-fixed-dt):
-    # carry Allrun's own definition into the snippet, or `set -u` stops the run on the first AM2020_RESTART_FROM fixture.
-    d0 = text.index("    fixed_dt_reader=0\n")
-    d1 = text.index("fixed_dt_reader=1; fi\n", d0) + len("fixed_dt_reader=1; fi\n")
-    restart_snip = text[d0:d1] + text[a0:a1]
+    restart_snip = text[a0:a1]
+    assert "fixed_dt_reader" not in text, "the sibling-reader role of fixed_dt is deleted from Allrun (probe design rev. 3): no variable, no reader-only concurrency refusal"
+    # the tarball restart (every child, the fixed_dt readers included, since rev. 3): the AM2020_RESTART_FROM block, run for any child with a source
+    t0 = text.index('    if [ "$setup_code" -eq 0 ] && [ -n "${AM2020_RESTART_FROM:-}" ]; then')
+    t1 = text.index("\n    fi\n", t0) + len("\n    fi\n")
+    tarball_snip = text[t0:t1]
     b0 = text.index('    step_watcher_pid=""')
     b1 = text.index('        step_watcher_pid=$!\n    fi\n', b0) + len('        step_watcher_pid=$!\n    fi\n')
     watch_snip = text[b0:b1]
@@ -3459,6 +3530,15 @@ def _s25_rt1_allrun_section() -> None:
         g = fixture("nokey", with_key=False)
         code, b = run(restart_snip, g)
         assert code == 0 and not (b / "log.restartDriver").exists() and "startTime 0;" in (b / "system" / "controlDict").read_text()
+        # the tarball restart (AM2020_RESTART_FROM) runs for EVERY child with no further condition (the fixed_dt readers are tarball children since rev. 3): the latest full write of <RESTART_FROM>/B is staged
+        g = fixture("tarball", with_key=False)
+        shutil.copytree(g / "runs" / "A", g / "tarball_src" / "B")
+        (g / "tarball_src" / "B" / "state_release.json").write_text(json.dumps({"log": "log.phaseClotAxisymmetricFluid", "s34_marker": True}) + "\n")      # what extract_from_tarball writes next to an S34 state (restart_driver.state_release)
+        code, b = run(tarball_snip, g, f'export AM2020_RESTART_FROM="{g / "tarball_src"}"')
+        assert code == 0 and "startTime 0.0047;" in (b / "system" / "controlDict").read_text() and (b / "0.0047" / "w").is_file(), (code, (b / "log.restartDriver").read_text())
+        g = fixture("tarball_none", with_key=False)
+        code, b = run(tarball_snip, g)
+        assert code == 0 and not (b / "log.restartDriver").exists() and "startTime 0;" in (b / "system" / "controlDict").read_text(), "no AM2020_RESTART_FROM: a no-op"
         # the exit status must survive: delete the `|| setup_code=$?` and the refused restart is read as success
         lost = restart_snip.replace("--apply > log.restartDriver 2>&1 ) || setup_code=$?", "--apply > log.restartDriver 2>&1 )")
         assert lost != restart_snip
@@ -3468,11 +3548,36 @@ def _s25_rt1_allrun_section() -> None:
         # the watcher launch
         g = fixture("watch")
         b = g / "runs" / "B"
-        (b / "system" / "controlDict").write_text("functions\n{\n    stopAfterStep\n    {\n        type stopAtFile;\n    }\n}\n")
+        # rev. 3 (probe design R3.3, R3.5 row 1b): the watcher takes its deadline from the case's own clock budget, so the fixture carries a budget source (a wallBudget block, as the generator writes it); the Allrun call has no --max-wait-s
+        budget_block = "    wallBudget\n    {\n        type            stopAtClockTime;\n        libs            (\"libutilityFunctionObjects.so\");\n        stopTime        2700;\n        action          writeNow;\n    }\n"
+        (b / "system" / "controlDict").write_text("functions\n{\n" + budget_block + "    stopAfterStep\n    {\n        type stopAtFile;\n    }\n}\n")
         (b / "log.phaseClotAxisymmetricFluid").write_text("PHASE_CLOT_DT step=46 time=1 deltaT=1 dtFluidCo=1\n")
         script = f'set -u\ngate="{g}"\ncase="$gate/runs/B"\n{watch_snip}\nsleep 1.5\nkill "$step_watcher_pid" 2>/dev/null\nls "$case"\n'
         done = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
         assert "stopAfterStep" in done.stdout.split() and "log.stepWatcher" in done.stdout.split(), done.stdout + done.stderr
+        wlog = (b / "log.stepWatcher").read_text()
+        assert "step_stop_watcher: start" in wlog and "deadline=3300 s" in wlog and "touched stopAfterStep" in wlog, wlog      # 2700 + 600: the log Allrun redirects shows the deadline and the touch
+        # THE ALLRUN-PATH NEGATIVE (R3.5 row 1b): the same fixture with NEITHER budget source leaves log.stepWatcher with the exit-2 message (naming both sources) and no stopAfterStep
+        g = fixture("watch_nosource")
+        b = g / "runs" / "B"
+        (b / "system" / "controlDict").write_text("functions\n{\n    stopAfterStep\n    {\n        type stopAtFile;\n    }\n}\n")
+        (b / "log.phaseClotAxisymmetricFluid").write_text("PHASE_CLOT_DT step=46 time=1 deltaT=1 dtFluidCo=1\n")
+        script = f'set -u\ngate="{g}"\ncase="$gate/runs/B"\n{watch_snip}\nsleep 1.5\nkill "$step_watcher_pid" 2>/dev/null\nls "$case"\n'
+        done = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        nlog = (b / "log.stepWatcher").read_text()
+        assert "stopAfterStep" not in done.stdout.split() and "wallBudget stopTime" in nlog and "wall_budget_h" in nlog and "no deadline" in nlog, (done.stdout, nlog)
+        # it can fail: the same fixture under a watcher that guesses a deadline when it has no budget (the pre-fix behaviour) touches stopAfterStep and prints no refusal
+        guess_src = wat.read_text()
+        old_guard = "        if b is None:\n"
+        assert guess_src.count(old_guard) == 1
+        g = fixture("watch_nosource_guess")
+        (g / "scripts" / "step_stop_watcher.py").write_text(guess_src.replace(old_guard, "        if b is None:\n            b = (3600.0, 'the old default')\n        if False:\n"))
+        b = g / "runs" / "B"
+        (b / "system" / "controlDict").write_text("functions\n{\n    stopAfterStep\n    {\n        type stopAtFile;\n    }\n}\n")
+        (b / "log.phaseClotAxisymmetricFluid").write_text("PHASE_CLOT_DT step=46 time=1 deltaT=1 dtFluidCo=1\n")
+        script = f'set -u\ngate="{g}"\ncase="$gate/runs/B"\n{watch_snip}\nsleep 1.5\nkill "$step_watcher_pid" 2>/dev/null\nls "$case"\n'
+        done = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        assert "stopAfterStep" in done.stdout.split() and "no deadline" not in (b / "log.stepWatcher").read_text(), (done.stdout, (b / "log.stepWatcher").read_text())
         g = fixture("nowatch")
         b = g / "runs" / "B"
         (b / "system" / "controlDict").write_text("functions\n{\n    stopWatcher\n    {\n        type stopAtFile;\n    }\n}\n")
@@ -3481,7 +3586,8 @@ def _s25_rt1_allrun_section() -> None:
         assert "pid=[]" in done.stdout and "log.stepWatcher" not in done.stdout.split(), done.stdout
         assert 'grep -q "stopWatcher"' in text and "stopWatcher" not in watch_snip, "the step watcher block must not name the step-1 watcher's file"
     print("   rt1allrun: B's sibling restart (ok; sibling unfinished -> 4; no step-42 write -> 2; two restart sources -> 4; no key -> no-op; "
-          "`|| setup_code=$?` deleted -> the failure is lost); the step watcher launches for stopAfterStep only and not for stopWatcher")
+          "`|| setup_code=$?` deleted -> the failure is lost); the step watcher launches for stopAfterStep only and not for stopWatcher, with its deadline (3300 s) in log.stepWatcher; "
+          "with no budget source the Allrun call leaves the exit-2 message and no stopAfterStep (a guessing watcher touches it: the negative can fail); the sibling-reader variable and its concurrency refusal are gone from Allrun")
 
 
 def _s25_rt1_gen_section() -> None:
@@ -5091,7 +5197,7 @@ def _s32_gen_section() -> None:
         assert rc != 0 and why in last, (label, rc, last[:400])
         print(f"   s32 gen: generator refuses {label}: ...{last[-90:]}")
     # the two rules that let the probes through, each shown to be what lets them through
-    rc, built, last = filtered_generation(["MCA_RS_A"], patch_generator=('if c["series"] == name and "restart_source_child" not in c and not is_fixed_dt_reader(c)]', 'if c["series"] == name and not is_fixed_dt_reader(c)]'))      # the fixed_dt readers keep their own skip (BATCH 92)
+    rc, built, last = filtered_generation(["MCA_RS_A"], patch_generator=('if c["series"] == name and "restart_source_child" not in c]', 'if c["series"] == name]'))
     assert rc != 0 and "differs from its gate MCA_GATE in" in last and "restart_source_child" in last, ("with the probe skip of y_mm_pairs_refusal disabled the probe must be refused as a second lt child that differs from its gate", rc, last[:300])
     print("   s32 gen: can fail: with the restart-probe skip of y_mm_pairs_refusal disabled in a patched generator copy, MCA_RS_A is refused as a second lt child that differs from its gate (its restart keys)")
     rc, built, last = filtered_generation(["MCA_RS_A"], patch_generator=("RESTART_PROBE_WALL_BUDGET_MAX_H = 1.0  #", "RESTART_PROBE_WALL_BUDGET_MAX_H = 0.5  #"))
@@ -5205,7 +5311,7 @@ def s32_probe_checks(only: str | None = None) -> None:
 #   cap     the 8 GiB output cap is per LAUNCH SET: no filter / y_mca / MCA_S29 + MCA_NT refused, every launch of BATCH 88 and 90 generates, each shown to be what decides it, the per-child cap kept.
 #   nt      MCA_NT alone generates; its dictionaries carry stretches 100 / 100.25 and Gc 100 times MCA_S29's, and every other generated file equals MCA_S29's but child.json, phaseClotProperties and the controlDict.
 S34TT_CHILDREN = ("MCA_TT_S29_R18", "MCA_TT_S36_R155", "MCA_TT_S36_R18")      # the flat-fork tip-tear series (BATCH 91), y_mca's other clot children: held equal to the gate but for the keys of Y_MM_LT_CLOT_KEYS
-FD_CHILDREN = ("FD_W", "FD_8", "FD_7", "FD_6")      # the fixed-dt probe (BATCH 92), series y_mca: restart_source_child MCA_NT (FD_W) and a sibling restart from FD_W (the readers), so each needs MCA_NT in the scratch series: a section that drops MCA_NT drops these too
+FD_CHILDREN = ("FD_W", "FD_8", "FD_7", "FD_6")      # the fixed-dt probe (BATCH 92 = FD_W, BATCH 94 = the readers), series y_mca: restart_source_child MCA_NT (FD_W) and FD_W (the readers: tarball restarts of its returned write), so each needs MCA_NT in the scratch series: a section that drops MCA_NT drops these too
 S34_OTHER_Y_MCA = S34TT_CHILDREN + FD_CHILDREN      # every y_mca child a scratch series drops beside MCA_NT, MCA_RS_A/B and the clot child under test
 
 
@@ -5822,37 +5928,63 @@ def s34tt_checks(only: str | None = None) -> None:
     assert ran, f"no S34 flat-fork section named {only!r}"
 
 
-# ---- S34 fixed-dt probe of the held MCA_NT clot (BATCH 92; design research/designs/2026-11-19-probe-held-clot-fixed-dt.md rev. 2, DECISIONS D6 of research/investigations/20261119-1256-realistic-cohesion-series/; build report
-#      research/investigations/20261119-1808-b88l3-mca-nt-stall/07, 08; verification research/investigations/20261119-1411-case-fork-tip-tear/14; case-engineer 15) ----
-# Run alone: python3 -B -c "import dry_run; dry_run.s34fd_checks('<section>')"   (sections: refusals, batch92; about 5 min and 1 min)
-#   refusals  the generator's fixed_dt refusals (create_cases.py fixed_dt_refusal and the kind's other readers), each one controls edit generated alone and refused for its stated words (the 18 of the verification's
-#             vfp01_probe_negatives.py, inlined here so that the release gate does not depend on a docket file); the unmutated probe set FD_W FD_8 FD_7 FD_6 generates in matrix order; four of the rules each shown to be
+# ---- S34 fixed-dt probe of the held MCA_NT clot (BATCH 92 = FD_W alone, BATCH 94 = the three readers; design research/designs/2026-11-19-probe-held-clot-fixed-dt.md rev. 3, DECISIONS D5/D6 of
+#      research/investigations/20261121-0135-b91-b92-s34-first-return/; build report PROBE-REV3-BUILD.md there; rev. 2's build reports research/investigations/20261119-1808-b88l3-mca-nt-stall/07, 08) ----
+# Run alone: python3 -B -c "import dry_run; dry_run.s34fd_checks('<section>')"   (sections: refusals, batches; about 8 min and 2 min)
+#   refusals  the generator's fixed_dt refusals (create_cases.py fixed_dt_refusal, restart_probe_refusal and the kind's other readers), each one controls edit generated alone and refused for its stated words: the sibling-reader role deleted
+#             (restart_from_child / restart_index refused), write_every_step marks a reader and is refused on the warm-up, restart_state_release s34 required of a reader and refused elsewhere, the reader's restart_price measured on the
+#             returned run, restart_source_index above the warm-up's own (3873 accepted: the generator cannot see the tarball); the unmutated probe set FD_W FD_8 FD_7 FD_6 generates in matrix order; five of the rules each shown to be
 #             what decides (a patched generator copy without it generates the same child).
-#   batch92   the notebook's BATCH 92: BATCHES / LAUNCHES / PROBE_LAUNCHES / PROBE_RUNS / ONE_CORE_BATCHES / LAUNCH_CONCURRENCY, the launch's filter generates by itself (the four children, 6.356 GiB under the 8 GiB cap), the exact
-#             runner argv (restart-from, no seed-from, --mkl-threads 1), launch_plan's refusals (cold, concurrency 2 with and without the one-core table, a seed, launch 2) and the selector's check_fd_probe refusing a reordered launch.
+#   batches   the notebook's BATCH 92 (FD_W alone) and BATCH 94 (FD_8 FD_7 FD_6, tarball restarts of FD_W's returned write): BATCHES / LAUNCHES / PROBE_LAUNCHES / PROBE_RUNS / ONE_CORE_BATCHES / LAUNCH_CONCURRENCY, each launch's filter
+#             generates by itself (0.40 GiB; 5.95 GiB under the 8 GiB cap; the filters of BATCH 91 and 93 generate too), the exact runner argv (restart-from, no seed-from, --mkl-threads 1), launch_plan's refusals and the selector's check_fd_probe
+#             refusing a reordered or merged launch.
 FD_PROBE_DROP = ("MCA_S29", "MCA_RS_A", "MCA_RS_B") + S34TT_CHILDREN       # MCA_NT stays: FD_W restarts its state (restart_source_child); every other y_mca child is dropped so that the rule under test is the only one that can fire
+FD_READERS = ("FD_8", "FD_7", "FD_6")
 
 
 def _s34fd_refusals_section() -> None:
     edit = _s34tt_edit
     ws = "needs fixed_delta_t_s a finite number in (0, 1e-05]"
+    fdw_price = {}
+
+    def old_price(c):                 # a reader that keeps the WARM-UP's own price (MCA_NT's 189,927,388 B), not the returned write's
+        for x in c["children"]:
+            if x["child_id"] == "FD_W":
+                fdw_price.update(x["restart_price"])
+        for x in c["children"]:
+            if x["child_id"] == "FD_8":
+                x["restart_price"] = dict(fdw_price)
     cases = (
         ("fixed_dt FD_W without fixed_delta_t_s", edit("FD_W", fixed_delta_t_s=KeyError), ws),
         ("fixed_delta_t_s 0", edit("FD_W", fixed_delta_t_s=0), ws),
         ("fixed_delta_t_s 1e-4", edit("FD_W", fixed_delta_t_s=1e-4), ws),
         ("fixed_delta_t_s NaN", edit("FD_W", fixed_delta_t_s=float("nan")), ws),
         ("fixed_delta_t_s True", edit("FD_8", fixed_delta_t_s=True), ws),
-        ("FD_8 reads MCA_NT (not a warm-up)", edit("FD_8", restart_from_child="MCA_NT"), "is not a fixed_dt warm-up"),
-        ("FD_8 restart_index 3872 (51 steps, not the warm-up's stop)", edit("FD_8", restart_index=3872), "is not its source's stop step"),
+        # the sibling-reader role is DELETED (rev. 3): a fixed_dt child is one role, a tarball restart
+        ("FD_8 with restart_from_child (the deleted sibling-reader role)", edit("FD_8", restart_from_child="FD_W"), "are refused under restart_kind fixed_dt"),
+        ("FD_8 with restart_index (the deleted sibling-reader role)", edit("FD_8", restart_index=3948), "are refused under restart_kind fixed_dt"),
+        ("FD_W with restart_from_child", edit("FD_W", restart_from_child="FD_8"), "are refused under restart_kind fixed_dt"),
+        ("FD_8 without its probe keys (neither source)", edit("FD_8", restart_source_child=KeyError, restart_source_index=KeyError, restart_probe_steps=KeyError), "the kind would be silently inert"),
+        # the role follows the source
+        ("FD_8 reads MCA_NT (a production source, so write_every_step would mark the warm-up)", edit("FD_8", restart_source_child="MCA_NT", restart_source_index=3373, stop_after_step=3423), "write_every_step marks a fixed_dt READING child"),
+        ("FD_W with write_every_step", edit("FD_W", write_every_step=True), "write_every_step marks a fixed_dt READING child"),
+        ("FD_8 without write_every_step (a reading child writes every step)", edit("FD_8", write_every_step=KeyError), "writes a full directory every step"),
+        ("FD_8 reads FD_7 (another reader, not a warm-up)", edit("FD_8", restart_source_child="FD_7"), "is not a fixed_dt warm-up"),
+        # restart_state_release: read by the generator and restart_driver
+        ("FD_8 without restart_state_release", edit("FD_8", restart_state_release=KeyError), "must declare restart_state_release 's34'"),
+        ("FD_8 restart_state_release s33", edit("FD_8", restart_state_release="s33"), "must declare restart_state_release 's34'"),
+        ("FD_W with restart_state_release (its S33 state has no S34 markers)", edit("FD_W", restart_state_release="s34"), "on a fixed_dt warm-up"),
+        # the write named by restart_source_index
+        ("FD_8 restart_source_index 3373 (the warm-up's own copied start, not its run)", edit("FD_8", restart_source_index=3373, stop_after_step=3423), "must exceed its warm-up FD_W's own restart_source_index 3373"),
+        ("FD_8 stop_after_step 3999 with 50 steps from 3948", edit("FD_8", stop_after_step=3999), "is not restart_source_index 3948 + restart_probe_steps 50"),
         ("FD_8 physics differs (n_correctors 5)", edit("FD_8", n_correctors=5), "differs from its warm-up FD_W in ['n_correctors']"),
         ("FD_7 at the same dt as FD_8", edit("FD_7", fixed_delta_t_s=5e-8), "at fixed_delta_t_s 5e-08: the readers of one warm-up differ in the step"),
-        ("FD_6 with 40 steps", edit("FD_6", stop_after_step=3913), "runs 40 steps"),
+        ("FD_6 with 40 steps", edit("FD_6", stop_after_step=3988, restart_probe_steps=40), "at least 50"),
         ("FD_W wall 3 h", edit("FD_W", wall_budget_h=3.0), "wall_budget_h"),
-        ("FD_8 wall 3 h", edit("FD_8", wall_budget_h=3.0), "needs wall_budget_h in (0, 1.5]"),
-        ("FD_W with write_every_step", edit("FD_W", write_every_step=True), "belong to a reading child"),
-        ("FD_W both sources (restart_from_child added)", edit("FD_W", restart_from_child="FD_8"), "not both: two restart sources"),
-        ("FD_8 neither source", edit("FD_8", restart_from_child=KeyError), "neither: the kind would be silently inert"),
+        ("FD_8 wall 3 h", edit("FD_8", wall_budget_h=3.0), "needs wall_budget_h in (0, 2.0]"),
+        ("FD_6 wall 2.1 h (the reader cap is 2.0)", edit("FD_6", wall_budget_h=2.1), "needs wall_budget_h in (0, 2.0]"),
         ("FD_W restart_price removed", edit("FD_W", restart_price=KeyError), "restart_price must hold exactly"),
+        ("FD_8 priced on MCA_NT's write (the warm-up's restart_price), not the returned run's", old_price, "a reading child's restart_price is measured on the returned run of its warm-up's write (run 20261120-205355"),
         ("the four fixed_dt children differ from MCA_NT alike (n_correctors 5: the readers equal the warm-up, the warm-up differs from its source)", edit(FD_CHILDREN, n_correctors=5), "FD_W: differs from its source MCA_NT in ['n_correctors']"),
     )
     ALL = list(FD_CHILDREN)
@@ -5860,25 +5992,40 @@ def _s34fd_refusals_section() -> None:
         rc, _built, last = _s33_generate(ALL, mutate_controls=fn, drop=FD_PROBE_DROP)
         assert rc != 0 and want in last, (label, rc, want, last[:400])
         print(f"   s34fd refusals: refused {label}: ...{last[-110:]}")
+    # restart_state_release on a child that is not a fixed_dt child: refused (the key would be silently inert). W_GATE_35, not a clot child of the y_mca gate (MCA_S29 is refused FIRST by the series rule "differs from its
+    # gate": that shows the rule, not this guard) and not a restart probe (MCA_RS_A is refused by the probe's source-diff rule, xu5_g250 by the FSF parent check, each with the guard removed too): in the s262_wideclot
+    # series nothing but the guard under test refuses the key, so the same child generates without it.
+    rc, _built, last = _s33_generate(["W_GATE_35"], mutate_controls=edit("W_GATE_35", restart_state_release="s34"), drop=())
+    assert rc != 0 and "restart_state_release is read only by a fixed_dt child" in last and "W_GATE_35" in last, (rc, last[:300])
+    print(f"   s34fd refusals: refused restart_state_release on a child that is not fixed_dt (W_GATE_35): ...{last[-110:]}")
+    rc, built, last = _s33_generate(["W_GATE_35"], mutate_controls=edit("W_GATE_35", restart_state_release="s34"), drop=(),
+                                    patch_generator=('    if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) != "fixed_dt":\n', "    if False:\n"))
+    assert rc == 0 and built == ["W_GATE_35"], ("can fail: without the guard the same child must be ACCEPTED (silently inert)", rc, last[:300])
+    print("   s34fd refusals: can fail: without the restart_state_release guard W_GATE_35 with the key generates (nothing would read the key)")
     # the kind on a child outside the wide series (xu5_g250, a Xu-2017 channel child): refused, alone in its own scratch series
     rc, _built, last = _s33_generate(["xu5_g250"], mutate_controls=edit("xu5_g250", restart_kind="fixed_dt", fixed_delta_t_s=5e-8), drop=())
     assert rc != 0 and "restart_kind" in last and "xu5_g250" in last, (rc, last[:300])
     print(f"   s34fd refusals: refused restart_kind fixed_dt on a child outside the wide series: ...{last[-110:]}")
+    # the generator cannot see the tarball: index 3873 (no such write in run 20261120-205355) generates; restart_driver refuses it with exit 4 (check_restart_driver.py B-REAL)
+    rc, built, last = _s33_generate(ALL, mutate_controls=edit("FD_8", restart_source_index=3873, stop_after_step=3923), drop=FD_PROBE_DROP)
+    assert rc == 0 and built == ALL, ("index 3873 is accepted by the generator (it cannot see the tarball)", rc, last[:300])
+    print("   s34fd refusals: restart_source_index 3873 on FD_8 is ACCEPTED by the generator (the tarball holds no such write; restart_driver exits 4)")
     rc, built, last = _s33_generate(ALL, drop=FD_PROBE_DROP)
     assert rc == 0 and built == ALL, ("the unmutated probe set must generate in matrix order", rc, built, last[:300])
     print(f"   s34fd refusals: the unmutated probe set generates in matrix order {built}")
-    # each of four rules shown to be what refuses: the same child, the rule's line made inert in a patched generator copy, generates
+    # each of five rules shown to be what refuses: the same child, the rule's line made inert in a patched generator copy, generates
     for label, fn, patch in (
             ("the fixed_delta_t_s range (1e-4 on FD_W, the cap raised to 1e-3)", edit("FD_W", fixed_delta_t_s=1e-4), ("FIXED_DT_MAX_S = 1e-5  ", "FIXED_DT_MAX_S = 1e-3  ")),
-            ("the reader's minimum steps (FD_6 at 40 steps, the minimum lowered to 40)", edit("FD_6", stop_after_step=3913), ("FIXED_DT_READER_MIN_STEPS = 50  ", "FIXED_DT_READER_MIN_STEPS = 40  ")),
-            ("the twin test (FD_7 at FD_8's dt)", edit("FD_7", fixed_delta_t_s=5e-8), ('and o.get(FIXED_DT_KEY) == dt)', 'and False)')),
-            ("the reader's restart_index against the warm-up's stop (FD_8 at 3872)", edit("FD_8", restart_index=3872), ('if idx != src.get("stop_after_step"):', "if False:"))):
+            ("the twin test (FD_7 at FD_8's dt)", edit("FD_7", fixed_delta_t_s=5e-8), ("    if twin:\n", "    if False:\n")),
+            ("the reader's restart_state_release (FD_8 without it)", edit("FD_8", restart_state_release=KeyError), ("    if rel != STATE_RELEASE_VALUES[0]:\n", "    if False:\n")),
+            ("the reader's index above the warm-up's own (FD_8 at 3373)", edit("FD_8", restart_source_index=3373, stop_after_step=3423), ('        if idx <= src["restart_source_index"]:\n', "        if False:\n")),
+            ("the reader's own price (FD_8 on the warm-up's restart_price)", old_price, ('    if rp == src.get("restart_price") or FIXED_DT_READER_PRICE_RUN not in rp["source"]:\n', "    if False:\n"))):
         rc, built, last = _s33_generate(ALL, mutate_controls=fn, drop=FD_PROBE_DROP, patch_generator=patch)
         assert rc == 0 and built == ALL, (f"can fail: without {label} the child must be ACCEPTED", rc, last[:300])
         print(f"   s34fd refusals: can fail: without {label} the same controls generate")
 
 
-def _s34fd_batch92_section() -> None:
+def _s34fd_batches_section() -> None:
     import copy
     import importlib.util
     sp = importlib.util.spec_from_file_location("nbsel_s34fd", S262_REPO / "scripts" / "check_notebook_batch_selector.py")
@@ -5888,52 +6035,63 @@ def _s34fd_batch92_section() -> None:
     names = nbsel.notebook_names(nbsel.launch_cell(nbp))
     fn = nbsel.launch_functions(nbsel.launch_cell(nbp))
     batch, batches = nbsel.parse(nbsel.source_of(nbp))
-    assert batch == max(batches) and 92 in batches, (batch, max(batches))
-    assert batches[92].split() == list(FD_CHILDREN), batches[92]
-    assert names["LAUNCHES"][92] == {1: (" ".join(FD_CHILDREN), 7.0)}, names["LAUNCHES"][92]      # 2.5 + 3 x 1.5 h, the four wall backstops
-    assert 92 in names["ONE_CORE_BATCHES"] and names["LAUNCH_CONCURRENCY"][92] == 1 and not names["REFERENCE_LIBRARY_BY_BATCH"].get(92), "BATCH 92 runs on the 1-core runtime at concurrency 1, no reference library"
-    assert fn["PROBE_LAUNCHES"][92] == (1,) == nbsel.PROBE_LAUNCHES[92] and 92 not in fn["RESTART_OPTIONAL"] and 92 not in fn["SEED_LAUNCHES"], "BATCH 92 launch 1 is a restart probe with no cold form and no seed"
+    assert batch == max(batches) == 94 and 92 in batches, (batch, max(batches))
+    assert batches[92].split() == ["FD_W"] and batches[94].split() == list(FD_READERS), (batches[92], batches[94])
+    assert names["LAUNCHES"][92] == {1: ("FD_W", 2.5)} and names["LAUNCHES"][94] == {1: (" ".join(FD_READERS), 3.5)}, (names["LAUNCHES"][92], names["LAUNCHES"][94])      # 2.5 h; 0.75 + 0.75 + 2.0 h, the wall backstops
+    for b in (92, 94):
+        assert b in names["ONE_CORE_BATCHES"] and names["LAUNCH_CONCURRENCY"][b] == 1 and not names["REFERENCE_LIBRARY_BY_BATCH"].get(b), f"BATCH {b} runs on the 1-core runtime at concurrency 1, no reference library"
+        assert fn["PROBE_LAUNCHES"][b] == (1,) == nbsel.PROBE_LAUNCHES[b] and b not in fn["RESTART_OPTIONAL"] and b not in fn["SEED_LAUNCHES"], f"BATCH {b} launch 1 is a restart probe with no cold form and no seed"
     assert fn["PROBE_RUNS"][(92, 1)][:2] == ("FD_W", "MCA_NT") and fn["PROBE_RUNS"][(92, 1)][5] == 3873, fn["PROBE_RUNS"][(92, 1)]
-    launch_filters_generate(nbsel, 92, filtered_generation)       # the launch's one filter generates by itself, the four children in matrix order, under the 8 GiB cap
+    assert fn["PROBE_RUNS"][(94, 1)] == ("FD_8", "FD_W", "20261120-205355", "10.4025408", 3948, 3998), fn["PROBE_RUNS"][(94, 1)]
+    # the notebook's exact filtered commands: each launch's filter generates by itself, exactly its children in the notebook's order (the readers: 5.95 GiB under the 8 GiB cap), for the batches this release carries
+    for bt in (91, 92, 93, 94):
+        launch_filters_generate(nbsel, bt, filtered_generation)
     records = nbsel.check_launches(nbsel.launch_cell(nbp), CASE / "constant" / "mainCaseControls.json", 72)
-    mine = [r for r in records if r["batch"] == 92]
-    assert len(mine) == 1 and mine[0]["variant"] == "probe" and mine[0]["children"] == list(FD_CHILDREN) and abs(mine[0]["hours"] - 7.0) < 1e-9, mine
-    a = mine[0]["argv"]
-    assert a[a.index("--only") + 1] == " ".join(FD_CHILDREN) and "--restart-from" in a and "--seed-from" not in a and "--mkl-cbwr" not in a and a[a.index("--mkl-threads") + 1] == "1", a
+    ctl = CASE / "constant" / "mainCaseControls.json"
+    for b, kids, hours in ((92, ["FD_W"], 2.5), (94, list(FD_READERS), 3.5)):
+        mine = [r for r in records if r["batch"] == b]
+        assert len(mine) == 1 and mine[0]["variant"] == "probe" and mine[0]["children"] == kids and abs(mine[0]["hours"] - hours) < 1e-9, mine
+        a = mine[0]["argv"]
+        assert a[a.index("--only") + 1] == " ".join(kids) and "--restart-from" in a and "--seed-from" not in a and "--mkl-cbwr" not in a and a[a.index("--mkl-threads") + 1] == "1", a
+        text = "\n".join(mine[0]["printed"])
+        assert (f"S34 run 20261120-205355" in text) == (b == 94) and ("S33 run 20261119-114818" in text) == (b == 92), (b, text[:300])
     one_core = {"batches": names["ONE_CORE_BATCHES"], "threads": 1}
     nplan = lambda launch=1, concurrency=1, restart="tarball.tar.gz", seed="", oc=one_core, bat=92: fn["launch_plan"](bat, launch, names["BATCHES"], names["LAUNCHES"], names["REFERENCE_LIBRARY_BY_BATCH"], names["REFERENCE_LIBRARY_BY_LAUNCH"],
                                                                                                                     concurrency, say=lambda _l: None, one_core=oc, restart_from=restart, seed_from=seed)
-    assert nplan()["only"] == " ".join(FD_CHILDREN), "the unmutated launch_plan(92, 1) must be accepted"
-    for label, kw, frag in (("cold (RESTART_FROM empty)", dict(restart=""), "RESTART PROBE"),
-                            ("concurrency 2 on the one-core branch", dict(concurrency=2), "CONCURRENCY"),
-                            ("concurrency 2 with the one-core table bypassed (one_core=None): launch_plan 92's own refusal", dict(concurrency=2, oc=None), "CONCURRENCY must be 1"),
-                            ("a SEED_FROM (silently inert)", dict(seed="seed.tar.gz"), "SEED_FROM"),
-                            ("launch 2 (the batch has launch 1 only)", dict(launch=2), "has launches [1]")):
+    for bat, kids in ((92, ["FD_W"]), (94, list(FD_READERS))):
+        assert nplan(bat=bat)["only"] == " ".join(kids), f"the unmutated launch_plan({bat}, 1) must be accepted"
+        for label, kw, frag in (("cold (RESTART_FROM empty)", dict(restart=""), "RESTART PROBE"),
+                                ("concurrency 2 on the one-core branch", dict(concurrency=2), "CONCURRENCY"),
+                                ("concurrency 2 with the one-core table bypassed (one_core=None): launch_plan's own refusal", dict(concurrency=2, oc=None), "CONCURRENCY must be 1"),
+                                ("a SEED_FROM (silently inert)", dict(seed="seed.tar.gz"), "SEED_FROM"),
+                                ("launch 2 (the batch has launch 1 only)", dict(launch=2), "has launches [1]")):
+            try:
+                nplan(bat=bat, **kw)
+            except ValueError as error:
+                assert frag in str(error), (bat, label, frag, str(error)[:300])
+                print(f"   s34fd batches: BATCH {bat} launch_plan refused {label}: ...{str(error)[:110]}")
+            else:
+                raise AssertionError(f"BATCH {bat} {label}: launch_plan accepted it")
+    # the selector's own check on each launch's order and numbers: a reordered reader launch, a warm-up merged into the readers, a reader merged into the warm-up's
+    for b, mutate, frag in ((94, lambda ch: ch[::-1], "in the controls' order"), (94, lambda ch: ["FD_W"] + ch, "in the controls' order"), (92, lambda ch: ch + ["FD_8"], "in the controls' order")):
+        bad = copy.deepcopy(records)
+        for r in bad:
+            if r["batch"] == b:
+                r["children"] = mutate(r["children"])
         try:
-            nplan(**kw)
-        except ValueError as error:
-            assert frag in str(error), (label, frag, str(error)[:300])
-            print(f"   s34fd batch92: launch_plan refused {label}: ...{str(error)[:110]}")
+            nbsel.check_fd_probe(bad, ctl, names["BATCHES"], names["LAUNCHES"])
+        except nbsel.LaunchError as error:
+            assert frag in str(error), str(error)[:300]
+            print(f"   s34fd batches: check_fd_probe refused a BATCH {b} launch of {[r['children'] for r in bad if r['batch'] == b][0]}: ...{str(error)[:110]}")
         else:
-            raise AssertionError(f"BATCH 92 {label}: launch_plan accepted it")
-    # the selector's own check on the launch's order and numbers: a reader before its warm-up is refused (a reader would find no sibling write)
-    bad = copy.deepcopy(records)
-    for r in bad:
-        if r["batch"] == 92:
-            r["children"] = r["children"][1:] + r["children"][:1]
-    try:
-        nbsel.check_fd_probe(bad, CASE / "constant" / "mainCaseControls.json", names["BATCHES"], names["LAUNCHES"])
-    except nbsel.LaunchError as error:
-        assert "warm-up runs first" in str(error), str(error)[:300]
-        print(f"   s34fd batch92: check_fd_probe refused a launch whose warm-up is last: ...{str(error)[:110]}")
-    else:
-        raise AssertionError("check_fd_probe accepted FD_W last")
-    nbsel.check_fd_probe(records, CASE / "constant" / "mainCaseControls.json", names["BATCHES"], names["LAUNCHES"])
-    print("   s34fd batch92: BATCH 92 is one probe launch of FD_W FD_8 FD_7 FD_6, 7.0 h, on the 1-core runtime at concurrency 1, restart-from the S33 tarball, no seed; its filter generates by itself in matrix order; 5 launch_plan refusals and the reorder negative shown")
+            raise AssertionError(f"check_fd_probe accepted BATCH {b} with children changed")
+    nbsel.check_fd_probe(records, ctl, names["BATCHES"], names["LAUNCHES"])
+    print("   s34fd batches: BATCH 92 is one probe launch of FD_W (2.5 h) and BATCH 94 one of FD_8 FD_7 FD_6 (3.5 h), both on the 1-core runtime at concurrency 1, restart-from the S33 / S34 tarball, no seed; the filters of "
+          "BATCH 91, 92, 93 and 94 generate by themselves; 10 launch_plan refusals and 3 reorder/merge negatives shown")
 
 
 def s34fd_checks(only: str | None = None) -> None:
-    sections = (("refusals", _s34fd_refusals_section), ("batch92", _s34fd_batch92_section))
+    sections = (("refusals", _s34fd_refusals_section), ("batches", _s34fd_batches_section))
     ran = 0
     for name, fn in sections:
         if only is not None and only != name:
@@ -9079,7 +9237,7 @@ def main() -> int:
     run_direct("s32_restart_probes_generation_negatives_and_real_tarball_restart", s32_probe_checks)
     run_direct("s33_tooling_a_h_entry_oi123_and_mca_nt", s33_tooling_checks)
     run_direct("s34_flat_fork_tip_tear_children_refusals_and_batch_91", s34tt_checks)
-    run_direct("s34fd_fixed_dt_probe_refusals_and_batch_92", s34fd_checks)
+    run_direct("s34fd_fixed_dt_probe_refusals_and_batches_92_and_94", s34fd_checks)
     run_direct("ax_solver_gate_three_wedge_refusals_marker_and_single_site_fixtures", ax_solver_gate_checks)
     run_direct("ax_checks_units_mesh_generator_caps_expectation_batch_93_runner_and_scoring", ax_checks)
     run_direct("s27_kernel_tests_e_keys_parse_and_g3_refusals", s27_checks)
@@ -9956,7 +10114,7 @@ def main() -> int:
         # carries --mkl-threads 1 and NO --mkl-cbwr, design section 12.1), and that filter generates by itself, as the cell hands it to Allrun.
         argvs = nbsel.check_one_core(nbsel.launch_cell(
             Path(__file__).resolve().parents[3] / "notebooks" / "AM2020_main_case_colab.ipynb"), nbsel.CONTROLS)
-        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 90, 91, 92, 93], sorted(argvs)   # 93: the round vessel's geometry gate AX_STEADY (ax_ret, release 1); 92: the fixed-dt probe; 91: the flat-fork tip-tear series; 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot; 90: the S32 restart probes; 87: the mm-scale Y
+        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 90, 91, 92, 93, 94], sorted(argvs)   # 94: the fixed-dt probe's readers (probe rev. 3); 93: the round vessel's geometry gate AX_STEADY (ax_ret, release 1); 92: the fixed-dt probe; 91: the flat-fork tip-tear series; 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot; 90: the S32 restart probes; 87: the mm-scale Y
         filt = ["P73_G4_r3_40"]
         rc, built, last = _filtered_generation(filt)
         assert rc == 0, f"the 1-core stand-in filter was refused: {last}"

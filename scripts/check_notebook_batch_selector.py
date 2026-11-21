@@ -118,17 +118,20 @@ ONE_CORE_SESSIONS = {76: {1: ("B76_OFF_A",), 2: ("B76_OFF_B",),
                    # BATCH 91, the flat-fork tip-tear series (design 2026-11-19-case-fork-tip-tear.md rev. 3; docket research/investigations/20261119-1411-case-fork-tip-tear/): FOUR launches, ONE child each (2 x 4.32 GiB is over the 8 GiB launch cap), every launch a SEEDED chain
                    # (RESTART_OPTIONAL and SEED_LAUNCHES: session 1 seeded from the OLD gate tarball, a later session restarted); launch order = launch number: 1 = A (MCA_S29), 2 = D, 3 = B, 4 = C (held until A, B, D are read). No reference library.
                    91: {1: ("MCA_S29",), 2: ("MCA_TT_S36_R18",), 3: ("MCA_TT_S29_R18",), 4: ("MCA_TT_S36_R155",)},
-                   # BATCH 92, the fixed-dt probe of the held MCA_NT clot (design 2026-11-19-probe-held-clot-fixed-dt.md rev. 2, DECISIONS D6; docket research/investigations/20261119-1808-b88l3-mca-nt-stall/): ONE launch, ONE session at CONCURRENCY 1, FOUR children
-                   # in the generator's matrix order (PROBE_LAUNCHES: REQUIRES RESTART_FROM): the warm-up FD_W restarts the S33 tarball, then the readers FD_8, FD_7, FD_6 restart from its stop write. The ORDER is the decision: a reader that ran first would find no sibling.
-                   92: {1: ("FD_W", "FD_8", "FD_7", "FD_6")},
+                   # BATCH 92, the fixed-dt WARM-UP of the held MCA_NT clot, FD_W alone (design 2026-11-19-probe-held-clot-fixed-dt.md rev. 3; docket research/investigations/20261119-1808-b88l3-mca-nt-stall/): ONE launch, ONE child
+                   # (PROBE_LAUNCHES: REQUIRES RESTART_FROM): FD_W restarts the S33 tarball. Rev. 2 ran FD_8 / FD_7 / FD_6 in this launch as sibling restarts of FD_W's stop write; they are BATCH 94 now.
+                   92: {1: ("FD_W",)},
                    # BATCH 93, the round vessel's geometry gate, release 1 (design 2026-11-19-case-ax-retention.md rev. 3; docket research/investigations/20261119-1410-case-ax-retention/): ONE launch, ONE child on the STOCK solver,
                    # a COLD start (no chain, no seed, no probe). The child list is derived from the controls by check_ax_batch; every clot child of the series is refused by the generator (AX_ROLES_ADMITTED) and is not in it.
-                   93: {1: ("AX_STEADY",)}}
+                   93: {1: ("AX_STEADY",)},
+                   # BATCH 94, the fixed-dt probe on FD_W's returned write (design 2026-11-19-probe-held-clot-fixed-dt.md rev. 3; docket research/investigations/20261121-0135-b91-b92-s34-first-return/, DECISIONS D5/D6): ONE launch, ONE session at CONCURRENCY 1,
+                   # THREE children in the generator's matrix order (PROBE_LAUNCHES: REQUIRES RESTART_FROM): FD_8, FD_7, FD_6, each a TARBALL restart of FD_W's index-3948 write of run 20261120-205355 (no sibling, no warm-up in the launch).
+                   94: {1: ("FD_8", "FD_7", "FD_6")}}
 # SESSION_SHARERS: two children that MUST run in the SAME cold launch (one Colab session, hence one CPU by construction): BATCH 83's continuous arm and the restarted arm's leg 1 (BATCH 82 was VOID because leg 1 ran on an AMD EPYC and
 # the continuous arm, run in another session, on an Intel Xeon). Each must be in exactly one cold launch, the same one; a restart launch is not a cold launch.
 SESSION_SHARERS = {83: ("Y80_RT_A", "Y80_RT86_B")}
 ONE_CORE_ONE_SESSION = (78, 79)
-ONE_CORE_LIBRARY_LAUNCHES = {76: {1: ["baseline"], 2: [], 3: []}, 78: {1: ["baseline"]}, 79: {1: []}, 80: {1: [], 2: []}, 81: {1: [], 2: []}, 82: {1: [], 2: []}, 83: {1: [], 2: []}, 84: {1: [], 2: []}, 86: {1: [], 3: [], 4: [], 6: []}, 87: {1: [], 2: []}, 88: {1: [], 2: [], 3: []}, 89: {1: [], 2: []}, 90: {1: [], 2: []}, 91: {1: [], 2: [], 3: [], 4: []}, 92: {1: []}, 93: {1: []}}
+ONE_CORE_LIBRARY_LAUNCHES = {76: {1: ["baseline"], 2: [], 3: []}, 78: {1: ["baseline"]}, 79: {1: []}, 80: {1: [], 2: []}, 81: {1: [], 2: []}, 82: {1: [], 2: []}, 83: {1: [], 2: []}, 84: {1: [], 2: []}, 86: {1: [], 3: [], 4: [], 6: []}, 87: {1: [], 2: []}, 88: {1: [], 2: [], 3: []}, 89: {1: [], 2: []}, 90: {1: [], 2: []}, 91: {1: [], 2: [], 3: [], 4: []}, 92: {1: []}, 93: {1: []}, 94: {1: []}}
 # A launch that IS a restart (the runner's --restart-from, RESTART_FROM in the notebook): its children are children of an EARLIER launch of the same batch, so it is exempt from "the launches partition the batch".
 # The notebook's own RESTART_LAUNCHES (inside the launch_plan block, where launch_plan reads it) must be this dict.
 RESTART_LAUNCHES = {80: (2,), 82: (2,), 83: (2,)}
@@ -138,7 +141,7 @@ RETIRED_LAUNCHES = {86: (2, 5)}
 # S28 R5, PROBE_LAUNCHES: the launches that are a RESTART PROBE (BATCH 86 launch 4). Unlike RESTART_LAUNCHES their children are NEW children of the batch (they partition it) that restart ANOTHER session's tarball (the S27 cold run's) for 50 steps;
 # launch_plan REFUSES them cold (RESTART_FROM empty), and the printed lines must carry the numbers the CONTROLS derive (the source child, the restart index, the stop step) and the order "launches 3 and 6 only after the probe passes".
 # The notebook's own PROBE_LAUNCHES (inside the launch_plan block) must be this dict.
-PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,)}
+PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 94: (1,)}
 # STAGED batches (BATCH 81): built into the notebook's BATCHES but NOT selectable as the default. `BATCH` must name the newest entry that is NOT staged, and no staged batch may be the default; a staged batch is packaged
 # only after the batch before it has returned READY (design section 5), so a package built from this notebook cannot start it. The notebook's own STAGED_BATCHES literal must be this tuple (a notebook that empties it
 # would let the newest entry be selected silently, or leave BATCH = 83 refused as stale).
@@ -153,7 +156,8 @@ SEED_LAUNCHES = {87: (2,), 88: (2, 3), 89: (2,), 91: (1, 2, 3, 4)}
 # BATCHES entry (not spelt here), and none may be in the controls; a retired batch is in no live table and launch_plan refuses it.
 RETIRED = (85,)
 AX_BATCH = 93          # the round vessel's geometry gate, release 1: ONE cold launch of the controls' ax_ret children (the steady child only), derived from the controls (check_ax_batch)
-FD_PROBE_BATCH = 92    # the fixed-dt probe of the held MCA_NT clot: ONE launch of the warm-up and its three readers, derived from the controls (check_fd_probe)
+FD_WARM_BATCH = 92     # the fixed-dt warm-up of the held MCA_NT clot: ONE launch of FD_W alone, derived from the controls (check_fd_probe)
+FD_PROBE_BATCH = 94    # the fixed-dt probe on FD_W's returned write: ONE launch of the three readers (tarball restarts), derived from the controls (check_fd_probe)
 S32_PROBE_BATCH = 90   # the S32 restart probes: two launches, one probe child each, derived from the controls (check_s32_probes)
 WIDE_BATCH = 86      # the wide clot in the Y without friction: its gate / dry-run / chain split is derived from the controls (check_wide_batch)
 WIDE_CHAIN_LAUNCHES = (3, 6)      # the production chains in the controls' order of modulus (W_281, then its 10x softer child W_281_SOFT); the probe is launch 4
@@ -665,39 +669,51 @@ def check_ax_batch(records: list, controls: Path, batches: dict, launches: dict)
 
 
 def check_fd_probe(records: list, controls: Path, batches: dict, launches: dict) -> None:
-    """BATCH 92 (the fixed-dt probe of the held MCA_NT clot; verification 14 B1/B5). ONE launch, a PROBE launch (never cold), whose children are the controls' restart_kind fixed_dt children IN THE CONTROLS' ORDER: the warm-up (the one with no
-    restart_from_child, which restarts the tarball) first, then its readers (restart_from_child = the warm-up, restart_index = the warm-up's stop_after_step). The ORDER is checked because a reader that ran before its warm-up would find no sibling write.
-    Every number the launch prints is derived from the controls, and its hours are the sum of the children's wall budgets."""
-    b = FD_PROBE_BATCH
-    if b not in launches:
-        return
+    """BATCH 92 (the fixed-dt warm-up, FD_W alone) and BATCH 94 (its three readers; probe design rev. 3). Each is ONE launch, a PROBE launch (never cold), whose children are the controls' restart_kind fixed_dt children of that role IN THE
+    CONTROLS' ORDER (a reader is a fixed_dt child with write_every_step; the warm-up has none): the warm-up restarts the S33 tarball, every reader is a TARBALL restart of the warm-up's returned write (restart_source_child = the warm-up,
+    restart_source_index its write, restart_state_release s34). Every number the launch prints is derived from the controls, and its hours are the sum of the children's wall budgets."""
     kids = [c for c in json.loads(controls.read_text())["children"] if c.get("restart_kind") == "fixed_dt"]
-    warm = [c for c in kids if "restart_from_child" not in c]
-    mine = [r for r in records if r["batch"] == b]
-    probe = [r for r in mine if r.get("variant") == "probe"]
-    if len(warm) != 1 or [r["launch"] for r in probe] != [1] or [r for r in mine if r.get("variant", "cold") != "probe"]:
-        raise LaunchError(f"BATCH {b}: warm-ups {[c['child_id'] for c in warm]} (one needed) and probe launches {[r['launch'] for r in probe]}; the decision is ONE launch, a restart probe, and no cold or restarted variant of it")
-    w, r = warm[0], probe[0]
-    readers = [c for c in kids if c is not w]
-    if r["children"] != [c["child_id"] for c in warm + readers]:
-        raise LaunchError(f"BATCH {b} launch 1 runs {r['children']}; the controls' order is the warm-up {w['child_id']} then its readers {[c['child_id'] for c in readers]}: a reader restarts from the warm-up's stop write, so the warm-up runs first")
-    for c in readers:
-        if c["restart_from_child"] != w["child_id"] or c["restart_index"] != w["stop_after_step"] or c["stop_after_step"] <= c["restart_index"]:
-            raise LaunchError(f"BATCH {b}: reader {c['child_id']} restarts from {c['restart_from_child']!r} at {c['restart_index']}; the warm-up {w['child_id']} stops at {w['stop_after_step']}")
-    hours = sum(c["wall_budget_h"] for c in kids)
-    if abs(r["hours"] - hours) > 1e-9:
-        raise LaunchError(f"BATCH {b} launch 1: hours {r['hours']} is not the sum of the four wall budgets {hours}")
-    run = re.search(r"\brun (\d{8}-\d{6})\b", w["restart_price"]["source"])
-    ms = re.search(r"t = ([0-9.]+) s\)", w["role"])
-    if run is None or ms is None or w["stop_after_step"] != w["restart_source_index"] + w["restart_probe_steps"]:
-        raise LaunchError(f"BATCH {b}: the warm-up {w['child_id']}'s controls entry must name the S33 run id (restart_price.source), the restart time (role) and stop_after_step = restart_source_index + restart_probe_steps ({run}, {ms})")
-    t = "\n".join(l for l in r["printed"] if not l.startswith("Batch "))
-    steps = " / ".join(str(c["stop_after_step"] - c["restart_index"]) for c in readers)
-    for needle in (f"the {w['child_id']} warm-up", f"the case-after-run tarball of the S33 run {run.group(1)}", f"{w['child_id']} restarts {w['restart_source_child']} from its full write at {format((decimal.Decimal(ms.group(1)) * 1000).normalize(), 'f')} ms (uniform/time index {w['restart_source_index']}",
-                   f"stop_after_step {w['stop_after_step']}", f"restart from {w['child_id']}'s stop write at index {w['stop_after_step']}", " / ".join(f"{c['fixed_delta_t_s']:g}" for c in readers) + " s",
-                   steps + " steps", "stop_after_step " + " / ".join(str(c["stop_after_step"]) for c in readers), "IN THIS ORDER at concurrency 1", "Allrun refuses a reader above concurrency 1", "restart_kind fixed_dt is the one exception"):
-        if needle not in t:
-            raise LaunchError(f"BATCH {b} launch 1 does not print {needle!r} (derived from the controls); it prints {r['printed']}")
+    warm = [c for c in kids if "write_every_step" not in c]
+    readers = [c for c in kids if "write_every_step" in c]
+    for b, group, what in ((FD_WARM_BATCH, warm, "the warm-up"), (FD_PROBE_BATCH, readers, "the readers")):
+        if b not in launches:
+            continue
+        mine = [r for r in records if r["batch"] == b]
+        probe = [r for r in mine if r.get("variant") == "probe"]
+        if not group or [r["launch"] for r in probe] != [1] or [r for r in mine if r.get("variant", "cold") != "probe"]:
+            raise LaunchError(f"BATCH {b}: {what} {[c['child_id'] for c in group]} (at least one needed) and probe launches {[r['launch'] for r in probe]}; the decision is ONE launch, a restart probe, and no cold or restarted variant of it")
+        r = probe[0]
+        if r["children"] != [c["child_id"] for c in group]:
+            raise LaunchError(f"BATCH {b} launch 1 runs {r['children']}; the controls' children of this role, in the controls' order, are {[c['child_id'] for c in group]} "
+                              f"({'the warm-up alone: the readers are BATCH ' + str(FD_PROBE_BATCH) if b == FD_WARM_BATCH else 'the three readers, no warm-up: FD_W is BATCH ' + str(FD_WARM_BATCH)})")
+        hours = sum(c["wall_budget_h"] for c in group)
+        if abs(r["hours"] - hours) > 1e-9:
+            raise LaunchError(f"BATCH {b} launch 1: hours {r['hours']} is not the sum of the wall budgets {hours} of {[c['child_id'] for c in group]}")
+        t = "\n".join(l for l in r["printed"] if not l.startswith("Batch "))
+        first = group[0]
+        run = re.search(r"\brun (\d{8}-\d{6})\b", first["restart_price"]["source"])
+        ms = re.search(r"t = ([0-9.]+) s\)", first["role"])
+        if run is None or ms is None or any(c["stop_after_step"] != c["restart_source_index"] + c["restart_probe_steps"] for c in group):
+            raise LaunchError(f"BATCH {b}: the controls entry of {first['child_id']} must name the returned run id (restart_price.source), the restart time (role, 't = ... s)') and stop_after_step = restart_source_index + restart_probe_steps for each child ({run}, {ms})")
+        at_ms = format((decimal.Decimal(ms.group(1)) * 1000).normalize(), "f")
+        if b == FD_WARM_BATCH:
+            w = first
+            needles = (f"the {w['child_id']} warm-up", f"the case-after-run tarball of the S33 run {run.group(1)}", f"{w['child_id']} restarts {w['restart_source_child']} from its full write at {at_ms} ms (uniform/time index {w['restart_source_index']}",
+                       f"stop_after_step {w['stop_after_step']}", "FD_8 / FD_7 / FD_6 are BATCH 94", "restart_kind fixed_dt is the one exception")
+        else:
+            srcs = {c["restart_source_child"] for c in group}
+            idxs = {c["restart_source_index"] for c in group}
+            if len(srcs) != 1 or len(idxs) != 1 or any(c.get("restart_state_release") != "s34" or "restart_from_child" in c or "restart_index" in c for c in group):
+                raise LaunchError(f"BATCH {b}: the readers {[c['child_id'] for c in group]} must be tarball restarts of ONE write of ONE warm-up ({sorted(srcs)}, {sorted(idxs)}) declaring restart_state_release s34, with no sibling keys")
+            src = next(iter(srcs))
+            if src not in {c["child_id"] for c in warm} or next(iter(idxs)) <= next(c for c in warm if c["child_id"] == src)["restart_source_index"]:
+                raise LaunchError(f"BATCH {b}: the readers' source {src} must be the warm-up and its write index above the warm-up's own restart_source_index")
+            needles = (f"the case-after-run tarball of the S34 run {run.group(1)}", f"{src}'s last write", f"from its full write at {at_ms} ms (uniform/time index {next(iter(idxs))}",
+                       " / ".join(f"{c['fixed_delta_t_s']:g}" for c in group) + " s", " / ".join(str(c["restart_probe_steps"]) for c in group) + " steps",
+                       "stop_after_step " + " / ".join(str(c["stop_after_step"]) for c in group), "IN THIS ORDER at concurrency 1", "restart_state_release s34", "log.stepWatcher")
+        for needle in needles:
+            if needle not in t:
+                raise LaunchError(f"BATCH {b} launch 1 does not print {needle!r} (derived from the controls); it prints {r['printed']}")
 
 
 def check_one_core(cell: str, controls: Path = CONTROLS, concurrency: int = 1) -> dict:
@@ -1171,7 +1187,7 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 72) -> list:
         ("launch_plan stops refusing a cold restart probe", lambda: check_launches(
             _replace_all(cell, "            if not restart_from:\n                raise ValueError(f'BATCH 86 launch {launch} is a RESTART PROBE", "            if False:\n                raise ValueError(f'BATCH 86 launch {launch} is a RESTART PROBE", 1), controls, selected), "ACCEPTED it with RESTART_FROM empty"),
         ("the notebook's PROBE_LAUNCHES is emptied (the probes would be run cold or refused their tarball)", lambda: check_launches(
-            _replace_all(cell, "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,)}", "PROBE_LAUNCHES = {}", 1), controls, selected), "PROBE_LAUNCHES"),
+            _replace_all(cell, "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 94: (1,)}", "PROBE_LAUNCHES = {}", 1), controls, selected), "PROBE_LAUNCHES"),
         ("the probe of W_281 prints a stop step that is not restart_source_index + 50", lambda: check_launches(
             _replace_all(cell, "2771, 2821)", "2771, 2831)", 1), controls, selected), "stop_after_step 2821"),
         ("the probe of W_281 prints a restart index that is not the controls'", lambda: check_launches(
@@ -1213,33 +1229,66 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 72) -> list:
             cell, _controls_edit_child(controls, "MCA_RS_A", stop_after_step=1456), selected), "is not restart_source_index"),
         ("BATCH 90 probe B's controls backstop is not the launch's hours", lambda: check_launches(
             cell, _controls_edit_child(controls, "MCA_RS_B", wall_budget_h=0.9), selected), "its own backstop"),
-        # BATCH 92 (the fixed-dt probe; verification 14 B1/B5/B6): ONE launch, a restart probe, concurrency 1, the warm-up first
+        # BATCH 92 (the fixed-dt warm-up, FD_W alone; verification 14 B1/B5/B6, probe design rev. 3): ONE launch, a restart probe, concurrency 1
         ("BATCH 92 launch 1 (a restart probe) run COLD", lambda: fn_launch80(cell, 1, controls, batch=92), "needs RESTART_FROM"),
         ("launch_plan stops refusing a cold BATCH 92 probe", lambda: check_launches(
             _replace_all(cell, "        if not restart_from:\n            raise ValueError(f'BATCH 92 launch {launch} is a RESTART PROBE", "        if False:\n            raise ValueError(f'BATCH 92 launch {launch} is a RESTART PROBE", 1), controls, selected), "ACCEPTED it with RESTART_FROM empty"),
         ("BATCH 92 at CONCURRENCY 2 (the 1-core branch)", lambda: fn_launch80(cell, 1, controls, restart_from=FAKE_RESTART, concurrency=2, batch=92), "CONCURRENCY must be 1"),
-        ("BATCH 92 at CONCURRENCY 2 with 92 out of ONE_CORE_BATCHES (its own refusal: a reader would start beside its warm-up)", lambda: fn_launch80(
-            _one_core(cell, drop=92), 1, controls, restart_from=FAKE_RESTART, concurrency=2, batch=92), "ONE session in matrix order"),
+        ("BATCH 92 at CONCURRENCY 2 with 92 out of ONE_CORE_BATCHES (its own refusal)", lambda: fn_launch80(
+            _one_core(cell, drop=92), 1, controls, restart_from=FAKE_RESTART, concurrency=2, batch=92), "alone on the 1-core runtime"),
         ("BATCH 92 with a SEED_FROM (the state is a restart, not a seed)", lambda: fn_launch80(cell, 1, controls, restart_from=FAKE_RESTART, batch=92, seed_from=FAKE_SEED), "would leave it silently inert"),
         ("BATCH 92 launch 2 (there is one)", lambda: fn_launch80(cell, 2, controls, restart_from=FAKE_RESTART, batch=92), "has launches [1]"),
         ("BATCH 92 out of PROBE_LAUNCHES and run with the tarball", lambda: fn_launch80(
-            _replace_all(cell, "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,)}", "PROBE_LAUNCHES = {86: (4,), 90: (1, 2)}", 1), 1, controls, restart_from=FAKE_RESTART, batch=92), "has launch 1 only"),
-        ("BATCH 92 lists a reader before its warm-up", lambda: check_launches(
-            _replace_all(cell, '92: {1: ("FD_W FD_8 FD_7 FD_6", 7.0)}', '92: {1: ("FD_8 FD_W FD_7 FD_6", 7.0)}', 1), controls, selected), "the warm-up runs first"),
+            _replace_all(cell, "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 94: (1,)}", "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 94: (1,)}", 1), 1, controls, restart_from=FAKE_RESTART, batch=92), "has launch 1 only"),
+        ("BATCH 92 lists a reader beside the warm-up (rev. 2's four-child launch)", lambda: check_launches(
+            _replace_all(cell, '92: {1: ("FD_W", 2.5)}', '92: {1: ("FD_W FD_8", 2.5)}', 1), controls, selected), "do not partition the batch"),
         ("BATCH 92 prints a stop step that is not restart_source_index + 500", lambda: check_launches(
             _replace_all(cell, "3373, 3873)", "3373, 3874)", 1), controls, selected), "stop_after_step 3873"),
         ("BATCH 92 prints the wrong restart time", lambda: check_launches(
             _replace_all(cell, "'10.3737908', 3373", "'10.37', 3373", 1), controls, selected), "at 10.3737908 ms"),
         ("BATCH 92 names another run's tarball", lambda: check_launches(
             _replace_all(cell, "'MCA_NT', '20261119-114818', '10.3737908'", "'MCA_NT', '20261112-220330', '10.3737908'", 1), controls, selected), "the S33 run 20261119-114818"),
-        ("BATCH 92 priced at other than the four backstops", lambda: check_launches(
-            _replace_all(cell, '92: {1: ("FD_W FD_8 FD_7 FD_6", 7.0)}', '92: {1: ("FD_W FD_8 FD_7 FD_6", 6.0)}', 1), controls, selected), "sum of the four wall budgets"),
-        ("BATCH 92's reader restarts from another index than the warm-up's stop", lambda: check_launches(
-            cell, _controls_edit_child(controls, "FD_7", restart_index=3872), selected), "the warm-up FD_W stops at 3873"),
+        ("BATCH 92 priced at other than the backstop", lambda: check_launches(
+            _replace_all(cell, '92: {1: ("FD_W", 2.5)}', '92: {1: ("FD_W", 2.0)}', 1), controls, selected), "sum of the wall budgets"),
         ("BATCH 92 not forced to concurrency 1 by LAUNCH_CONCURRENCY", lambda: check_launches(
             _concurrency(cell, 92, None), controls, selected), "CONCURRENCY must be 1"),
         ("BATCH 92 out of ONE_CORE_BATCHES (no --mkl-threads 1)", lambda: check_launches(
             _one_core(cell, drop=92), controls, selected), "ONE_CORE_BATCHES"),
+        # BATCH 94 (the fixed-dt probe on FD_W's returned write; probe design rev. 3 R3.5 row 14): ONE launch, a restart probe, concurrency 1, three TARBALL restarts of one write
+        ("BATCH 94 launch 1 (a restart probe) run COLD (RESTART_FROM empty)", lambda: fn_launch80(cell, 1, controls, batch=94), "needs RESTART_FROM"),
+        ("launch_plan stops refusing a cold BATCH 94 probe", lambda: check_launches(
+            _replace_all(cell, "        if not restart_from:\n            raise ValueError(f'BATCH 94 launch {launch} is a RESTART PROBE", "        if False:\n            raise ValueError(f'BATCH 94 launch {launch} is a RESTART PROBE", 1), controls, selected), "ACCEPTED it with RESTART_FROM empty"),
+        ("BATCH 94 at CONCURRENCY 2 (the 1-core branch)", lambda: fn_launch80(cell, 1, controls, restart_from=FAKE_RESTART, concurrency=2, batch=94), "CONCURRENCY must be 1"),
+        ("BATCH 94 at CONCURRENCY 2 with 94 out of ONE_CORE_BATCHES (its own refusal)", lambda: fn_launch80(
+            _one_core(cell, drop=94), 1, controls, restart_from=FAKE_RESTART, concurrency=2, batch=94), "ONE session at CONCURRENCY 1"),
+        ("BATCH 94 with a SEED_FROM (the state is a restart, not a seed)", lambda: fn_launch80(cell, 1, controls, restart_from=FAKE_RESTART, batch=94, seed_from=FAKE_SEED), "would leave it silently inert"),
+        ("BATCH 94 launch 2 (there is one)", lambda: fn_launch80(cell, 2, controls, restart_from=FAKE_RESTART, batch=94), "has launches [1]"),
+        ("BATCH 94 out of PROBE_LAUNCHES and run with the tarball", lambda: fn_launch80(
+            _replace_all(cell, "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 94: (1,)}", "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,)}", 1), 1, controls, restart_from=FAKE_RESTART, batch=94), "has launch 1 only"),
+        ("BATCH 94 lists FD_6 first (the controls' order is FD_8, FD_7, FD_6)", lambda: check_launches(
+            _replace_all(cell, '94: {1: ("FD_8 FD_7 FD_6", 3.5)}', '94: {1: ("FD_6 FD_7 FD_8", 3.5)}', 1), controls, selected), "in the controls' order"),
+        ("BATCH 94 also runs the warm-up (rev. 2's four-child launch)", lambda: check_launches(
+            _replace_all(cell, '94: {1: ("FD_8 FD_7 FD_6", 3.5)}', '94: {1: ("FD_W FD_8 FD_7 FD_6", 3.5)}', 1), controls, selected), "do not partition the batch"),
+        ("BATCH 94 prints a stop step that is not the controls'", lambda: check_launches(
+            _replace_all(cell, "3948, 3998)", "3948, 3999)", 1), controls, selected), "stop_after_step 3998 / 3998 / 4148"),
+        ("BATCH 94 prints the wrong restart time", lambda: check_launches(
+            _replace_all(cell, "'10.4025408', 3948", "'10.40', 3948", 1), controls, selected), "at 10.4025408 ms"),
+        ("BATCH 94 prints another write index than the controls'", lambda: check_launches(
+            _replace_all(cell, "'10.4025408', 3948", "'10.4025408', 3873", 1), controls, selected), "uniform/time index 3948"),
+        ("BATCH 94 names another run's tarball", lambda: check_launches(
+            _replace_all(cell, "'FD_W', '20261120-205355', '10.4025408'", "'FD_W', '20261119-114818', '10.4025408'", 1), controls, selected), "the S34 run 20261120-205355"),
+        ("BATCH 94 priced at other than the three backstops", lambda: check_launches(
+            _replace_all(cell, '94: {1: ("FD_8 FD_7 FD_6", 3.5)}', '94: {1: ("FD_8 FD_7 FD_6", 3.0)}', 1), controls, selected), "sum of the wall budgets"),
+        ("BATCH 94's reader restarts from another index than its siblings'", lambda: check_launches(
+            cell, _controls_edit_child(controls, "FD_7", restart_source_index=3873, restart_probe_steps=50, stop_after_step=3923), selected), "ONE write of ONE warm-up"),
+        ("BATCH 94's reader no longer declares restart_state_release s34", lambda: check_launches(
+            cell, _controls_edit_child(controls, "FD_7", restart_state_release="s33"), selected), "declaring restart_state_release s34"),
+        ("BATCH 94's reader names the sibling keys again (the deleted role)", lambda: check_launches(
+            cell, _controls_edit_child(controls, "FD_7", restart_from_child="FD_W", restart_index=3873), selected), "no sibling keys"),
+        ("BATCH 94 not forced to concurrency 1 by LAUNCH_CONCURRENCY", lambda: check_launches(
+            _concurrency(cell, 94, None), controls, selected), "CONCURRENCY must be 1"),
+        ("BATCH 94 out of ONE_CORE_BATCHES (no --mkl-threads 1)", lambda: check_launches(
+            _one_core(cell, drop=94), controls, selected), "ONE_CORE_BATCHES"),
         # BATCH 93 (the round vessel's geometry gate, release 1): ONE cold launch of the steady child; the hours, the iteration cap and the child are derived from the controls
         ("BATCH 93 launch 1 run with a RESTART_FROM (a restart would skip the mesh gate)", lambda: fn_launch80(cell, 1, controls, restart_from=FAKE_RESTART, batch=93), "must be empty"),
         ("BATCH 93 with a SEED_FROM (nothing reads it)", lambda: fn_launch80(cell, 1, controls, batch=93, seed_from=FAKE_SEED), "SEED_FROM is read only by"),
@@ -1265,7 +1314,8 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 72) -> list:
             _replace_all(cell, "BEFORE foamRun (log.axTaper", "before the solver (log.axTaper", 1), controls, selected), "does not print 'BEFORE foamRun'"),
         ("a second ax_ret child (a clot role admitted) is in the controls but not in the batch", lambda: check_launches(
             cell, _controls_with_ax_clot(controls), selected), "the decision is ONE cold launch of the ONE steady child"),
-        (f"BATCH = 92 (the fixed-dt probe as the default while {newest} is the newest entry that is not staged)", lambda: check_default_batch(_set_literal(cell, "BATCH", "92")), f"newest entry that is not staged is {newest}"),
+        (f"BATCH = 92 (the fixed-dt warm-up as the default while {newest} is the newest entry that is not staged)", lambda: check_default_batch(_set_literal(cell, "BATCH", "92")), f"newest entry that is not staged is {newest}"),
+        (f"BATCH = 93 (the round vessel gate as the default while {newest} is the newest entry that is not staged)", lambda: check_default_batch(_set_literal(cell, "BATCH", "93")), f"newest entry that is not staged is {newest}"),
         # BATCH 85 is RETIRED (its S261_* children left the live controls): the entry stays as the record, launch_plan refuses it, no live table names it
         (f"BATCH = 85 (the retired batch as the default while {newest} is the newest entry that is not staged)", lambda: check_default_batch(_set_literal(cell, "BATCH", "85")), f"newest entry that is not staged is {newest}"),
         ("the notebook empties RETIRED_BATCHES (BATCH 85 could be launched)", lambda: check_launches(
@@ -1337,7 +1387,7 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 72) -> list:
         except LaunchError as error:
             if why not in str(error):
                 raise AssertionError(f"{label}: refused for the WRONG reason: {error}")
-            seen.append((label, str(error)[:150]))
+            seen.append((label, str(error)))       # the WHOLE message: a fixed cut drifts as the batch tuples grow (BATCH 94 pushed "lacks it" past 150 characters)
             continue
         raise AssertionError(f"{label}: ACCEPTED; it must be refused")
     return seen

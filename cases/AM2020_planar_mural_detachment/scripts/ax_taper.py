@@ -29,6 +29,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HEADER = re.compile(r"(?s)^(.*?\n\(\n)(.*?)(\n\)\n.*)$")
+COLUMN_REL_TOL = 1e-9            # the outlet column: points within this relative distance of the largest x
 STRAIGHT_REL_TOL = 1e-9          # the last column's tallest point against R0 cos(half), relative: blockMesh's 12-digit rounding is 5e-13
 PLANE_REL_TOL = 1e-6             # |z| against y tan(half), relative to R0: the 12-digit rounding is 3e-14 of R0 (z = 1.3e-6 m, written to 12 digits)
 
@@ -87,8 +88,12 @@ def main(argv) -> int:
     if len(parsed) != G["n_points"]:
         raise SystemExit(f"{len(parsed)} points in the file, {G['n_points']} expected for nx {G['nx']} nr {G['nr']}: this is not the block this taper was derived for")
     # THE INPUT MUST BE THE STRAIGHT WEDGE the map was derived for. A second run would scale twice and no later check would say so but the replica comparison.
+    # The outlet column by a tolerance, never by float equality: blockMesh's points of one column differ in their last
+    # binary digits (run 20261121-092018: 101 outlet points, only 4 exactly equal to the largest x, the tallest of them
+    # 5.2e-6 m on the axis). COLUMN_REL_TOL is far below one axial cell (dx / L ~ 1/850) and far above that jitter (~1e-16).
     x_last = max(p[1] for p in parsed)
-    y_last = max(p[2] for p in parsed if p[1] == x_last)
+    column = [p for p in parsed if p[1] >= x_last - COLUMN_REL_TOL * abs(x_last)]
+    y_last = max(p[2] for p in column)
     if abs(y_last - G["Yw"]) > STRAIGHT_REL_TOL * G["Yw"]:
         raise SystemExit(f"the last column's tallest point is {y_last:.9g} m, not R0 cos(half) = {G['Yw']:.9g} m: the file is not the straight wedge (already tapered?)")
     off = max(abs(abs(z) - abs(y) * tan_half) for _, _, y, z in parsed)

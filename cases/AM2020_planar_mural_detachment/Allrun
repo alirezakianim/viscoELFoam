@@ -158,18 +158,9 @@ run_child() {
     # by OpenFOAM's footer; never latestTime, never a frame), refuses regenerated dictionaries that differ
     # from the writing session's, copies that directory in and sets `startFrom startTime; startTime <it>`.
     # Exit 2/3/4 is recorded as a setup failure and the child is NOT solved. Unset: a no-op for every child.
-    # restart_kind fixed_dt (probe design 2026-11-19-probe-held-clot-fixed-dt.md): ONE launch runs the warm-up (a tarball restart, the block below) and its READING children (sibling restarts from the
-    # warm-up's stop write, the block after it). A reading child names restart_from_child AND restart_kind fixed_dt in child.json; it takes no state from AM2020_RESTART_FROM. Every other child is as before.
-    fixed_dt_reader=0
-    if [ -f "$case/child.json" ] && grep -q '"restart_from_child"' "$case/child.json" && grep -q '"restart_kind": "fixed_dt"' "$case/child.json"; then fixed_dt_reader=1; fi
-    # ORDER (verification 14 B5). A reader restarts from the warm-up's stop write, so the warm-up must have FINISHED: at concurrency 1 the matrix order (the generator puts the warm-up first) guarantees it, at concurrency > 1
-    # the loop below starts children beside each other and the sibling may still be running. A reader is therefore refused outright above concurrency 1 (exit 4, child not solved), not left to a race with the sibling's
-    # run-exit-code.txt; and below, restart_driver --from-child-json still refuses a sibling that has not exited 0 (a warm-up that failed leaves its readers unsolved).
-    if [ "$setup_code" -eq 0 ] && [ "$fixed_dt_reader" -eq 1 ] && [ "$jobs_max" -gt 1 ]; then
-        echo "restart_driver: a fixed_dt reading child restarts from its sibling's stop write and AM2020_CONCURRENCY is $jobs_max: the sibling may still be running; the probe runs at concurrency 1, in matrix order" > "$case/log.restartDriver"
-        setup_code=4
-    fi
-    if [ "$setup_code" -eq 0 ] && [ -n "${AM2020_RESTART_FROM:-}" ] && [ "$fixed_dt_reader" -eq 0 ]; then
+    # restart_kind fixed_dt (probe design 2026-11-19-probe-held-clot-fixed-dt.md rev. 3): every fixed_dt child is a TARBALL restart (the warm-up of a production child's state, the three readers of the warm-up's returned write), so the
+    # block below runs for all of them; the sibling-reader role (a child restarting from a sibling's directory of the same session) is deleted, and with it the reader-only concurrency refusal.
+    if [ "$setup_code" -eq 0 ] && [ -n "${AM2020_RESTART_FROM:-}" ]; then
         ( cd "$case" && python3 "$gate/scripts/restart_driver.py" restart . --source "$AM2020_RESTART_FROM/$child_id" --apply > log.restartDriver 2>&1 ) || setup_code=$?
     fi
     # S25 B76-RT (RT-1): a child whose child.json names restart_from_child is the B arm of a restart pair. It restarts from its SIBLING's
@@ -177,7 +168,7 @@ run_child() {
     # exited 0 (concurrency 1, matrix order A then B; a sibling that has not finished is exit 4 and B is not solved). It cannot be
     # combined with AM2020_RESTART_FROM (two restart sources). Every other child has no such key: a no-op.
     if [ "$setup_code" -eq 0 ] && [ -f "$case/child.json" ] && grep -q '"restart_from_child"' "$case/child.json"; then
-        if [ -n "${AM2020_RESTART_FROM:-}" ] && [ "$fixed_dt_reader" -eq 0 ]; then
+        if [ -n "${AM2020_RESTART_FROM:-}" ]; then
             echo "restart_driver: child.json names restart_from_child and AM2020_RESTART_FROM is set: two restart sources" > "$case/log.restartDriver"
             setup_code=4
         else

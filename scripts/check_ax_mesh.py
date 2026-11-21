@@ -228,8 +228,8 @@ def calibration() -> bool:
     ok &= A.refusals(DESIGN) == [] and A.refusals(with_geo(d1_over_D0=0.25)) != []
     # OBSERVATION: the design's negative 4 as worded (R1 = -0.1 R0) is an orientation-preserving point reflection through the axis; no cell inverts
     mi = A.replica(with_geo(d1_over_D0=-0.1))
-    ai = A.analyse(mi)
-    print(f"  observation: R1 = -0.1 R0 gives {ai['n_nonpositive_V']} cells with V <= 0 (min V {ai['min_V']:.3e}); check 3 reads min radius {min(math.copysign(math.hypot(w[1], w[2]), w[1]) for w in station_wall(mi)):.3e} m")
+    analysed = A.analyse(mi)
+    print(f"  observation: R1 = -0.1 R0 gives {analysed['n_nonpositive_V']} cells with V <= 0 (min V {analysed['min_V']:.3e}); check 3 reads min radius {min(math.copysign(math.hypot(w[1], w[2]), w[1]) for w in station_wall(mi)):.3e} m")
     return ok
 
 
@@ -339,6 +339,21 @@ def taper_cli() -> bool:
         r3 = subprocess.run([sys.executable, "-B", str(SCRIPTS / "ax_taper.py"), ".", "constant/axGate_bad.json"], cwd=d, capture_output=True, text=True, env=env)
         print(f"  R1 > R0 (a widening): exit {r3.returncode} (must be non-zero): {(r3.stderr or r3.stdout).strip()[:160]}")
         ok &= r3.returncode != 0
+        # RUN 20261121-092018 (BATCH 93): blockMesh writes the points of ONE column with x differing in the last binary digits
+        # (101 outlet points, 4 exactly equal to the largest x). ax_taper.py must find the column by tolerance, not by equality.
+        G0 = A.geometry(marker["geometry"])
+        # as in the returned mesh: the points near the axis hold the largest x, the outer points sit one last digit lower
+        jit = [((x * (1.0 - 2.0 ** -52)) if y > 0.5 * G0["Yw"] else x, y, z) for (x, y, z) in base["points"]]
+        xm = max(p[0] for p in jit)
+        old_y = max(p[1] for p in jit if p[0] == xm)                       # the rule ax_taper.py used before the fix
+        print(f"  last-digit jitter: exact-equality column keeps {sum(1 for p in jit if p[0] == xm)} points, tallest {old_y:.6g} m "
+              f"(the wall is {G0['Yw']:.6g} m): the old rule {'REFUSES' if abs(old_y - G0['Yw']) > T.STRAIGHT_REL_TOL * G0['Yw'] else 'accepts'} it")
+        ok &= abs(old_y - G0["Yw"]) > T.STRAIGHT_REL_TOL * G0["Yw"]       # the fixture has teeth: the old rule fails on it
+        (poly / "points").write_text('FoamFile\n{\n    format ascii;\n    class vectorField;\n    object points;\n}\n\n\n'
+                                     f"{len(jit)}\n(\n" + "\n".join("(%.17g %.17g %.17g)" % p for p in jit) + "\n)\n")
+        r4 = subprocess.run([sys.executable, "-B", str(SCRIPTS / "ax_taper.py"), ".", "constant/axGate.json"], cwd=d, capture_output=True, text=True, env=env)
+        print(f"  ax_taper.py on the jittered straight wedge: exit {r4.returncode} (must be 0): {(r4.stdout or r4.stderr).strip()[:160]}")
+        ok &= r4.returncode == 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return ok

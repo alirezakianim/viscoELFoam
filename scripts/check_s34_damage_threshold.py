@@ -18,6 +18,13 @@ tests skeletonLawKernel::damageEnergy and thresholdedDriver with their mutations
      patches' other side, fixed values; never a zeroGradient/wedge/empty face) is tested in each Hc = 0 cell by
      skeletonLawKernel::hcZeroAboveNeighbours at that dictionary's tolerance; PHASE_CLOT_S34_HC_DG prints
      hcZeroCells, hcZeroDgAbove, hcZeroDgMaxExcess, dgTolerance.
+     S36 form (design 2026-11-21-S36 sections 3, 7, 8; DECISIONS D5, D6): the Dg equation's Laplacian is the uncorrected
+     Gauss call fvmLaplacianUncorrected(linear(Gc ell) magSf, nonOrthDeltaCoeffs, Dg) (no fvm::laplacian, no dictionary
+     entry); the instrument's tolerance is the cell's own tau_P = skeletonLawKernel::hcGateTolerance(|r_P|, D_P, maxN,
+     Gc V_P/ell) from the solved matrix's residual and diagonal (never the dictionary, never the source), and the line
+     appends hcGateTolerance = max tau_P and hcZeroSourceMax = max |source| over the Hc = 0 cells;
+  D7 (S36, D6) the Dg solver dictionary's tolerance above 1e-12 or a nonzero relTol is a FatalError, read before the solve;
+  D5 also pins the S36 echo token damageLaplacian=GaussLinearUncorrected.
 
   A  assess_case's S34 choice-B gates (report 17), on synthesised logs (the fixtures dry_run.py's s34b_damage_contract runs):
      G-S34-WC the config echo against w_c recomputed from the case's dictionary (NH closed form, LT by Simpson), G-S34-TEAR no
@@ -57,7 +64,9 @@ HC_PATCH = ("constscalarField&hP=H_.boundaryField()[patchi];constscalarField&cP=
             "constscalarField&gP=GField_.boundaryField()[patchi];forAll(hcB[patchi],facei){hcB[patchi][facei]="
             "skeletonLawKernel::thresholdedDriver(hP[facei],cP[facei]*gP[facei],wcS34);")
 COEFF = "constvolScalarFieldcoeff(GcField_/ell_+2.0*Hc);"
-EQN = "fvScalarMatrixDgEqn(fvm::Sp(coeff,Dg_)-fvm::laplacian(GcField_*ell_,Dg_)==2.0*Hc);"
+EQN = ('constsurfaceScalarFielddgGammaMagSf("dgGammaMagSf",linear<scalar>(mesh_).interpolate(GcField_*ell_)*mesh_.magSf());'
+       "fvScalarMatrixDgEqn(fvm::Sp(coeff,Dg_)-fv::gaussLaplacianScheme<scalar,scalar>::fvmLaplacianUncorrected"
+       "(dgGammaMagSf,mesh_.nonOrthDeltaCoeffs(),Dg_)==2.0*Hc);")
 W_CELL = "WI[celli]=damageIsochoricEnergy(beW[celli],JW[celli]);"
 W_PATCH = "WB[patchi][facei]=damageIsochoricEnergy(beP[facei],JP[facei]);"
 PSI = "psiPlusRaw=0.5*bulkK*sqr(lnJPos)+GField_*Wiso;"
@@ -68,12 +77,18 @@ ISO_CALL = ("if(!skeletonLawKernel::damageEnergy(skeletonLawLT_,skeletonLawTable
             "<<\"skeletonLawvalanisLandelTrilinear:be=\"<<beV")
 ISO_EV = "if(skeletonLawLT_){evE=eigenValues(beV);eE[0]=evE.x();eE[1]=evE.y();eE[2]=evE.z();}"
 ECHO = ('Info<<"PHASE_CLOT_S34_CONFIG"<<"damageThresholdStretch="<<networkCriticalStretch_'
-        '<<"damageThresholdEnergy="<<damageThresholdEnergy()<<"damageThresholdLaw="<<skeletonLaw_<<endl;')
+        '<<"damageThresholdEnergy="<<damageThresholdEnergy()<<"damageThresholdLaw="<<skeletonLaw_'
+        '<<"damageLaplacian="<<"GaussLinearUncorrected"<<endl;')
 
 HD_DICT = ("constdictionary&dgSolverDict=mesh_.solution().solverDict(Dg_.select(!mesh_.schemes().steady()"
            "&&solutionControl::finalIteration(mesh_)));")
 HD_SOLVE = "DgEqn.solve(dgSolverDict);"
 HD_TOL = 'constscalardgTol=dgSolverDict.lookupOrDefault<scalar>("tolerance",1e-6);'
+HD_REFUSE = ('constscalardgRelTol=dgSolverDict.lookupOrDefault<scalar>("relTol",0.0);if(dgTol>1e-12||dgRelTol!=0)'
+             '{FatalErrorInFunction<<"S36:theDgsolverdictionary"<<dgSolverDict.name()')
+HD_ROW = ("constscalarFielddgRes(DgEqn.residual());constscalarField&dgDiag=DgEqn.diag();"
+          "constscalarField&dgSrc=DgEqn.source();constscalarField&gcC=GcField_.primitiveField();"
+          "constscalarField&volC=mesh_.V();")
 HD_DG = "constscalarField&dgI=Dg_.primitiveField();scalarFielddgNbrMax(dgI.size(),-vGreat);"
 HD_INT = ("dgNbrMax[own[facei]]=max(dgNbrMax[own[facei]],dgI[nei[facei]]);"
           "dgNbrMax[nei[facei]]=max(dgNbrMax[nei[facei]],dgI[own[facei]]);")
@@ -81,12 +96,18 @@ HD_PATCH = ("if(!dgPf.coupled()&&!dgPf.fixesValue()){continue;}constscalarFieldd
             "dgPf.patchNeighbourField()():dgPf);constlabelUList&fc=dgPf.patch().faceCells();forAll(fc,facei)"
             "{dgNbrMax[fc[facei]]=max(dgNbrMax[fc[facei]],dgN[facei]);}")
 HD_CELL = ("constscalarField&hcC=Hc.primitiveField();")
-HD_TEST = ("if(hcC[celli]!=0){continue;}constscalarexcess=dgI[celli]-dgNbrMax[celli];++hcZeroCells;"
-           "hcZeroDgMaxExcess=max(hcZeroDgMaxExcess,excess);if(skeletonLawKernel::hcZeroAboveNeighbours"
-           "(hcC[celli],excess,dgTol)){++hcZeroDgAbove;}")
+HD_TEST = ("scalarhcGateTol=-vGreat,hcZeroSrcMax=0;forAll(dgI,celli){"
+           "if(hcC[celli]!=0){continue;}constscalarexcess=dgI[celli]-dgNbrMax[celli];"
+           "constscalartauP=skeletonLawKernel::hcGateTolerance(mag(dgRes[celli]),dgDiag[celli],dgNbrMax[celli],"
+           "gcC[celli]*volC[celli]/ell_.value());++hcZeroCells;"
+           "hcZeroDgMaxExcess=max(hcZeroDgMaxExcess,excess);hcGateTol=max(hcGateTol,tauP);"
+           "hcZeroSrcMax=max(hcZeroSrcMax,mag(dgSrc[celli]));if(skeletonLawKernel::hcZeroAboveNeighbours"
+           "(hcC[celli],excess,tauP)){++hcZeroDgAbove;}")
 HD_PRINT = ('Info<<"PHASE_CLOT_S34_HC_DGtime="<<runTime.userTimeValue()<<"hcZeroCells="<<returnReduce(hcZeroCells,'
             'sumOp<label>())<<"hcZeroDgAbove="<<returnReduce(hcZeroDgAbove,sumOp<label>())<<"hcZeroDgMaxExcess="'
-            '<<returnReduce(hcZeroDgMaxExcess,maxOp<scalar>())<<"dgTolerance="<<dgTol<<endl;')
+            '<<returnReduce(hcZeroDgMaxExcess,maxOp<scalar>())<<"dgTolerance="<<dgTol'
+            '<<"hcGateTolerance="<<returnReduce(hcGateTol,maxOp<scalar>())'
+            '<<"hcZeroSourceMax="<<returnReduce(hcZeroSrcMax,maxOp<scalar>())<<endl;')
 HD_CLIP = "Dg_=min(max(Dg_,"
 
 
@@ -94,7 +115,7 @@ def p_equation(src):
     b = body(src, "solveDamage")
     i = [b.find(x) for x in (WC, HC_ALIAS, HC_CELL, HC_PATCH, COEFF, EQN)]
     return (all(b.count(x) == 1 for x in (WC, HC_ALIAS, HC_CELL, HC_PATCH, COEFF, EQN)) and i == sorted(i)
-            and i[0] >= 0 and "2.0*H_" not in b and "volScalarFieldHc(\"Hc\",H_);" in b)
+            and i[0] >= 0 and "2.0*H_" not in b and "volScalarFieldHc(\"Hc\",H_);" in b and "fvm::laplacian(" not in b)
 
 
 def p_one_energy(src):
@@ -119,10 +140,17 @@ def p_echo(src):
 
 def p_hc_instrument(src):
     b = body(src, "solveDamage")
-    seq = (EQN, HD_DICT, HD_SOLVE, HD_TOL, HD_DG, HD_INT, HD_PATCH, HD_CELL, HD_TEST, HD_PRINT, HD_CLIP)
+    seq = (EQN, HD_DICT, HD_TOL, HD_SOLVE, HD_ROW, HD_DG, HD_INT, HD_PATCH, HD_CELL, HD_TEST, HD_PRINT, HD_CLIP)
     i = [b.find(x) for x in seq]
     return (all(b.count(x) == 1 for x in seq) and i[0] >= 0 and i == sorted(i) and b.count("DgEqn.solve(") == 1
             and flat(src).count('"PHASE_CLOT_S34_HC_DG') == 1)
+
+
+def p_s36_refusal(src):
+    b = body(src, "solveDamage")
+    seq = (HD_DICT, HD_TOL, HD_REFUSE, "fvConstraints().constrain(DgEqn);", HD_SOLVE)
+    i = [b.find(x) for x in seq]
+    return all(b.count(x) == 1 for x in seq) and i[0] >= 0 and i == sorted(i) and "<<exit(FatalError);}fvConstraints()" in b
 
 
 PREDICATES = (
@@ -132,6 +160,7 @@ PREDICATES = (
     ("D4 damageIsochoricEnergy calls damageEnergy with the active law, refuses a non-SPD be", p_iso),
     ("D5 PHASE_CLOT_S34_CONFIG prints the stretch and w_c", p_echo),
     ("D6 the Hc = 0 instrument: solve's own dict and tolerance, face neighbours, before the clip, printed", p_hc_instrument),
+    ("D7 S36: a Dg solver tolerance above 1e-12 or a nonzero relTol is a FatalError before the solve", p_s36_refusal),
 )
 MUTATIONS = (
     ("the driver left as H in the coefficient (do-nothing)", "coeff(GcField_/ell_ + 2.0*Hc);", "coeff(GcField_/ell_ + 2.0*H_);", 0),
@@ -158,7 +187,23 @@ MUTATIONS = (
      "if (!dgPf.coupled() && !dgPf.fixesValue())", "if (false)", 5),
     ("Hc > 0 cells counted", "            if (hcC[celli] != 0)\n            {\n                continue;\n            }\n", "", 5),
     ("the kernel predicate bypassed", "skeletonLawKernel::hcZeroAboveNeighbours\n                (\n"
-     "                    hcC[celli], excess, dgTol\n                )", "excess > dgTol", 5),
+     "                    hcC[celli], excess, tauP\n                )", "excess > tauP", 5),
+    ("S36: the correction restored (fvm::laplacian, Gauss linear corrected from fvSchemes)",
+     "fv::gaussLaplacianScheme<scalar, scalar>::fvmLaplacianUncorrected\n        (\n            dgGammaMagSf,\n"
+     "            mesh_.nonOrthDeltaCoeffs(),\n            Dg_\n        )", "fvm::laplacian(GcField_*ell_, Dg_)", 0),
+    ("S36: the orthogonal deltaCoeffs (not the operator OF assembles)", "            mesh_.nonOrthDeltaCoeffs(),\n",
+     "            mesh_.deltaCoeffs(),\n", 0),
+    ("S36: tau read from the dictionary", "const scalar tauP = skeletonLawKernel::hcGateTolerance\n            (\n"
+     "                mag(dgRes[celli]), dgDiag[celli], dgNbrMax[celli],\n                gcC[celli]*volC[celli]/ell_.value()\n"
+     "            );", "const scalar tauP = dgTol;", 5),
+    ("S36: tau built from the source (red team 04's identity)", "                mag(dgRes[celli]), dgDiag[celli], dgNbrMax[celli],\n",
+     "                mag(dgSrc[celli]), dgDiag[celli], dgNbrMax[celli],\n", 5),
+    ("S36: hcZeroSourceMax dropped from the line", '            << " hcZeroSourceMax="\n            << returnReduce(hcZeroSrcMax, maxOp<scalar>())\n', "", 5),
+    ("S36: hcGateTolerance dropped from the line", '            << " hcGateTolerance=" << returnReduce(hcGateTol, maxOp<scalar>())\n', "", 5),
+    ("S36: the echo token dropped", '        << " damageLaplacian=" << "GaussLinearUncorrected"\n', "", 4),
+    ("S36: the tolerance refusal deleted", "    if (dgTol > 1e-12 || dgRelTol != 0)\n", "    if (false)\n", 6),
+    ("S36: relTol not refused", "    if (dgTol > 1e-12 || dgRelTol != 0)\n", "    if (dgTol > 1e-12)\n", 6),
+    ("S36: the refusal at the default 1e-6 (loose)", "    if (dgTol > 1e-12 || dgRelTol != 0)\n", "    if (dgTol > 1e-6 || dgRelTol != 0)\n", 6),
     ("the count dropped from the line", '            << " hcZeroDgAbove=" << returnReduce(hcZeroDgAbove, sumOp<label>())\n',
      "", 5),
     ("the clip dropped (the instrument's place before it unpinned)", "    // Damage is bounded and monotone by construction; clip against round-off.\n"

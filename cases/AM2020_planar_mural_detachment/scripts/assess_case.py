@@ -1288,6 +1288,9 @@ S34_PRINT_REL = 5e-6     # half a unit of the 6th significant digit (OpenFOAM's 
 S34_TEAR_REL = 1e-12     # the tear test (ref b1 sqrt(b1) >= lc^3 theta) and the printed cbrt(ref/theta) sqrt(b1) are two roundings of one quantity, a few ulp apart
 S34_FRINGE_IND = 1e-3    # design section 7's fringe population: content indicator below 1e-3
 S34_HC_KEYS = ("hcZeroCells", "hcZeroDgAbove", "hcZeroDgMaxExcess", "dgTolerance")    # PHASE_CLOT_S34_HC_DG (solver report 19, .C solveDamage): one line per damage solve, every step
+S36_HC_KEYS = ("hcGateTolerance", "hcZeroSourceMax")    # S36 (design 2026-11-21-S36 section 7): appended to every HC line by a build whose PHASE_CLOT_S34_CONFIG carries damageLaplacian
+S36_LAPLACIAN = "GaussLinearUncorrected"    # the only value an S36 build echoes (.C config echo); any other is inadmissible
+S36_TAU_FLOOR = 8 * 2.220446049250313e-16    # tau_P >= 8 eps (skeletonLawKernel::hcGateTolerance): a count >= 1 needs an excess above it
 
 
 def s34_damage_energy(lc: float, law: str, coeffs: dict | None) -> float:
@@ -1340,11 +1343,14 @@ def s34_report(text: str, case: Path) -> dict:
       rule (the override at ref >= Rc theta): counted, with how many lie below lc, and not gated. An event line without branch or measure is unreadable, never a pass.
       A failing run reads: the tear law fired below its criterion.
     Event-key sort (D5): Rlow against RstencilD on every event that carries both (-1 = unset), all and fringe (ind < S34_FRINGE_IND): REPORTED, NOT GATED.
-    G-S34-HC (design 7, DECISIONS D6; solver report 19): the solver counts, after every damage solve, the cells with Hc = 0 whose Dg exceeds the largest face neighbour's by more than the solve's own
-      tolerance (PHASE_CLOT_S34_HC_DG hcZeroCells hcZeroDgAbove hcZeroDgMaxExcess dgTolerance). Gate: hcZeroDgAbove = 0 on EVERY line (by the M-matrix property it is 0 for a correct solve). Refused: an S34 log
-      with no such line, or with fewer than one per PHASE_CLOT_DT record less one (the step a stop cut), a line with a missing or unreadable key, a line whose count and its own largest excess disagree
-      (a count 0 above its own tolerance, or a count > 0 at or below it), a count above hcZeroCells. hcZeroCells = 0 on every line makes the gate vacuous: REPORTED (`vacuous`), not gated.
-      A failing run reads: a Dg solve whose result exceeds a neighbour where nothing sources it (a wrong source, a wrong operator)."""
+    G-S34-HC, S36 form (design 2026-11-21-S36 sections 7-8; docket 20261121-0135 DECISIONS D2, D5, D6): GATED only on a log whose PHASE_CLOT_S34_CONFIG carries damageLaplacian (an S36 build:
+      the damage Laplacian uncorrected, an M-matrix); the token must read exactly S36_LAPLACIAN, else inadmissible. The solver counts, after every damage solve, the cells with Hc = 0 whose Dg exceeds the
+      largest face neighbour's by more than the cell's own tau_P (PHASE_CLOT_S34_HC_DG hcZeroCells hcZeroDgAbove hcZeroDgMaxExcess dgTolerance hcGateTolerance = max tau_P hcZeroSourceMax = max |source| at
+      Hc = 0). Gate: hcZeroDgAbove = 0 and hcZeroSourceMax exactly 0 on EVERY line. Refused: no such line, fewer than one per PHASE_CLOT_DT record less one (the step a stop cut), a line with a missing or
+      unreadable key (hcGateTolerance and hcZeroSourceMax included), a line whose count and its own largest excess disagree (maxExcess > hcGateTolerance with count 0, or a count >= 1 with maxExcess not above
+      S36_TAU_FLOOR = 8 eps), a count above hcZeroCells. hcZeroCells = 0 on every line makes the gate vacuous: `vacuous` reported. A pre-S36 log (no damageLaplacian; its Laplacian carried the lagged
+      non-orthogonal correction, so the maximum principle was not a property of the build): the same reading on the four S34 keys (consistency against dgTolerance), REPORTED and NOT GATED (D2).
+      A failing run reads: a Dg solve whose result exceeds a neighbour where nothing sources it, or a source where Hc = 0 (a correction term, a constraint, a wrong operator)."""
     def pairs(line):
         return dict(re.findall(r"(\w+)=(\S+)", line))
 
@@ -1426,32 +1432,50 @@ def s34_report(text: str, case: Path) -> dict:
                          "why_not_gated": "DECISIONS D5: the design gives no per-run threshold; reported until a returned S34 run sizes it"}
     hc = [pairs(m) for m in re.findall(r"^PHASE_CLOT_S34_HC_DG (.*)$", text, re.M)]
     n_dt = len(re.findall(r"^PHASE_CLOT_DT ", text, re.M))
-    unread_hc = inconsistent = above_lines = 0
-    cells_max, excess_max, vals = 0, None, []
+    lap = (out["config"] or {}).get("damageLaplacian")
+    s36 = lap is not None       # D2: the gate is a property of the S36 build only; a pre-S36 log is read the same way and REPORTED
+    keys = S34_HC_KEYS + (S36_HC_KEYS if s36 else ())
+    unread_hc = inconsistent = above_lines = source_lines = 0
+    cells_max, excess_max, gtol_max, source_max, vals = 0, None, None, None, []
     for h in hc:
-        c, a, x, tol = (num(h.get(k)) for k in S34_HC_KEYS)
-        if None in (c, a, x, tol) or c < 0 or a < 0 or c != int(c) or a != int(a) or tol <= 0:
+        v = [num(h.get(k)) for k in keys]
+        c, a, x, tol = v[:4]
+        if None in v or c < 0 or a < 0 or c != int(c) or a != int(a) or tol <= 0 or (s36 and (v[5] < 0 or (c > 0 and v[4] < S36_TAU_FLOOR))):
             unread_hc += 1
             continue
         vals.append((c, a))
         cells_max = max(cells_max, c)
         above_lines += a > 0
-        if a > c or (c > 0 and (a == 0) == (x > tol)):
-            inconsistent += 1       # a count above its population; a count 0 whose own largest excess exceeds the tolerance, or a count > 0 whose excess does not
+        if s36:
+            gt, src = v[4], v[5]
+            source_lines += src != 0
+            source_max = src if source_max is None else max(source_max, src)
+            if c > 0:
+                gtol_max = gt if gtol_max is None else max(gtol_max, gt)
+            bad = c > 0 and ((x > gt and a == 0) or (a >= 1 and not x > S36_TAU_FLOOR))    # max tau_P >= every tau_P: an excess above it is a count; a count needs an excess above 8 eps
+        else:
+            bad = c > 0 and (a == 0) == (x > tol)
+        if a > c or bad:
+            inconsistent += 1       # a count above its population, or a count and its own largest excess that disagree
         if c > 0:
             excess_max = x if excess_max is None else max(excess_max, x)
-    why_hc = ("no PHASE_CLOT_S34_HC_DG line on an S34 log (the instrument is not in the build, or not printed: not measured)" if not hc
+    why_hc = (f"damageLaplacian {lap!r} in PHASE_CLOT_S34_CONFIG is not {S36_LAPLACIAN!r}" if s36 and lap != S36_LAPLACIAN
+              else "no PHASE_CLOT_S34_HC_DG line on an S34 log (the instrument is not in the build, or not printed: not measured)" if not hc
               else f"{len(hc)} PHASE_CLOT_S34_HC_DG line(s) for {n_dt} PHASE_CLOT_DT records (one per damage solve, every step)" if len(hc) < n_dt - 1
               else f"{unread_hc} PHASE_CLOT_S34_HC_DG line(s) with a missing or unreadable key" if unread_hc
               else f"{inconsistent} PHASE_CLOT_S34_HC_DG line(s) whose count and largest excess disagree" if inconsistent
+              else f"hcZeroSourceMax != 0 on {source_lines} of {len(hc)} lines (max {source_max:.3e}): the damage matrix carries a source where Hc = 0" if source_lines
               else f"hcZeroDgAbove > 0 on {above_lines} of {len(hc)} lines (worst {max(a for _, a in vals):g} cells; largest excess {excess_max:.3e})" if above_lines else None)
     out["hc"] = {"lines": len(hc), "dt_records": n_dt, "lines_above": above_lines, "unreadable": unread_hc, "inconsistent": inconsistent, "hc_zero_cells_max": cells_max,
-                 "vacuous": bool(hc and cells_max == 0), "largest_excess": excess_max, "ok": why_hc is None, "why": why_hc}
-    out["ok"] = why_wc is None and why_t is None and why_hc is None
+                 "vacuous": bool(hc and cells_max == 0), "largest_excess": excess_max, "s36": s36, "damage_laplacian": lap, "gate_tolerance_max": gtol_max,
+                 "source_lines": source_lines, "source_max": source_max, "gated": s36, "ok": why_hc is None, "why": why_hc,
+                 **({} if s36 else {"why_not_gated": "DECISIONS D2 (docket 20261121-0135): a pre-S36 log (no damageLaplacian): its Laplacian carried the lagged correction; REPORTED"})}
+    hc_gated_why = why_hc if s36 else None
+    out["ok"] = why_wc is None and why_t is None and hc_gated_why is None
     out["reason"] = None if out["ok"] else "; ".join(
         ([f"G-S34-WC: {why_wc}: the phase field's threshold is not the driver's energy at the rupture stretch (S34 2.3, D5)"] if why_wc else [])
         + ([f"G-S34-TEAR: {why_t}: the tear law fired below its criterion (S34 section 7)"] if why_t else [])
-        + ([f"G-S34-HC: {why_hc}: the damage solve broke its maximum principle where Hc = 0 (S34 section 7, D6)"] if why_hc else [])) + ": inadmissible."
+        + ([f"G-S34-HC: {hc_gated_why}: the damage solve broke its maximum principle where Hc = 0 (S36 section 7, D6)"] if hc_gated_why else [])) + ": inadmissible."
     return out
 
 
@@ -3988,8 +4012,8 @@ FIXED_DT_REL_TOL = 1e-12       # design 2026-11-19-probe-held-clot-fixed-dt.md G
 def fixed_dt_log(text: str, spec: dict, num, steps: list, times: list) -> dict:
     """What the fixed_dt scoring reads beside the DT line, aligned to the DT records (`steps`, `times` are theirs): the S23 event count of each step (volEvents + stretchEvents, None where the
     step has no S23 line: an unknown step is never a no-tear step), the MOMENTUM line's clotXbar / clotUxbar of each step (matched by order AND by time to 1e-8 relative, else None), the
-    largest Courant max over every Courant line (None if there is none or one is unreadable) and whether the log holds a FOAM FATAL. The first step of the child's own numbering is spec.restart_index
-    (a reader) or spec.restart_source_index (the warm-up)."""
+    largest Courant max over every Courant line (None if there is none or one is unreadable) and whether the log holds a FOAM FATAL. The first step of the child's own numbering is spec.restart_source_index
+    (every fixed_dt child restarts from a tarball write; the sibling-reader role and its restart_index are deleted)."""
     def pairs(line):
         return dict(re.findall(r"(\w+)=(\S+)", line))
     ev: dict = {}
@@ -4008,7 +4032,7 @@ def fixed_dt_log(text: str, spec: dict, num, steps: list, times: list) -> dict:
             return None
         return mom[i][col]
     cou = [num(v) for v in re.findall(r"^Courant Number mean: \S+ max: (\S+)", text, re.M)]
-    return {"start_step": spec.get("restart_index", spec.get("restart_source_index")),
+    return {"start_step": spec.get("restart_source_index"),
             "tear_events": [ev.get(int(s)) if s is not None else None for s in steps],
             "clotXbar": [mom_at(i, 1) for i in range(len(steps))], "clotUxbar": [mom_at(i, 2) for i in range(len(steps))],
             "courant_max": (max(cou) if cou and None not in cou else None), "courant_lines": len(cou),
@@ -4038,14 +4062,16 @@ def fixed_dt_report(records: list, spec: dict, num, text: str = "") -> dict:
 
 # ---- the fixed-dt probe's scoring (design 2026-11-19-probe-held-clot-fixed-dt.md rev. 2 section 4 and 4b; docket 20261119-1808-b88l3-mca-nt-stall report 09) ----
 # Pre-registered constants, each from the design's table. The four children are scored TOGETHER (R is a ratio of two children), from their logs only: no binder, trim or bound field is read.
-FD_IDS = ("FD_W", "FD_8", "FD_7", "FD_6")
+FD_IDS = ("FD_8", "FD_7", "FD_6")    # rev. 3: FD_W is not in the run (the three readers restart its returned write); its numbers are the pinned record below
+# FD_W as it stood at the branch (R3.7.1: read on FD_W's returned log and write BEFORE the run; the readers are scored against these constants, never against a child of this run)
+FD_W_PIN = {"num_median": 1.5673e-14, "d_branch": 3.3580e-12, "chosen": "0.0104025408", "chosen_index": 3948,
+            "provenance": "design 2026-11-19-probe-held-clot-fixed-dt.md rev. 3 R3.7.1 (probes/rev3/fdw_series.py on FD_W's log of run 20261120-205355): median Num of steps 476-575 = 1.5673e-14; transientD of its last "
+                          "record = 3.3580e-12; its last write is 0.0104025408 at uniform/time index 3948"}
 FD_NOISE = 1.34                      # the noise band of R (x/÷1.34), also G-R's band and the monotone and r_hat tolerances
 FD_R_FLOOR, FD_R_MODE = 3.0, 10.0    # FLOOR if R < 3, MODE if R >= 10 (and monotone), else UNDECIDED
 FD_WIN = (4, 20)                     # M(dt) = the median of Num over steps 4-20 of a reading child, after G-T
-FD_GL_BAND, FD_GL_STEPS, FD_GL_MIN = (1.7e-14, 5.4e-14), (401, 500), 50      # G-L: FD_W's median Num over steps 401-500; at least 50 of its records
-FD_GK_STEPS, FD_GK_MIN, FD_GK_NAT, FD_GK_TOL = (301, 500), 100, -558.0, 482.0    # G-K': the slope of ln D on t over FD_W steps 301-500, native -558 /s, tolerance 482 /s
-FD_GS_STEP, FD_GS_RATE, FD_GS_FACTOR, FD_COURANT_MAX = 20, 558.0, 1.1, 0.5    # G-S: abs(ln D(20)/D(branch)) <= 558 x 20 dt + ln 1.1; Courant max <= 0.5; no FatalError
-FD_TEAR_S, FD_GT_MIN, FD_PRIOR_S, FD_PREMISE, FD_PRIOR_MIN = 2.5e-6, 10, 25e-6, 1.1, 20   # G-T: drop the steps ending in [t_tear, t_tear + 2.5 us); < 10 left fails; premise check on FD_W
+FD_GS_STEP, FD_GS_RATE, FD_GS_FACTOR, FD_COURANT_MAX = 20, 900.0, 1.1, 0.5    # G-S (R3.7.3): abs(ln D(20)/D(branch)) <= 900 x 20 dt + ln 1.1 (the 100-record slope 848 /s plus 6%); Courant max <= 0.5; no FatalError
+FD_TEAR_S, FD_GT_MIN = 2.5e-6, 10    # G-T: drop the steps ending in [t_tear, t_tear + 2.5 us); < 10 of records 4-20 left fails (the premise is read in R3.7.1: PASS)
 FD_MATCH = ((40, 50), (4, 5))        # matched-time check: the finer child's steps 40-50 against the coarser child's steps 4-5
 FD_RHAT = (0.75, 1.34)               # r_hat(5e-7)/r_hat(5e-8) for "real internal motion"
 FD_Q0 = 5.8465e-13                   # open flow Q0 (m3/s), design 4b (docket report 01)
@@ -4074,6 +4100,18 @@ def fixed_dt_inlet_flux(case: Path) -> dict | None:
     return {"t": [t[i] for i in order], "q": [q[i] for i in order]} if t else None
 
 
+def fixed_dt_restart_record(case: Path) -> dict | None:
+    """restart.json of a case, reduced to what G-start and G-rel read: chosen, chosen_index and state_release.s34_marker (None when the file is absent or unreadable: the gates then read None = UNDECIDED)."""
+    try:
+        rec = json.loads((case / "restart.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, dict):
+        return None
+    rel = rec.get("state_release")
+    return {"chosen": rec.get("chosen"), "chosen_index": rec.get("chosen_index"), **({"s34_marker": rel["s34_marker"]} if isinstance(rel, dict) and "s34_marker" in rel else {})}
+
+
 def _fd_steps(fd: dict) -> dict:
     """j (the child's own step, 1 = its first) -> end time, Num of step j (printed on record j+1), D of step j, tear events, clotXbar, clotUxbar. Empty if the numbering cannot be trusted:
     start_step missing, or the first DT record is not start_step + 1."""
@@ -4095,13 +4133,6 @@ def _fd_median(v: list):
     v = sorted(v)
     k = len(v)
     return None if not k else v[k // 2] if k % 2 else 0.5 * (v[k // 2 - 1] + v[k // 2])
-
-
-def _fd_slope(x: list, y: list):
-    n = len(x)
-    mx, my = sum(x) / n, sum(y) / n
-    sxx = sum((a - mx) ** 2 for a in x)
-    return None if sxx <= 0 else sum((a - mx) * (b - my) for a, b in zip(x, y)) / sxx
 
 
 def _fd_tear_times(steps: dict) -> list:
@@ -4173,8 +4204,8 @@ def fixed_dt_held_squeeze(fd: dict, steps: dict) -> dict:
 
 
 def score_fixed_dt_probe(fd: dict) -> dict:
-    """The pre-registered reading of the four fixed_dt children (design section 4), from `fd` = {child id: that child's s26.fixed_dt block}. FLOOR (H1) if R < 3 and M(5e-7)/M(5e-8) < 3; MODE if R >= 10 and
-    M(5e-8) <= M(5e-7) <= M(5e-6) to within 1.34x; else UNDECIDED; ANY gate that fails or cannot be measured (G-dt, G-L, G-K', G-S, G-T and its premise check, G-R) and a matched-time check outside R's category
+    """The pre-registered reading of the three fixed_dt readers (design rev. 3 R3.7), from `fd` = {child id: that child's s26.fixed_dt block}; FD_W's level and D are the pinned record FD_W_PIN. FLOOR (H1) if R < 3 and M(5e-7)/M(5e-8) < 3; MODE if R >= 10 and
+    M(5e-8) <= M(5e-7) <= M(5e-6) to within 1.34x; else UNDECIDED; ANY gate that fails or cannot be measured (G-dt, G-S, G-T, G-R, G-start, G-rel) and a matched-time check outside R's category
     also give UNDECIDED. r_hat is reported, and 'real internal motion' needs MODE, r_hat, G-R and F7 on FD_8's writes (not scored here: `real_internal_motion` says what is missing)."""
     out: dict = {"gates": {}, "M": {}, "reading": None, "missing": [c for c in FD_IDS if c not in fd]}
     S = {c: _fd_steps(fd[c]) for c in FD_IDS if c in fd}
@@ -4183,52 +4214,20 @@ def score_fixed_dt_probe(fd: dict) -> dict:
     out["numbering_untrusted"] = bad_num
     for c in FD_IDS:
         G[f"G-dt:{c}"] = (fd[c].get("G_dt") or {}).get("pass") if c in fd else None
-    w = S.get("FD_W") or {}
-    # G-L and G-K' on the warm-up
-    nums = _fd_vals(w, *FD_GL_STEPS, "num")
-    med_w = _fd_median(nums) if len(nums) >= FD_GL_MIN else None
-    G["G-L"] = None if med_w is None else bool(FD_GL_BAND[0] <= med_w <= FD_GL_BAND[1])
-    out["G_L"] = {"median_num_401_500": med_w, "n": len(nums), "band": list(FD_GL_BAND)}
-    pts = [(w[j]["t"], w[j]["d"]) for j in range(FD_GK_STEPS[0], FD_GK_STEPS[1] + 1) if j in w and w[j]["t"] is not None and w[j]["d"] is not None and w[j]["d"] > 0]
-    slope = _fd_slope([p[0] for p in pts], [math.log(p[1]) for p in pts]) if len(pts) >= FD_GK_MIN else None
-    G["G-K'"] = None if slope is None else bool(abs(slope - FD_GK_NAT) <= FD_GK_TOL)
-    out["G_K"] = {"slope_per_s": slope, "n": len(pts), "native": FD_GK_NAT, "tolerance": FD_GK_TOL}
-    # tears: the premise check on the warm-up (G-T fails for all when FD_W shows an aftermath beyond 2.5 us)
-    dt_w = (fd.get("FD_W") or {}).get("fixed_delta_t_s")
-    wt = _fd_tear_times(w) if w else []
-    unknown_w = [j for j, v in w.items() if v["tear"] is None and j != max(w)] if w else []
-    if not w or not dt_w or unknown_w:
-        prem, prem_info = None, {"why": "FD_W missing, or a step without an S23 line"}
-    else:
-        n_eval, fired = 0, []
-        drop_all = _fd_dropped(w, wt, dt_w)
-        for t0 in wt:
-            prior = [v["num"] for j, v in w.items() if v["num"] is not None and v["t"] is not None and t0 - FD_PRIOR_S <= v["t"] < t0 and j not in drop_all]
-            if len(prior) < FD_PRIOR_MIN:
-                continue
-            after = [v["num"] for j, v in w.items() if v["num"] is not None and v["t"] is not None and j not in drop_all and t0 + FD_TEAR_S < v["t"] <= t0 + FD_PRIOR_S]
-            if len(after) < FD_PRIOR_MIN:
-                continue
-            n_eval += 1
-            # the design's "Num > 1.1x its prior 25 us median anywhere in (2.5, 25] us" is read as the MEDIAN of that range: an aftermath that runs beyond 2.5 us is a level, and one native tear
-            # (t = 1.036164e-2) has 23% of its single steps above 1.1x while the range's median is 1.005x (report 09)
-            if _fd_median(after) > FD_PREMISE * _fd_median(prior):
-                fired.append(t0)
-        prem, prem_info = (not fired), {"tears": len(wt), "tears_evaluated": n_eval, "tears_with_aftermath": fired[:20], "reading": "median of the (2.5, 25] us range against the prior 25 us median"}
-    G["G-T premise (FD_W)"] = prem
-    out["G_T_premise"] = prem_info
+    # G-L and G-K' are not in-run gates (FD_W is not in the run); the G-T premise on FD_W is a fact read before the run (R3.7.1: tear steps 3374, 3390, 3457, none in its last 24.6 us; post/prior median 0.825)
+    out["FD_W_pin"] = FD_W_PIN
     # the readings
     dts = {c: (fd[c].get("fixed_delta_t_s") if c in fd else None) for c in FD_IDS}
-    d_branch = None
-    w_end = w[max(w)]["t"] if w else None
-    if w:
-        dv = [(j, v["d"]) for j, v in w.items() if v["d"] is not None]
-        d_branch = max(dv)[1] if dv else None
+    d_branch = FD_W_PIN["d_branch"]
+    for c in FD_IDS:      # G-start (the restart read FD_W's write 3948) and G-rel (that state carries the S34 markers), from the child's own restart.json
+        rec = (fd[c].get("restart_record") if c in fd else None) or {}
+        G[f"G-start:{c}"] = None if not rec else bool(rec.get("chosen") == FD_W_PIN["chosen"] and rec.get("chosen_index") == FD_W_PIN["chosen_index"])
+        G[f"G-rel:{c}"] = None if not rec or "s34_marker" not in rec else rec["s34_marker"] is True
     rd = {}
     for c in ("FD_8", "FD_7", "FD_6"):
         st = S.get(c) or {}
         dt = dts[c]
-        tears = _fd_tear_times(st) + [t0 for t0 in wt if w_end is not None and t0 > w_end - FD_TEAR_S]
+        tears = _fd_tear_times(st)
         unknown = [j for j, v in st.items() if v["tear"] is None and j != max(st)] if st else []
         drop = _fd_dropped(st, tears, dt) if st and dt else set()
         kept = _fd_vals(st, FD_WIN[0], FD_WIN[1], "num", drop)
@@ -4248,9 +4247,10 @@ def score_fixed_dt_probe(fd: dict) -> dict:
             out["M"][c].update({"abs_ln_D20_over_Dbranch": dev, "band": band, "courant_max": cm})
         rd[c] = (st, drop)
     m8, m7, m6 = (out["M"][c]["M"] for c in ("FD_8", "FD_7", "FD_6"))
-    # G-R: the restart identity
-    G["G-R"] = (None if not m8 or not med_w else bool(1.0 / FD_NOISE <= m8 / med_w <= FD_NOISE))
-    out["G_R"] = {"M_FD_8_over_FD_W_median_401_500": (m8 / med_w if m8 and med_w else None), "band": [1.0 / FD_NOISE, FD_NOISE]}
+    # G-R: the restart identity across the build, FD_8's M against the pinned FD_W level (a constant band: it does not scale with the error it judges). A failure is filed as "build or restart", not as a verdict on Num(dt) (R3.4).
+    pin = FD_W_PIN["num_median"]
+    G["G-R"] = (None if not m8 else bool(pin / FD_NOISE <= m8 <= pin * FD_NOISE))
+    out["G_R"] = {"M_FD_8": m8, "pinned_FD_W_median": pin, "ratio": (m8 / pin if m8 else None), "band": [pin / FD_NOISE, pin * FD_NOISE], "a_failure_is_filed_as": "build or restart, not a verdict on Num(dt)"}
     gate_vals = list(G.values())
     out["gates_all_pass"] = bool(all(v is True for v in gate_vals))
     if not (m8 and m7 and m6):
@@ -6729,6 +6729,7 @@ def s262_child(case: Path, spec: dict, text: str, exit_code, wall_seconds, concu
     s26 = s26_report(text, spec)
     if (s26.get("fixed_dt") or None) is not None:
         s26["fixed_dt"]["inlet_flux"] = fixed_dt_inlet_flux(case)      # FD_6's inlet-flow line (design 4b) reads it
+        s26["fixed_dt"]["restart_record"] = fixed_dt_restart_record(case)      # G-start and G-rel read it
     s34 = s34_report(text, case)      # S34 choice B (report 17): every Y clot child (y_mm_child) is assessed through here, never through assess_child's admissible
     s10 = s10_report(text, spec.get("G_pa"))      # D6: G-S34-hull is read on the Y path too (it was computed only by assess_child)
     s34h_ok, s34h_reason = s34_hull_gate(s10)
@@ -8840,6 +8841,35 @@ def clot_reference_refusal(matrix: list, reference) -> None:
             )
 
 
+STEP_WATCHER_START = re.compile(r"^step_stop_watcher: start ", re.M)
+STEP_WATCHER_GAVE_UP = re.compile(r"^step_stop_watcher: GAVE UP ", re.M)
+
+
+def step_watcher_defect(case: Path, spec: dict) -> str | None:
+    """Probe design 2026-11-19-probe-held-clot-fixed-dt.md rev. 3, R3.3. A child that carries stop_after_step is stopped by scripts/step_stop_watcher.py, and a watcher that left no trace stopped it
+    (or did not) unobserved: run 20261120-205355's FD_W had an EMPTY log.stepWatcher (the old build's silent 3600 s give-up), and its stop was the clock, not the step. The reason names the defect, or None:
+    the log is absent or empty ('empty is not absent': an empty file is the old build's silence), has no `start` line, or says GAVE UP (the deadline passed before the stop step was reached)."""
+    if spec.get("stop_after_step") is None:
+        return None
+    log = case / "log.stepWatcher"
+    if not log.is_file():
+        return "watcher: log.stepWatcher is absent: nothing shows that the step watcher ran for this stop_after_step child"
+    text = log.read_text(errors="replace")
+    if not STEP_WATCHER_START.search(text):
+        return f"watcher: log.stepWatcher has no `start` line ({len(text)} bytes: the file is empty or from the build whose watcher gave up silently): the step stop is unobserved"
+    if STEP_WATCHER_GAVE_UP.search(text):
+        return "watcher: log.stepWatcher says GAVE UP: the stop step was not reached before the watcher's deadline, so stopAfterStep was never touched"
+    return None
+
+
+def step_watcher_gate(case: Path, spec: dict, child: dict) -> dict:
+    """Mark a stop_after_step child INADMISSIBLE when step_watcher_defect names a defect (its other fields are the child's own); every other child is returned unchanged (no key added)."""
+    why = step_watcher_defect(case, spec)
+    if why is None:
+        return child
+    return {**child, "admissible": False, "bounds_reason": why + (f"; {child['bounds_reason']}" if child.get("bounds_reason") else ""), "step_watcher": why}
+
+
 def main() -> int:
     case_root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path.cwd()
     controls = json.loads(
@@ -8879,7 +8909,7 @@ def main() -> int:
     clot_reference_refusal(matrix, reference)
 
     children = {
-        s["child_id"]: assess_child(runs / s["child_id"], s, controls)
+        s["child_id"]: step_watcher_gate(runs / s["child_id"], s, assess_child(runs / s["child_id"], s, controls))
         for s in matrix
     }
 
