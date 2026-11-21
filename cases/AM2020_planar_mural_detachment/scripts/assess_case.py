@@ -6779,6 +6779,217 @@ def y_mm_child(case: Path, spec: dict, text: str, exit_code, wall_seconds, concu
     return base
 
 
+# Case AX_RET (design 2026-11-19-case-ax-retention rev. 3 section 8, section 10 pieces 7-8, section 11.1; docket 20261119-1410-case-ax-retention): RELEASE 1 scores ONE child, AX_STEADY (`ax_role`
+# "steady": the stock solver on the 5 degree wedge of a round vessel with a Poiseuille inlet, no clot), against round Hagen-Poiseuille. It is routed to ax_child with its own early return,
+# BEFORE is_y_mm_child (the ax child carries no `mm_role`, but a Y route must never read an ax child's keys). The clot roles (gate, seed, rest, lt) have NO scorer in release 1: the generator
+# refuses them (AX_ROLES_ADMITTED), and a spec that names one here is refused, never defaulted. Pure python (stdlib): the instruments are imported inside the functions, as the Y ones are.
+AX_SERIES_NAMES = ("ax_ret",)
+AX_ROLES = ("steady", "gate", "seed", "rest", "lt")
+AX_ROLES_SCORED = ("steady",)
+AX_STEADY_PINS = {   # every number and its source: design section 11.1 (the flow-only check against round Hagen-Poiseuille)
+    "dpdx_rel": 0.01,           # parent dp/dx tolerance. Derived: the wedge's own bias is the area deficit theta^2/6 = 0.127% (theta the 5 degree wedge angle) -> +0.254% on dp/dx (the area enters squared), plus h^2 ~ 4e-4; 1.0% is 3.9x it
+    "centre_rel": 0.01,         # centreline velocity at x = 2.0 D0, same basis (the first axis cell sits at r/R = 0.0133: (r/R)^2 = 1.8e-4)
+    "mass_rel": 1e-4,           # |Q_out - Q_in| / Q_in: 18x the p-residual plateau of MCA_STEADY (5.66e-6, run 20261112-121136); that a converged SIMPLE state's flux imbalance is of that order is SUSPECTED
+    "dpdx_x0_D0": 1.0, "dpdx_x1_D0": 3.0,   # the fit window: the taper (x1 = 4.25 D0) acts under 1 D0 upstream at Re 282; the inlet is the exact profile, so no development length
+    "centre_x_D0": 2.0,
+    "drop_lo_pa": 0.85 * 302.9, "drop_hi_pa": 1.15 * 397.3,   # [257.5, 456.9] Pa physical: viscous 208.4 + the plug-flow acceleration 94.5 = 302.9 and viscous 208.4 + the developed-profile acceleration 188.8 = 397.3 (ax_units.domain_drop_phys), +-15%
+    "inlet_wall_flag": 1e-4,    # REPORTED, never judged: u(Rw)/u(0) extrapolated from the written inlet values (the Rw = R0 mistake of design section 4 reads 1.9e-3; the exact profile reads ~1e-16)
+}
+AX_GATE_NAMES = ("mesh", "dpdx", "centre", "mass", "converged", "drop")
+
+
+def is_ax_child(spec: dict) -> bool:
+    return spec.get("series") in AX_SERIES_NAMES or spec.get("ax_role") is not None
+
+
+def ax_prepare(mesh: dict, geo: dict) -> dict:
+    """The mesh's own numbers for the flow gates, from the REAL polyMesh (ax_mesh.read_polymesh's shape; OpenFOAM-13's cell algorithm in ax_mesh.geometry_of): cell centres and volumes, the axis
+    cells (5 faces: the prism at the axis), the axial slab of every cell (one cell wide: blockMesh's x faces are at L i / nx exactly, ax_taper.py moves y and z only) and the inlet area."""
+    import ax_mesh
+    g = ax_mesh.geometry_of(mesh)
+    st, n = mesh["patches"]["inlet"]
+    area = math.fsum(math.sqrt(sum(c * c for c in g["Sf"][f])) for f in range(st, st + n))
+    nx, dx = geo["nx"], geo["dx"]
+    slab = [int(c[0] // dx) for c in g["C"]]
+    if any(not 0 <= i < nx for i in slab):
+        raise ValueError("a cell centre lies outside the axial range [0, L): the slab index is undefined")
+    return {"C": g["C"], "V": g["V"], "axis": [k == 5 for k in g["nFacesOfCell"]], "slab": slab, "nx": nx, "dx": dx, "D0": geo["D0"], "Yw": geo["Yw"], "inlet_area_m2": area,
+            "inlet_y": [g["Cf"][f][1] for f in range(st, st + n)], "n_cells": len(g["C"])}
+
+
+def ax_flow_measures(prep: dict, ux: list, p: list, q_in: float, q_out: float, nu: float, inlet_ux=None) -> dict:
+    """The numbers the Poiseuille gates judge, from cell values (Ux, kinematic p) and the logged fluxes (orientedSum(phi) of the inlet and the outlet: opposite signs). Nothing is judged here.
+    v_bar_meas = |Q_in| / the inlet face area; dp/dx = the least-squares slope of the volume-mean p of each one-cell slab against its x over [1.0, 3.0] D0 (-slope: p falls along the flow);
+    the centreline velocity = the axis cells' Ux interpolated linearly in x to 2.0 D0. A denominator that is zero reads inf / NaN (the gate then FAILS), never a ZeroDivisionError."""
+    pin = AX_STEADY_PINS
+    n, D0 = prep["n_cells"], prep["D0"]
+    if len(ux) != n or len(p) != n:
+        raise ValueError(f"Ux has {len(ux)} values and p {len(p)}, the mesh {n} cells")
+    vbar = abs(q_in) / prep["inlet_area_m2"]
+    out = {"v_bar_meas_m_s": vbar, "q_in_m3_s": q_in, "q_out_m3_s": q_out, "inlet_area_m2": prep["inlet_area_m2"]}
+    sv, sp, sx = {}, {}, {}
+    for k in range(n):
+        i = prep["slab"][k]
+        v = prep["V"][k]
+        sv[i] = sv.get(i, 0.0) + v
+        sp[i] = sp.get(i, 0.0) + v * p[k]
+        sx[i] = sx.get(i, 0.0) + v * prep["C"][k][0]
+    pts = [(sx[i] / sv[i], sp[i] / sv[i]) for i in sorted(sv) if pin["dpdx_x0_D0"] * D0 <= sx[i] / sv[i] <= pin["dpdx_x1_D0"] * D0]
+    out["n_slabs"] = len(pts)
+    if len(pts) >= 3:
+        xb, pb = math.fsum(a for a, _ in pts) / len(pts), math.fsum(b for _, b in pts) / len(pts)
+        sxx = math.fsum((a - xb) ** 2 for a, _ in pts)
+        out["dpdx_m_s2"] = -math.fsum((a - xb) * (b - pb) for a, b in pts) / sxx if sxx > 0 else math.nan
+    else:
+        out["dpdx_m_s2"] = math.nan
+    ref = 32.0 * nu * vbar / (D0 * D0)
+    out["dpdx_ref_m_s2"] = ref
+    out["dpdx_ratio"] = out["dpdx_m_s2"] / ref if ref else math.nan
+    ax = sorted((prep["C"][k][0], ux[k]) for k in range(n) if prep["axis"][k])
+    xc = pin["centre_x_D0"] * D0
+    below, above = [a for a in ax if a[0] <= xc], [a for a in ax if a[0] > xc]
+    if below and above:
+        (x0, u0), (x1, u1) = below[-1], above[0]
+        out["u_centre_m_s"] = u0 + (u1 - u0) * (xc - x0) / (x1 - x0)
+    else:
+        out["u_centre_m_s"] = math.nan
+    out["centre_ratio"] = out["u_centre_m_s"] / (2.0 * vbar) if vbar else math.nan
+    out["mass_rel"] = abs(abs(q_out) - abs(q_in)) / abs(q_in) if q_in else math.inf
+    out["flux_signs_opposite"] = bool(q_in * q_out < 0)
+    if inlet_ux is not None and len(inlet_ux) == len(prep["inlet_y"]) and len(inlet_ux) >= 2:   # REPORTED: u = a + b y^2 on the written inlet values, extrapolated to the wall y = Rw
+        ys = [y * y for y in prep["inlet_y"]]
+        yb, ub = math.fsum(ys) / len(ys), math.fsum(inlet_ux) / len(ys)
+        syy = math.fsum((a - yb) ** 2 for a in ys)
+        if syy > 0:
+            b = math.fsum((a - yb) * (u - ub) for a, u in zip(ys, inlet_ux)) / syy
+            a0 = ub - b * yb
+            out["inlet_wall_over_centre"] = (a0 + b * prep["Yw"] ** 2) / a0 if a0 else math.nan
+    return out
+
+
+def ax_flow_gates(m: dict, dp_phys_pa=None) -> dict:
+    """The Poiseuille gates of design 11.1 on ax_flow_measures' numbers (and the static drop in physical Pa). Each gate is a verdict and a why; a NaN reads FAIL (`not lo <= x <= hi`), never a pass."""
+    pin = AX_STEADY_PINS
+    out = {}
+
+    def band(name, x, lo, hi, what):
+        ok = bool(lo <= x <= hi)
+        out[name] = {"gate": name, "value": x, "limit": [lo, hi], "verdict": "PASS" if ok else "FAIL", "why": f"{what} {x:.6g} {'inside' if ok else 'OUTSIDE'} [{lo:.6g}, {hi:.6g}]"}
+    band("dpdx", m["dpdx_ratio"], 1 - pin["dpdx_rel"], 1 + pin["dpdx_rel"], f"measured/reference dp/dx over {m['n_slabs']} slabs, reference 32 nu v_bar_meas / D0^2")
+    band("centre", m["centre_ratio"], 1 - pin["centre_rel"], 1 + pin["centre_rel"], "centreline u at 2 D0 over 2 v_bar_meas")
+    ok = bool(m["mass_rel"] <= pin["mass_rel"] and m["flux_signs_opposite"])
+    out["mass"] = {"gate": "mass", "value": m["mass_rel"], "limit": pin["mass_rel"], "verdict": "PASS" if ok else "FAIL",
+                   "why": f"|Q_out - Q_in| / Q_in {m['mass_rel']:.3g} (limit {pin['mass_rel']:.0e}), fluxes of opposite sign {m['flux_signs_opposite']}"}
+    if dp_phys_pa is None:
+        out["drop"] = {"gate": "drop", "verdict": "INCOMPLETE", "why": "no physical pressure drop (the series' units were not given)"}
+    else:
+        band("drop", dp_phys_pa, pin["drop_lo_pa"], pin["drop_hi_pa"], "static drop inlet to outlet, Pa physical, in the bracket of the plug-to-developed acceleration, loose by design")
+    return out
+
+
+def ax_verdict(gates: dict) -> str:
+    vs = [g["verdict"] for g in gates.values() if g]
+    return "FAIL" if "FAIL" in vs else ("PASS" if vs and all(v == "PASS" for v in vs) else "INCOMPLETE")
+
+
+def ax_last_time(case: Path):
+    """the newest numeric time directory holding U and p (None when there is none: a case that wrote nothing)"""
+    best = None
+    for d in case.iterdir() if case.is_dir() else ():
+        try:
+            t = float(d.name)
+        except ValueError:
+            continue
+        if d.is_dir() and (d / "U").is_file() and (d / "p").is_file() and (best is None or t > best[0]):
+            best = (t, d)
+    return best
+
+
+def ax_steady_gates(case: Path, spec: dict, text: str, units=None) -> dict:
+    """AX_STEADY's gates from the case directory: the mesh pre-step's record (postProcessing/axGate/gate1.json), the fluxes and pressures (postProcessing/{inletFlux,outletFlux,inletP,outletP}),
+    the log (G1, as MM_STEADY's: y_mm_gates.g1) and the newest written U and p on the REAL polyMesh. The fields must be those of the last logged iteration (matched time): anything else is INCOMPLETE.
+    `units` = the series' ax.units (the physical D0, v_bar, rho: the drop is judged in physical Pa)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "y_gate"))
+    import ax_mesh
+    import y_gate_report
+    import y_mm_gates as G
+    gates = {}
+    g1p = case / "postProcessing" / "axGate" / "gate1.json"
+    if not g1p.is_file():
+        gates["mesh"] = {"gate": "mesh", "verdict": "INCOMPLETE", "why": "postProcessing/axGate/gate1.json is absent: ax_mesh_gate.py did not run (the Allrun's mesh-only pre-step)"}
+    else:
+        try:
+            rec = json.loads(g1p.read_text())
+            gates["mesh"] = {"gate": "mesh", "verdict": "PASS" if rec.get("ok") is True else "FAIL", "why": "the mesh is the replica" if rec.get("ok") is True else "; ".join(rec.get("why") or ["ok is not true"])}
+        except (OSError, ValueError) as error:
+            gates["mesh"] = {"gate": "mesh", "verdict": "FAIL", "why": f"gate1.json is unreadable: {error!r}"}
+    try:
+        q_in, q_out = G.read_dat(case, "inletFlux", "orientedSum(phi)"), G.read_dat(case, "outletFlux", "orientedSum(phi)")
+        p_in, p_out = G.read_dat(case, "inletP", "areaAverage(p)"), G.read_dat(case, "outletP", "areaAverage(p)")
+    except (OSError, ValueError) as error:
+        return {**gates, "converged": {"gate": "converged", "verdict": "INCOMPLETE", "why": f"the flux / pressure series are unreadable: {case_relative_error(error, case)}"}}
+    gates["converged"] = G.g1(p_in, G.ratio_series(q_in, q_out), G.steady_residuals(text))
+    rows = G.join({"a": q_in, "b": q_out}, ("a", "b"))
+    if not rows:
+        return {**gates, "dpdx": {"gate": "dpdx", "verdict": "INCOMPLETE", "why": "no iteration has both an inlet and an outlet flux row"}}
+    t_last, qi, qo = rows[-1]
+    last = ax_last_time(case)
+    poly = case / "constant" / "polyMesh"
+    why = None
+    if last is None:
+        why = "no time directory holds U and p"
+    elif not math.isclose(last[0], t_last, rel_tol=1e-9, abs_tol=1e-9):
+        why = f"the newest written fields are at {last[0]:g}, the last logged flux row is at {t_last:g}: the gates compare the same iteration or none"
+    elif not (poly / "points").is_file() or not (case / "constant" / "axGate.json").is_file():
+        why = "constant/polyMesh or constant/axGate.json is absent: no cell centres to sample the fields on"
+    if why:
+        return {**gates, **{k: {"gate": k, "verdict": "INCOMPLETE", "why": why} for k in ("dpdx", "centre", "mass")}}
+    marker = json.loads((case / "constant" / "axGate.json").read_text())
+    geo = ax_mesh.geometry(marker["geometry"])
+    prep = ax_prepare(ax_mesh.read_polymesh(poly), geo)
+    ux = [v[0] for v in y_gate_report.read_internal(last[1] / "U", 3, prep["n_cells"])]
+    p = y_gate_report.read_internal(last[1] / "p", 1, prep["n_cells"])
+    try:
+        kind, inlet = y_gate_report.read_patch_value(last[1] / "U", "inlet", 3)
+        inlet_ux = [v[0] for v in inlet] if kind == "nonuniform" else None
+    except (ValueError, KeyError, IndexError):
+        inlet_ux = None
+    m = ax_flow_measures(prep, ux, p, qi, qo, float(spec["nu_m2_s"]), inlet_ux)
+    dp_phys = None
+    if units:
+        # kinematic sim -> physical Pa: p_phys = p_sim * rho_phys (v_phys / v_sim)^2 (the stress ratio S = (rho_sim/rho_phys)(v_sim/v_phys)^2, p_sim = P rho_sim / S)
+        dp_phys = G.dp_dom({"p_in": p_in, "p_out": p_out}) * units["rho_phys_kg_m3"] * (units["v_bar_phys_m_s"] / units["v_bar_sim_m_s"]) ** 2
+    gates.update(ax_flow_gates(m, dp_phys))
+    gates["_measures"] = {**m, "time": last[0], "dp_phys_pa": dp_phys, "inlet_wall_flag": bool(abs(m.get("inlet_wall_over_centre", 0.0)) > AX_STEADY_PINS["inlet_wall_flag"])}
+    return gates
+
+
+def ax_child(case: Path, spec: dict, text: str, exit_code, wall_seconds, concurrency, times: list, watcher_stop, stopped_by_watcher: bool, controls: dict | None = None) -> dict:
+    """An AX_RET child (the block comment at AX_SERIES_NAMES). The common keys are s262_child's (as y_mm_child's); `ax` carries AX_STEADY's gates. A role this release does not score is refused."""
+    role = spec.get("ax_role")
+    if role not in AX_ROLES_SCORED:
+        raise ValueError(f"{spec.get('child_id')}: an ax child with ax_role {role!r} (the roles: {AX_ROLES}): release 1 scores {AX_ROLES_SCORED} only (a clot role has no scorer; the generator refuses it)")
+    # the stock steady child has no end time (its `time` is the iteration): s262_child reads spec["end_time_s"], so it is given the last logged iteration; completion is decided below
+    base = s262_child(case, {**spec, "end_time_s": spec.get("end_time_s", times[-1] if times else 0.0)}, text, exit_code, wall_seconds, concurrency, times, watcher_stop, stopped_by_watcher)
+    base["s262"] = None
+    stext = next((p.read_text(errors="replace") for n in ("log.foamRun", "log.phaseClotAxisymmetricFluid") if (p := case / n).is_file()), "")
+    done = bool(exit_code == 0 and any(k in stext for k in COMPLETED) and watcher_stop is None and not stopped_by_watcher)
+    base.update(completed=done, status="COMPLETE" if done else "INCOMPLETE", admissible=done, bounded=done, ran=len(times) > 0,
+                bounds_reason=None if done else f"AX_STEADY did not finish: exit code {exit_code}")
+    units = (((controls or {}).get("series") or {}).get(spec.get("series")) or {}).get("ax", {}).get("units")
+    try:
+        gates = ax_steady_gates(case, spec, stext, units)
+    except Exception as exc:  # the report says why rather than guessing
+        gates = {"error": {"gate": "error", "verdict": "ERROR", "why": case_relative_error(exc, case)}}
+    measures = gates.pop("_measures", None)
+    verdict = "ERROR" if "error" in gates else ax_verdict(gates)
+    base["ax"] = {"role": role, "gates": gates, "verdict": verdict, "measures": measures,
+                  "scored": "flow only, against round Hagen-Poiseuille (design 2026-11-19-case-ax-retention rev. 3 section 11.1); blockMesh, checkMesh and the first step are shown by the run itself"}
+    base["ax_verdict"] = verdict
+    return base
+
+
 def y_plug_block(case: Path, spec: dict, controls, text: str, stop) -> dict:
     """The child's `y_plug` block: an RT child (stop is a step) is scored by y_rt_report and keeps NOT_ASSESSED; a clot child carries the plug assessor's result."""
     if stop is not None or controls is None:
@@ -6921,6 +7132,8 @@ def assess_child(case: Path, spec: dict, controls: dict) -> dict:
                                watcher_verdict, stopped_by_watcher, controls), "s31": s31_report(text)}
     if is_s262_child(spec):
         return {**s262_child(case, spec, text, exit_code, wall_seconds, concurrency, times, watcher_stop, stopped_by_watcher), "s31": s31_report(text)}
+    if is_ax_child(spec):      # BEFORE is_y_mm_child: an ax child is never read as a Y child
+        return {**ax_child(case, spec, text, exit_code, wall_seconds, concurrency, times, watcher_stop, stopped_by_watcher, controls), "s31": s31_report(text)}
     if is_y_mm_child(spec):
         return {**y_mm_child(case, spec, text, exit_code, wall_seconds, concurrency, times, watcher_stop, stopped_by_watcher), "s31": s31_report(text)}
 
@@ -8708,6 +8921,8 @@ def main() -> int:
     y_gate = {cid: {"verdict": c["y_gate_verdict"], "failing": c["y_gate"]["failing"]} for cid, c in children.items() if c.get("y_gate")}
     y_mm = {cid: {"role": c["y_mm"].get("role"), "verdict": c["y_mm_verdict"], "gates": {g: v.get("verdict") for g, v in (c["y_mm"].get("gates") or {}).items() if v}}
             for cid, c in children.items() if c.get("y_mm")}
+    ax = {cid: {"role": c["ax"].get("role"), "verdict": c["ax_verdict"], "gates": {g: v.get("verdict") for g, v in (c["ax"].get("gates") or {}).items() if v}}
+          for cid, c in children.items() if c.get("ax")}
     # The plug assessor's one-line summary per clot child that has anything to report (no key, no print, when no clot child wrote a full write: every earlier report is unchanged).
     y_plug = {cid: {"status": c["y_plug"].get("status"), "verdict": c["y_plug"]["verdict"], "final": (c["y_plug"].get("assessor") or {}).get("final"),
                     "fired": (c["y_plug"].get("assessor") or {}).get("fired")}
@@ -8735,6 +8950,7 @@ def main() -> int:
         "y_gate": y_gate,
         **({"y_plug": y_plug} if y_plug else {}),
         **({"y_mm": y_mm} if y_mm else {}),
+        **({"ax": ax} if ax else {}),
         "s25_stability_failures": sorted(cid for cid, v in s25_stab.items() if v == "FAIL"),
         **({"fixed_dt_probe": fd_probe} if fd_probe else {}),
         "growth_vs_flow": growth_table(children, controls),
@@ -8782,6 +8998,7 @@ def main() -> int:
         "y_gate": y_gate,
         **({"y_plug": y_plug} if y_plug else {}),
         **({"y_mm": y_mm} if y_mm else {}),
+        **({"ax": ax} if ax else {}),
         "growth_exponent": result["growth_vs_flow"]["flow_dependence"]["exponent"],
         "required_strength_rows": len(result["required_strength"]["rows"]),
         "demonstration": [

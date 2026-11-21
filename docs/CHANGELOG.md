@@ -3,6 +3,32 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release a4fd7b96 (2026-11-21): a round vessel, release 1: the wedge mesh and a flow-only geometry gate (BATCH 93)
+
+### Cases and tools
+
+- A new series `ax_ret`: an axisymmetric round vessel narrowing from the
+  parent diameter to 0.7937 of it through a cosine taper with a 30 degree peak
+  wall angle, meshed as a 5 degree wedge of 42,650 cells.
+  - `ax_mesh.py` writes the wedge block mesh; `ax_taper.py` maps it onto the
+    taper (both radial coordinates scaled, written at 17 digits);
+    `ax_mesh_gate.py` checks the generated mesh against an analytic replica
+    (point positions, wedge flatness, the wedge-face normals and the hoop
+    ratio the axisymmetric clot step will need).
+  - `ax_units.py` converts between physical and simulation units with the
+    round cross-section's area.
+- One child, `AX_STEADY` (BATCH 93): the open tube on the stock
+  incompressible solver (SIMPLE), a Poiseuille inlet profile and a fixed
+  outlet pressure. It is scored against round Hagen-Poiseuille flow (the
+  parent's pressure gradient, the contraction loss).
+- Every clot child of the series is refused by the generator until the clot
+  solver admits a wedge mesh (`AX_ROLES_ADMITTED`).
+- The generator prices the series' output through its own view of the
+  series block, and the checks recognise a stock child by `ax_role steady`
+  as they do by `mm_role steady`.
+- New checks `scripts/check_ax_mesh.py` and `scripts/check_ax_scoring.py`;
+  the dry run gains the series' sections.
+
 ## Release 17a93676 (2026-11-20): the reference content and the damage history carried with the clot's own limited flux; network pressure kept in compaction; a thresholded phase-field driver; the flat-fork tip-tear series (BATCH 91) and a fixed-time-step restart probe (BATCH 92)
 
 ### Solver

@@ -73,6 +73,9 @@ run_child() {
     # fields, so the cell-centre writes, the clot initialiser and the content seeding below are skipped for it; its mesh gate, solver and log are the other children's. Every other child: mm_steady 0.
     mm_steady=0
     if grep -q '"mm_role": "steady"' "$case/child.json" 2>/dev/null; then mm_steady=1; fi
+    # AX_RET (design 2026-11-19-case-ax-retention.md rev. 3, release 1): the round vessel's flow-only child carries ax_role "steady", never mm_role (its controlDict is the same stock foamRun
+    # incompressibleFluid), so it takes the same branch: no clot fields, no initialiser, log.foamRun. Any other ax_role is a clot role (release 2) and is NOT a steady child.
+    if grep -q '"ax_role": "steady"' "$case/child.json" 2>/dev/null; then mm_steady=1; fi
     ( cd "$case" && blockMesh > log.blockMesh 2>&1 ) || setup_code=$?
     # THE THROAT IS APPLIED HERE, BETWEEN blockMesh AND EVERYTHING ELSE.
     # apply_throat.py scales every point in y by H(x)/H, so it must run
@@ -87,6 +90,13 @@ run_child() {
     if [ "$setup_code" -eq 0 ] && [ -f "$case/constant/throatProfile.json" ]; then
         ( cd "$case" && python3 "$gate/scripts/apply_throat.py" . constant/throatProfile.json > log.applyThroat 2>&1 ) || setup_code=$?
     fi
+    # AX_RET (design 2026-11-19-case-ax-retention.md rev. 3, piece 1): THE TAPER IS APPLIED HERE, AFTER blockMesh AND BEFORE checkMesh, writeCellCentres AND writeCellVolumes, for the same reason as the
+    # throat: checkMesh must validate the TAPERED wedge (the only non-orthogonality measurement this project gets) and the volumes and centres must describe the mesh that is solved. ax_taper.py
+    # scales y AND z by R(x)/R0 (a y-only map tilts the wedge planes, report 11 negative 1), refuses a second run and a wrong point count. Only a child that carries constant/axGate.json runs it;
+    # a Y child carries yGate.json, a throat child throatProfile.json, and neither is touched. Exit non-zero is a setup failure: the child is not solved.
+    if [ "$setup_code" -eq 0 ] && [ -f "$case/constant/axGate.json" ]; then
+        ( cd "$case" && python3 "$gate/scripts/ax_taper.py" . constant/axGate.json > log.axTaper 2>&1 ) || setup_code=$?
+    fi
     [ "$setup_code" -eq 0 ] && ( cd "$case" && checkMesh > log.checkMesh 2>&1 ) || setup_code=$?
     # THE Y-BIFURCATION GATE'S MESH-ONLY PRE-STEP (design 2026-10-14-case-y-bifurcation-gate.md rev. 2.1, gate 1). checkMesh exits 0 even when it
     # reports failed checks, so this reads its log, the polyMesh files and the points; any mismatch exits non-zero, setup_code stops the chain, and
@@ -94,12 +104,26 @@ run_child() {
     if [ "$setup_code" -eq 0 ] && [ -f "$case/constant/yGate.json" ]; then
         ( cd "$case" && python3 "$gate/scripts/y_gate/y_mesh_gate.py" . --blockmesh-exit "$setup_code" > log.yMeshGate 2>&1 ) || setup_code=$?
     fi
+    # THE ROUND VESSEL'S MESH-ONLY PRE-STEP (design 2026-11-19-case-ax-retention.md rev. 3, piece 1; pattern of the Y gate above): the real polyMesh against the analytic replica (counts, every point within
+    # 1e-9 m, the wedge planes flat, max abs(n_x), the R5 ratio band, checkMesh's own verdicts). It reads log.checkMesh, so it runs after checkMesh; a non-zero exit stops the chain and foamRun never starts.
+    if [ "$setup_code" -eq 0 ] && [ -f "$case/constant/axGate.json" ]; then
+        ( cd "$case" && python3 "$gate/scripts/ax_mesh_gate.py" . --blockmesh-exit "$setup_code" > log.axMeshGate 2>&1 ) || setup_code=$?
+    fi
     if [ "$mm_steady" -eq 0 ]; then
     [ "$setup_code" -eq 0 ] && ( cd "$case" && postProcess -func writeCellCentres -time 0 > log.writeCellCentres 2>&1 ) || setup_code=$?
     [ "$setup_code" -eq 0 ] && ( cd "$case" && postProcess -func writeCellVolumes -time 0 > log.writeCellVolumes 2>&1 ) || setup_code=$?
     # The Y gate has no clot: its own initialiser (c = +1 everywhere); every other child runs the mural gate's.
     case_initialiser="$initialiser"
     if [ -f "$case/constant/yGate.json" ]; then case_initialiser="$gate/scripts/y_gate/y_initialise.py"; fi
+    # The round vessel's clot children (release 2) need ax_initialise.py (volume-weighted fractions on a wedge, the inverted wall rule): neither the mural nor the Y initialiser may run on a wedge mesh.
+    # Release 1 ships no ax_initialise.py (its one child is steady and skips this block), so a marker child that reaches here without one is REFUSED (a setup failure: the child is never solved).
+    if [ -f "$case/constant/axGate.json" ]; then
+        case_initialiser="$gate/scripts/ax_initialise.py"
+        if [ ! -f "$case_initialiser" ]; then
+            echo "ax_initialise.py is not in this package: a child with constant/axGate.json is initialised by it and by no other initialiser (release 1 builds only the steady child, which skips initialisation)" > "$case/log.initialise"
+            setup_code=4
+        fi
+    fi
     [ "$setup_code" -eq 0 ] && ( cd "$case" && python3 "$case_initialiser" . > log.initialise 2>&1 ) || setup_code=$?
     # STAGE 2 CONTENT TRIPLE, AFTER the initialiser and never before it.
     # thetaC and thetaH are functions of c and shell, which the initialiser

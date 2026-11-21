@@ -40,6 +40,10 @@ cases/AM2020_planar_mural_detachment/constant/yGate/na22_points_ref_2d_YS794_h2.
 cases/AM2020_planar_mural_detachment/constant/yGate/na22_points_ref_2d_YS850_h2.npy
 cases/AM2020_planar_mural_detachment/scripts/apply_throat.py
 cases/AM2020_planar_mural_detachment/scripts/assess_case.py
+cases/AM2020_planar_mural_detachment/scripts/ax_mesh.py
+cases/AM2020_planar_mural_detachment/scripts/ax_mesh_gate.py
+cases/AM2020_planar_mural_detachment/scripts/ax_taper.py
+cases/AM2020_planar_mural_detachment/scripts/ax_units.py
 cases/AM2020_planar_mural_detachment/scripts/clot_free_watcher.py
 cases/AM2020_planar_mural_detachment/scripts/create_cases.py
 cases/AM2020_planar_mural_detachment/scripts/dry_run.py
@@ -115,6 +119,8 @@ cases/AM2020_straight_tube_growth_mechanics_smoke/template/system/fvSolution
 cases/ARCHIVED_CASES.json
 notebooks/AM2020_main_case_colab.ipynb
 scripts/archive_openfoam_evidence.py
+scripts/check_ax_mesh.py
+scripts/check_ax_scoring.py
 scripts/check_b_transport_algebra.py
 scripts/check_case_boundaries.py
 scripts/check_content_consumer_map.py

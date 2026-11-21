@@ -160,7 +160,7 @@ def synthesise_ymm_child(case: Path, spec: dict, exit_code: int = 0, short: bool
     synthesise_s262_child, read by assess_case.s262_child through y_mm_child); MM_STEADY is the stock foamRun, so its log is log.foamRun (Allrun: mm_steady) in the stock form, `Time = k` blocks with
     the three "Solving for" lines and the SIMPLE convergence line before `End`. The fields and instruments (postProcessing) are NOT laid here: they are scored by y_mm_gates.py (check_y_mm_scoring.py
     plants them), so the report's `y_mm` block is its verdict for a child with none, which the tests below assert."""
-    if spec.get("mm_role") != "steady":
+    if spec.get("mm_role") != "steady" and spec.get("ax_role") != "steady":       # ax_role: AX_STEADY (series ax_ret), a stock foamRun child like MM_STEADY; a clot ax role is refused by the generator in release 1
         return synthesise_s262_child(case, spec, exit_code=exit_code, short=short)
     n = 40 if not short else 13
     out = "".join(f"Time = {k}\n\nsmoothSolver:  Solving for Ux, Initial residual = {1e-3 / k!r}, Final residual = 1e-9, No Iterations 1\n"
@@ -330,7 +330,7 @@ def synthesise_child(
     # BATCH 79 (the Y gate's child only): options for scripts/y_gate/y_synth.py build_case, each planting ONE defect (split=, q0_scale=, last_k=, content=, ...)
     y_options: dict | None = None,
 ) -> None:
-    if spec.get("series") in ("y_mm", "y_mca", "y_mcu"):      # y_mcu as y_mca; y_mca (design 2026-11-12): the same chain on the measured-angle Y, the same log forms
+    if spec.get("series") in ("y_mm", "y_mca", "y_mcu", "ax_ret"):      # ax_ret (release 1: AX_STEADY, ax_role steady) takes the stock foamRun log of the steady child, as MM_STEADY; y_mcu as y_mca; y_mca (design 2026-11-12): the same chain on the measured-angle Y, the same log forms
         assert not y_options, f"{spec['child_id']}: y_options is read only by the Y child"
         return synthesise_ymm_child(case, spec, exit_code=exit_code, short=short)
     if spec.get("series") == "s262_wideclot":
@@ -4987,7 +4987,7 @@ def _s262_soft_section() -> None:
     assert rc == 0 and built == ["W_281_SOFT"], ("with the price_basis refusal disabled a clock_stop_sets of 1 must be ACCEPTED", rc, last)
     print("   s262 soft: can fail: with the price_basis refusal disabled in a patched generator copy, a chain priced at 1 restart set is ACCEPTED")
     rc, built, last = filtered_generation(["s262_wideclot"], mutate_controls=second_soft,
-                                          patch_generator=("        if total > o[\"batch_cap_gib\"] * GIB:", "        if False:"))
+                                          patch_generator=(Y_LAUNCH_CAP_HEAD + Y_LAUNCH_CAP_TEST, Y_LAUNCH_CAP_HEAD + "        if False:"))
     assert rc == 0 and "W_281_SOFT2" in built, ("with the batch cap disabled the second soft child must be ACCEPTED", rc, last)
     print("   s262 soft: can fail: with the launch cap disabled in a patched generator copy, the series with a second soft-sized child is ACCEPTED")
     rc, built, last = filtered_generation(["W_281_SOFT"], mutate_controls=second_soft)
@@ -5362,7 +5362,7 @@ def _s33_nt_section() -> None:
     assert rc == 0 and built == ["MCA_S29"], (rc, built, last)
     # the series holds TWO clot children (MCA_S29 and MCA_NT): accepted by the pairs rule; the launch set of both is 8.642 GiB, over the cap, so the cap is switched off in
     # the patched copy so that the pairs rule is the one under test; and the rule shown to be what lets it through (the old "once per series" restored: refused)
-    rc, built, last = _s33_generate(["MCA_S29", "MCA_NT"], drop=("MCA_RS_A", "MCA_RS_B") + S34_OTHER_Y_MCA, patch_generator=('if total > o["batch_cap_gib"] * GIB:', "if False:"))
+    rc, built, last = _s33_generate(["MCA_S29", "MCA_NT"], drop=("MCA_RS_A", "MCA_RS_B") + S34_OTHER_Y_MCA, patch_generator=(Y_LAUNCH_CAP_HEAD + Y_LAUNCH_CAP_TEST, Y_LAUNCH_CAP_HEAD + "        if False:"))
     assert rc == 0 and built == ["MCA_NT", "MCA_S29"], (rc, built, last)
     rc, built, last = _s33_generate(["MCA_S29", "MCA_NT"], drop=("MCA_RS_A", "MCA_RS_B") + S34_OTHER_Y_MCA, patch_generator=('(r in by_role and r != "lt")', "r in by_role"))
     assert rc != 0 and "once per series" in last, (rc, last[:300])
@@ -5380,7 +5380,7 @@ def _s33_cap_section() -> None:
     nbsel = importlib.util.module_from_spec(nbs)
     nbs.loader.exec_module(nbsel)
     names = nbsel.notebook_names(nbsel.launch_cell(root_repo / "notebooks" / "AM2020_main_case_colab.ipynb"))
-    anchor = '        if total > o["batch_cap_gib"] * GIB:'
+    anchor = Y_LAUNCH_CAP_HEAD + Y_LAUNCH_CAP_TEST
     for label, filt in (("no filter (the whole series)", []), ("the series name y_mca", ["y_mca"]), ("MCA_S29 and MCA_NT together (8.642 GiB)", ["MCA_S29", "MCA_NT"])):
         rc, built, last = filtered_generation(filt)
         assert rc != 0 and "series y_mca" in last and "over the 8.0 GiB batch cap" in last and "GiB together" in last, (label, rc, last[:300])
@@ -5393,9 +5393,9 @@ def _s33_cap_section() -> None:
             rc, built, last = filtered_generation(filt)
             assert rc == 0 and sorted(built) == sorted(filt), (batch, lnum, rc, built, last[:300])
             print(f"   s33 cap: BATCH {batch} launch {lnum} {filt}: generates, exactly its children")
-    rc, built, last = filtered_generation(["MCA_S29", "MCA_NT"], patch_generator=(anchor, "        if False:"))
+    rc, built, last = filtered_generation(["MCA_S29", "MCA_NT"], patch_generator=(anchor, Y_LAUNCH_CAP_HEAD + "        if False:"))
     assert rc == 0 and sorted(built) == ["MCA_NT", "MCA_S29"], ("without the cap the 8.642 GiB set must be ACCEPTED", rc, last[:300])
-    rc, built, last = filtered_generation(["MCA_NT"], patch_generator=('        ids = [c["child_id"] for c in selected if c["series"] == name]', '        ids = [c["child_id"] for c in controls["children"] if c["series"] == name]'))
+    rc, built, last = filtered_generation(["MCA_NT"], patch_generator=(Y_LAUNCH_CAP_HEAD, Y_LAUNCH_CAP_HEAD.replace('for c in selected if', 'for c in controls["children"] if')))
     assert rc != 0 and "over the 8.0 GiB batch cap" in last, ("counting the whole series whatever the filter must REFUSE the one-child launch", rc, last[:300])
     print("   s33 cap: can fail: with the cap removed the 8.642 GiB set is ACCEPTED; with the cap counting the whole series whatever the filter, MCA_NT alone is REFUSED (the filter words are what decide it)")
 
@@ -5963,7 +5963,7 @@ YMM_DESIGN = "research/designs/2026-11-09-case-y-mm-clot.md"
 # Amendments 3 and 3.1 (lines 151-193, appended at the end: lines <= 149 are unchanged) are carried by MM_STEADY (its inlet, G1, the seed guard) and MM_GATE (C1 the 3 t_tr hold, C2 G3 at matched flow); MM_LT is byte-identical.
 YMM_LINES = {"MM_STEADY": ((63, 63), (65, 65), (121, 128), (151, 193)), "MM_GATE": ((63, 63), (67, 71), (121, 128), (151, 193)), "MM_LT": ((63, 63), (73, 89), (121, 128))}
 YMM_CHILDREN = ["MM_STEADY", "MM_GATE", "MM_LT"]
-YMM_STOCK_CHILDREN = ["MM_STEADY", "MCA_STEADY", "MCU_STEADY"]           # runs the stock foamRun: no phaseClotProperties, no clot dictionaries (MCA_STEADY: series y_mca, the same steady child)
+YMM_STOCK_CHILDREN = ["MM_STEADY", "MCA_STEADY", "MCU_STEADY", "AX_STEADY"]           # runs the stock foamRun: no phaseClotProperties, no clot dictionaries (MCA_STEADY: series y_mca, the same steady child; AX_STEADY: series ax_ret, release 1)
 YMM_SCRIPTS = Path(__file__).resolve().parent
 
 
@@ -6821,14 +6821,14 @@ def s23_generator_negatives(only: str | None = None) -> None:
         # the legacy children (every child outside the S25 5a series, whose six children (two smoke, the RT-1 pair, BATCH 78's RT-1 pair) state S_t = 25/3 on purpose)
         # (B79_Y_GATE is the 49th child: series s25_ygate, the 5a dictionary at S_t = 25/3 on the Y mesh, so it is outside "legacy" too)
         # (the 6 symmetric-Y children, series s25_ys794 / s25_ys850 / s25_ys794_plug / s25_ys850_plug, are likewise the 5a dictionary at S_t = 25/3 on the f = 2 Y meshes)
-        legacy = [c for c in every if json.loads((root / "runs" / c / "child.json").read_text())["series"] not in ("s25_5a", "s25_ygate", "s25_ys794", "s25_ys850", "s25_ys794_plug", "s25_ys850_plug", "s262_wideclot", "y_mm", "y_mca", "y_mcu")]
+        legacy = [c for c in every if json.loads((root / "runs" / c / "child.json").read_text())["series"] not in ("s25_5a", "s25_ygate", "s25_ys794", "s25_ys850", "s25_ys794_plug", "s25_ys850_plug", "s262_wideclot", "y_mm", "y_mca", "y_mcu", "ax_ret")]
         # (the 3 BATCH 87 children, series y_mm: MM_STEADY (stock foamRun, no phaseClotProperties), MM_GATE and MM_LT (the clot solver at the derived time_scale 0.6662239929), 71 + 3 = 74, are outside "legacy" too)
         # (the 8 S26 smoke children, BATCH 84, are the same 5a and Y dictionaries at S_t = 25/3: the count is the list's, never a spelt number,
         # which went stale at "- 14" when they were added and stopped the S26 release's dry run)
         # (the 6 BATCH 86 wide-clot children, series s262_wideclot, are likewise the 5a dictionary at S_t = 25/3 on the f = 1 YS794 mesh; they sort between "S26_..." and "Y80_..." ('W' < 'Y'). S28's 2 restart probes
         # W_RS_281 is the same series and sorts after W_GATE_35 ('R' > 'G'); W_281_SOFT sorts after W_281 ('_' > end of string). W_35 and W_RS_35 were removed 2026-10-21. BATCH 85's 7 S261_* children,
         # series s261_smoke, were retired from this list with the controls, release cc301b39)
-        non_legacy = ["B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "FD_6", "FD_7", "FD_8", "FD_W", "MCA_GATE", "MCA_NT", "MCA_RS_A", "MCA_RS_B", "MCA_S29", "MCA_STEADY", "MCA_TT_S29_R18", "MCA_TT_S36_R155", "MCA_TT_S36_R18", "MCU_GATE", "MCU_S29", "MCU_STEADY", "MM_GATE", "MM_LT", "MM_STEADY", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
+        non_legacy = ["AX_STEADY", "B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "FD_6", "FD_7", "FD_8", "FD_W", "MCA_GATE", "MCA_NT", "MCA_RS_A", "MCA_RS_B", "MCA_S29", "MCA_STEADY", "MCA_TT_S29_R18", "MCA_TT_S36_R155", "MCA_TT_S36_R18", "MCU_GATE", "MCU_S29", "MCU_STEADY", "MM_GATE", "MM_LT", "MM_STEADY", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
                       "S26_5a_B", "S26_5a_C", "S26_DN_B79", "S26_RT_5a_A", "S26_RT_5a_B", "S26_RT_5a_INJ", "S26_Y81_FULL", "S26_Y81_HALF",
                       "W_281", "W_281_SOFT", "W_DRY_281", "W_DRY_35", "W_GATE_281", "W_GATE_35", "W_RS_281",
                       "Y80_RT86_B", "Y80_RT_A", "Y80_RT_B", "Y80_YS794_FLOW", "Y80_YS850_FLOW", "Y81_YS794_PLUG", "Y81_YS850_PLUG"]
@@ -6836,7 +6836,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
         assert all("\ntimeScale 1.0;\n" in props(c) for c in legacy), "a child's dictionary lacks timeScale 1.0"
         assert all(json.loads((root / "runs" / c / "child.json").read_text())["time_scale"] == 1.0 for c in legacy)
         assert [c for c in every if c not in legacy] == non_legacy
-        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy if c not in YMM_CHILDREN + YMCA_CHILDREN + YMCU_CHILDREN + S32_PROBES + ["MCA_NT"] + list(S34TT_CHILDREN) + list(FD_CHILDREN))      # S33: MCA_NT (the second clot child of y_mca), the three flat-fork children (BATCH 91) and the four fixed-dt children (BATCH 92) are the same 0.6662239929 dictionary as MCA_S29
+        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy if c not in YMM_CHILDREN + YMCA_CHILDREN + YMCU_CHILDREN + S32_PROBES + ["MCA_NT"] + list(S34TT_CHILDREN) + list(FD_CHILDREN) + [AX_CHILD])      # S33: MCA_NT (the second clot child of y_mca), the three flat-fork children (BATCH 91) and the four fixed-dt children (BATCH 92) are the same 0.6662239929 dictionary as MCA_S29
         assert all("\ntimeScale 0.6662239929172198;\n" in props(c) for c in ("MM_GATE", "MM_LT", "MCA_GATE", "MCA_S29", "MCA_NT", "MCU_GATE", "MCU_S29") + tuple(S32_PROBES) + S34TT_CHILDREN + FD_CHILDREN) and not any((root / "runs" / c / "constant" / "phaseClotProperties").exists() for c in YMM_STOCK_CHILDREN), "the y_mm / y_mca children's time_scale / the steady children's missing dictionary"
         # THE SYMMETRIC Y (design 2026-10-14-case-symmetric-y-plug.md rev. 2.1; case-engineer 27 and 27b): the schedule and the shared dictionaries, read off the generated files
         _ys = lambda cid, f: (root / "runs" / cid / f).read_text()
@@ -7007,6 +7007,636 @@ def s23_generator_negatives(only: str | None = None) -> None:
           f"the BATCH 72 children carry the production write settings; "
           f"the marker is written for S23v_G4_nor3 only; 13 children pinned to s22; nOuterCorrectors 1 on the four arms")
 
+
+
+# ---- AX_RET, RELEASE 1: the round vessel's geometry gate (design research/designs/2026-11-19-case-ax-retention.md rev. 3 section 10 pieces 0 and 9; case-engineer reports 11-15) ----
+# Run alone: python3 -B -c "import dry_run; dry_run.ax_checks('<section>')"      (sections: units, mesh, gen, cap, expect, batch, runner, scoring)
+#            python3 -B -c "import dry_run; dry_run.ax_negative('<name>')"       (ONE generator negative of the gen or cap section: its names are the keys of _ax_negatives())
+#            python3 -B -c "import dry_run; dry_run.ax_solver_gate_checks('<fixture>')"   (ONE fixture of the three-site solver gate; no name = all)
+#   units    scripts/ax_units.py exit 0 (the design's round-area table reproduced, its derive and drive negatives refused); the same file with check_design made blind exits non-zero ("cannot fail").
+#   mesh     scripts/check_ax_mesh.py exit 0, and each of its nine negatives run ALONE (--negative NAME exits 0 iff the validator FAILS that mesh for the stated check); the validator with its wedge-plane tolerance
+#            (PLANE_TOL_M) or its n_x bound (AX_NX_MAX) opened to 1.0 no longer fails n1_y_only / n7a_rotated_1e6 (the instrument can fail).
+#   gen      the series and child refusals of create_cases.py (roles, keys, floors, pins, units, output block) and the seven written-field read-back negatives, each its own generation, matched on the stated reason.
+#   cap      the output caps, the dispatch (an ax child is never sent to y_wide_child_refusal) in the release-2 state (AX_ROLES_ADMITTED widened in a scratch generator), and the steady child's price form.
+#   expect   AX_STEADY carries section 11 of the design VERBATIM (every non-blank line from the line after "### 11.1" to the line before "## 12."), the failing-run and source keys; each plant is refused.
+#   batch    BATCH 93 (AX_STEADY, cold, 1-core): its launch filter generates, the exact argv, the selector's own self-test (its 15 BATCH 93 refusals, each named).
+#   runner   Allrun's ax branches read as TEXT (taper after blockMesh and before checkMesh, the gate after checkMesh, each keyed on constant/axGate.json and each a setup failure on exit; the steady
+#            detection; the initialiser refusal) with six planted defects; scripts/check_runner_staging.py (and its self-test) exit 0.
+#   scoring  scripts/check_ax_scoring.py exit 0 (35 scenarios) and eight scorer mutants of assess_case.py, each in a scratch copy, each KILLED by a clean `FAIL <scenario>` line.
+AX_SCRIPTS = Path(__file__).resolve().parent
+# create_cases.y_wide_launch_refusal now holds the cap test TWICE (the Y loop and, after report 12, the ax loop): a patch anchor of the bare `if total > o["batch_cap_gib"] * GIB:` matches both. The Y loop's
+# four lines above it are unique, so the s262 soft, s33 nt and s33 cap sections (which switch the Y cap off, or count the whole series, in a patched copy) anchor on them.
+Y_LAUNCH_CAP_HEAD = ('        o = series["y_gate"]["wide"]["output"]\n        cells = series["y_gate"]["mesh"]["counts"]["nCells"]\n'
+                     '        ids = [c["child_id"] for c in selected if c["series"] == name]\n        total = sum(prices[i] for i in ids)\n')
+Y_LAUNCH_CAP_TEST = '        if total > o["batch_cap_gib"] * GIB:'
+AX_DESIGN = "research/designs/2026-11-19-case-ax-retention.md"
+AX_CHILD = "AX_STEADY"
+AX_WIDEN = ('AX_ROLES_ADMITTED = ("steady",)', 'AX_ROLES_ADMITTED = ("steady", "gate", "seed", "rest", "lt")')   # release 2's state, applied to a SCRATCH generator only
+AX_FAILING_DISPATCH = ('    ax_child_refusal(child, series)\n    ax_schedule_refusal(child, view)\n    return y_wide_price(child, view, cells)["bytes"]',
+                       '    y_wide_child_refusal(child, view)\n    return y_wide_price(child, view, cells)["bytes"]')
+AX_CLOT_FORM_PRICE = ('        b = y_mm_steady_price(child, view, cells)["bytes"]\n',
+                      '        b = child["steady"]["iteration_cap"] * (view["y_gate"]["wide"]["output"]["log_bytes_per_step"] + view["y_gate"]["wide"]["output"]["fo_dat_bytes_per_step"])\n')
+
+
+def _ax_negatives() -> dict:
+    """name -> spec of every generator negative: sec (gen | cap), mut (a controls mutation), widen (release-2 state), patch (old, new in the scratch generator), argv (the generator's filter), expect (a substring
+    of the refusal), forbid (a substring it must NOT carry), field (file, damage: the written file is damaged and the generator's own read-back called), why."""
+    def clot(cid, role="lt", **kw):
+        c = {"series": "ax_ret", "child_id": cid, "ax_role": role, "G0_phys_pa": 29300.0, "network_damage_onset_stretch": 1.5, "network_critical_stretch": 1.8,
+             "wall_budget_h": 6.0, "end_time_s": 0.0581, "price_basis": {"steps_upper": 2800, "clock_stop_sets": 2},
+             "write_schedule": {"movie": [[0.0, 0.058, 0.00145]], "be": [[0.0, 0.058, 0.0029]]},
+             "role": "negative fixture", "expectation": "x", "_what_a_failing_run_looks_like": "x"}
+        c.update(kw)
+        return c
+
+    def add_children(*kids):
+        def f(d):
+            d["children"].extend(kids)
+            d["series"]["ax_ret"]["children"] += len(kids)
+        return f
+
+    def ser(path, value):
+        def f(d):
+            o = d["series"]["ax_ret"]
+            keys = path.split(".")
+            for k in keys[:-1]:
+                o = o[k]
+            o[keys[-1]] = value
+        return f
+
+    def steady(key, value):
+        return lambda d: next(c for c in d["children"] if c["child_id"] == AX_CHILD).__setitem__(key, value)
+
+    def steady_sub(key, sub, value):
+        return lambda d: next(c for c in d["children"] if c["child_id"] == AX_CHILD)[key].__setitem__(sub, value)
+
+    def dropkey(key):
+        return lambda d: next(c for c in d["children"] if c["child_id"] == AX_CHILD).pop(key)
+
+    def chain(*fs):
+        def f(d):
+            for g in fs:
+                g(d)
+        return f
+
+    def y_child(key, value):
+        return lambda d: next(c for c in d["children"] if c["child_id"] == "MCA_S29").__setitem__(key, value)
+    N = {}
+    for r in ("lt", "gate", "seed", "rest"):
+        N[f"n_role_{r}_refused"] = dict(sec="gen", mut=add_children(clot("AX_" + r.upper(), r)), expect="is not admitted", why=f"ax_role {r!r} is not in AX_ROLES_ADMITTED = ('steady',) (piece 0)")
+    N["n_role_unknown"] = dict(sec="gen", mut=add_children(clot("AX_FOO", "foo")), expect="must be one of", why="an ax_role outside the five")
+    N["n_role_missing"] = dict(sec="gen", mut=dropkey("ax_role"), expect="must be one of", why="a child of the ax series without ax_role is refused by the role gate, never routed to y_wide_child_refusal")
+    N["n_child_cap_inert"] = dict(sec="cap", mut=steady("child_cap_gib", 1.0), expect="child_cap_gib is not a child key", why="an ax child carrying child_cap_gib (read by nothing) is refused as inert")
+    N["n_steady_stray_key"] = dict(sec="gen", mut=steady("clot_override", {}), expect="stray ['clot_override']", why="a stock solver reads no clot key")
+    N["n_steady_block_cap"] = dict(sec="gen", mut=steady_sub("steady", "iteration_cap", 50), expect="iteration_cap", why="the Y steady child's block value rules (steady_block_refusal), moved")
+    N["n_ax_role_in_y_child"] = dict(sec="gen", mut=y_child("ax_role", "steady"), expect="ax_role is read only by the series", why="ax_role in a Y child would be silently inert")
+    N["n_two_steady"] = dict(sec="gen", mut=add_children({"series": "ax_ret", "child_id": "AX_STEADY2", "ax_role": "steady"}), expect="steady children; the series holds one", why="one steady child per series")
+    N["n_floor_gap"] = dict(sec="gen", mut=ser("ax_gate.d1_over_D0", 0.25), expect="resolution floor", why="R1 0.25 R0 = 7.3 um = 2.43 epsilonC < 3 epsilonC")
+    N["n_floor_nx_pin"] = dict(sec="gen", mut=ser("ax_gate.nx", 800), expect="the design pins", why="a blocking other than 853 x 50")
+    N["n_unread_ax_gate_key"] = dict(sec="gen", mut=ser("ax_gate.mystery", 1.0), expect="unread", why="no silently inert key")
+    N["n_planar_drive_keys"] = dict(sec="gen", mut=chain(ser("ax.drive.dP_dom_phys_pa", 106.0), ser("ax.drive.dynamic_head_phys_pa", 75.0)), expect="ax.drive holds", why="the planar 106 Pa and 75 Pa are refused")
+    N["n_planar_depth"] = dict(sec="gen", mut=ser("ax.units.depth_sim_m", 1e-6), expect="ax.units holds", why="a depth is a planar number")
+    N["n_series_rho"] = dict(sec="gen", mut=chain(ser("rho_kg_m3", 1050.0), ser("nu_m2_s", 2.0754521963824288e-09), ser("nu_pore_m2_s", 2.0754521963824288e-09)), expect="second copy", why="a series-level plasma key would be a second copy of ax_units' numbers")
+    N["n_rho_1000_pin"] = dict(sec="gen", mut=ser("ax.units.rho_sim_kg_m3", 1000.0), expect="derives to", why="rho_sim 1000 moves a pinned number (nu_pore / R_fan)")
+    N["n_vbar_pin"] = dict(sec="gen", mut=ser("ax.units.v_bar_sim_m_s", 0.01), expect="derives to", why="v_bar_sim 1.0e-2 moves a pinned number")
+    N["n_pore_viscosity_pin"] = dict(sec="gen", mut=ser("ax.material_phys.mu_pore_phys_pa_s", 0.00384), expect="derives to", why="whole-blood pore viscosity (S33 F4)")
+    N["n_material_g0_pin"] = dict(sec="gen", mut=ser("ax.material_phys.G0_phys_pa", 25200.0), expect="derives to", why="a 29.3 kPa series that carries 25.2")
+    N["n_output_extra_key"] = dict(sec="cap", mut=ser("output.full_bytes_bound_ratio", 1.4), expect="output holds", why="an extra output key is silently inert")
+    N["n_output_ref_cells"] = dict(sec="cap", mut=ser("output.ref_cells", 140250), expect="ref_cells", why="the sizes are stated for this mesh")
+    N["n_ax_gate_in_y_series"] = dict(sec="gen", mut=lambda d: d["series"]["y_mca"].__setitem__("ax_gate", {}), expect="read only for the series ax_ret", why="ax_gate elsewhere is silently inert")
+    N["n_cap_child_series"] = dict(sec="cap", mut=ser("output.child_cap_gib", 4.0), expect="exceed the CE's 3.0", why="the series' per-child cap above 3.0 GiB")
+    # the release-2 state (AX_ROLES_ADMITTED widened in the scratch generator): the dispatch for a clot child
+    N["n_wide_cap_child"] = dict(sec="cap", widen=True, mut=add_children(clot("AX_DENSE", "lt", write_interval_s=0.001)), expect="per-child cap", why="a dense write schedule (58 full writes, 3.2 GiB) over the series' 1.5 GiB per-child cap")
+    N["n_wide_cap_launch"] = dict(sec="cap", widen=True, argv=["ax_ret"], mut=add_children(*[clot(f"AX_L{i}", "lt") for i in range(10)]), expect="batch cap", why="ten ladder children named together over the 8 GiB launch cap")
+    N["n_wide_dispatch_ok"] = dict(sec="cap", widen=True, argv=["ax_ret"], mut=add_children(clot("AX_A29", "lt")), expect="has no builder in this release", forbid="inlet_pressure_m2_s2",
+                                   why="AX_A29 through the loops is NOT refused for a missing inlet_pressure_m2_s2 (the dispatch avoids y_wide_child_refusal): it reaches the build loop, which has no clot builder")
+    N["n_wide_dispatch_failing_form"] = dict(sec="cap", widen=True, patch=AX_FAILING_DISPATCH, mut=add_children(clot("AX_A29", "lt")), expect="inlet_pressure_m2_s2",
+                                             why="the failing form: a loop that calls y_wide_child_refusal on an ax child is refused for exactly that key (so n_wide_dispatch_ok can fail)")
+    N["n_steady_price_clot_form"] = dict(sec="cap", patch=AX_CLOT_FORM_PRICE, expect="AX_STEADY_PRICE_MAX_GIB", why="AX_STEADY priced as a clot child (the log term alone: 0.4826 GiB) is caught")
+    for name, kw, exp in (("mm_role", {"mm_role": "lt"}, "is not a key of an ax clot child"), ("throatProfile", {"throatProfile": {}}, "is not a key of an ax clot child"),
+                          ("inlet_pressure", {"inlet_pressure_m2_s2": 0.006}, "is not a key of an ax clot child"), ("steady", {"steady": {}}, "is not a key of an ax clot child"),
+                          ("seed_state_on_lt", {"seed_state": {}}, "seed_state is read only by the seed role"), ("geometry_nx", {"geometry_override": {"nx": 100}}, "the ax block owns the blocking"),
+                          ("clot_shape", {"clot_override": {"shape": "stadium"}}, "must be 'axial plug' or 'none'"), ("g0_range", {"G0_phys_pa": 17900.0}, "must lie in"),
+                          ("stretch_pair", {"network_damage_onset_stretch": 1.4}, "the stretch pair")):
+        N[f"n_clot_{name}"] = dict(sec="gen", widen=True, mut=add_children(clot("AX_K", "lt", **kw)), expect=exp, why=f"release-2 clot child key {name!r} is refused, never silently inert")
+    # field negatives: generate AX_STEADY, damage the written file, call the generator's own read-back
+    for k, (f, fn, exp, why) in {
+            "n_field_front_empty": ("U", lambda t: t.replace("front { type wedge; }", "front { type empty; }"), "is 'empty'", "the planar `front { type empty; }` on a wedge patch"),
+            "n_field_missing_axis": ("p", lambda t: t.replace("    axis { type empty; }\n", ""), "names the patches", "a field that does not name the axis patch"),
+            "n_field_p_outlet_type": ("p", lambda t: t.replace("outlet { type fixedValue; value uniform 0; }", "outlet { type zeroGradient; }"), "patch outlet is", "p outlet not fixedValue"),
+            "n_field_wall_slip": ("U", lambda t: t.replace("wall { type noSlip; }", "wall { type slip; }"), "patch wall is", "U wall not noSlip"),
+            "n_field_profile_coeff": ("U", lambda t: re.sub(r"\(\(([-0-9.e]+) 0 0\)", lambda m: "((" + repr(float(m.group(1)) * 1.01) + " 0 0)", t, count=1), "profile reads back", "a profile 1% off the Poiseuille centreline"),
+            "n_field_profile_R0": ("U", lambda t: re.sub(r"\(-([0-9.e+]+) 0 0\)\)", lambda m: "(-" + repr(float(m.group(1)) * (1 - 0.0019)) + " 0 0))", t, count=1), "profile reads back", "a profile written for Rw = R0 (the 0.19% slip at the wall face)"),
+            "n_field_direction": ("U", lambda t: t.replace("direction (0 1 0)", "direction (0 0 1)"), "profile reads back", "the profile along z, not y")}.items():
+        N[k] = dict(sec="gen", field=(f, fn), expect=exp, why=why)
+    return N
+
+
+def ax_negative(name: str) -> str:
+    """ONE generator negative, in its own scratch copy: the generator must REFUSE it (exit non-zero) with the stated reason (and not the forbidden one). Returns the refusal's last 120 characters."""
+    spec = _ax_negatives()[name]
+    with tempfile.TemporaryDirectory(prefix="am2020-axneg-") as tmp:
+        root = build_case(Path(tmp), generate=False)
+        ctl, gen = root / "constant" / "mainCaseControls.json", root / "scripts" / "create_cases.py"
+        if spec.get("mut"):
+            c = json.loads(ctl.read_text())
+            spec["mut"](c)
+            ctl.write_text(json.dumps(c, indent=1, ensure_ascii=False) + "\n")
+        src = gen.read_text()
+        for key, pair in (("widen", AX_WIDEN), ("patch", spec.get("patch"))):
+            if spec.get(key):
+                assert src.count(pair[0]) == 1, f"{name}: the scratch-generator anchor {pair[0][:60]!r} occurs {src.count(pair[0])} times"
+                src = src.replace(*pair)
+        gen.write_text(src)
+        done = subprocess.run([sys.executable, "-B", str(gen)] + spec.get("argv", [AX_CHILD]), capture_output=True, text=True, cwd=root)
+        out = (done.stdout + done.stderr).strip()
+        if "field" in spec:
+            assert done.returncode == 0, f"{name}: the undamaged generation itself failed: {out[-300:]}"
+            f, damage = spec["field"]
+            path = root / "runs" / AX_CHILD / "0" / f
+            before = path.read_text()
+            path.write_text(damage(before))
+            assert path.read_text() != before, f"{name}: the damage changed nothing"
+            code = ("import json, sys; from pathlib import Path; sys.path.insert(0, %r); import create_cases as cc; series = json.load(open(%r))['series']['ax_ret']; "
+                    "cc.ax_readback_fields(Path(%r), %r, series); print('read-back passed')" % (str(root / "scripts"), str(ctl), str(root / "runs" / AX_CHILD), AX_CHILD))
+            done = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, cwd=root)
+            out = (done.stdout + done.stderr).strip()
+        assert done.returncode != 0, f"{name}: ACCEPTED ({spec['why']}): {out[-200:]}"
+        assert spec["expect"] in out, f"{name}: refused for the WRONG reason (want {spec['expect']!r}): {out[-300:]}"
+        assert not (spec.get("forbid") and spec["forbid"] in out), f"{name}: the refusal names {spec['forbid']!r}: {out[-300:]}"
+        return out[-120:].replace("\n", " ")
+
+
+def _ax_neg_section(sec: str) -> None:
+    rc, built, last = filtered_generation([AX_CHILD])
+    assert rc == 0 and built == [AX_CHILD], (f"{AX_CHILD} (the positive control) must generate", rc, built, last)
+    print(f"   ax {sec}: the positive control generates {AX_CHILD} ({last[:50]})")
+    n = 0
+    for name, spec in _ax_negatives().items():
+        if spec["sec"] != sec:
+            continue
+        tail = ax_negative(name)
+        n += 1
+        print(f"   ax {sec}: refused as stated, {name} ({spec['why'][:70]}): ...{tail[-60:]}")
+    assert n, f"no ax {sec} negative"
+    print(f"   ax {sec}: {n} negatives, each its own generation, each refused for the stated reason")
+
+
+def _ax_units_section() -> None:
+    r = subprocess.run([sys.executable, "-B", str(AX_SCRIPTS / "ax_units.py")], capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.strip().endswith("ax_units self-test OK"), f"ax_units.py exit {r.returncode}: {(r.stdout + r.stderr)[-300:]}"
+    with tempfile.TemporaryDirectory(prefix="am2020-axunits-") as tmp:
+        t = Path(tmp)
+        src = (AX_SCRIPTS / "ax_units.py").read_text()
+        tail = 'if __name__ == "__main__":'
+        assert src.count(tail) == 1
+        (t / "ax_units.py").write_text(src.replace(tail, "def check_design(got, design=None):\n    return None      # the planted defect: the design check is blind\n\n\n" + tail))
+        (t / "y_gate").symlink_to(AX_SCRIPTS / "y_gate")
+        r2 = subprocess.run([sys.executable, "-B", str(t / "ax_units.py")], capture_output=True, text=True)
+        assert r2.returncode != 0 and "was not refused (the self-test cannot fail)" in r2.stderr, f"a blind check_design must make the self-test fail, got exit {r2.returncode}: {r2.stderr[-300:]}"
+    print("   ax units: ax_units.py exit 0 (the design's round-area table reproduced, five derive and four drive negatives refused); with check_design made blind the self-test exits non-zero (it can fail)")
+
+
+def _ax_scratch(tmp: Path) -> Path:
+    """A scratch tree laid out as the check scripts expect (ROOT/cases/<case>/{scripts,constant}, ROOT/scripts/check_ax_*.py); returns the scratch case, whose scripts a mutant edits."""
+    case = tmp / "cases" / CASE.name
+    shutil.copytree(CASE / "scripts", case / "scripts", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    shutil.copytree(CASE / "constant", case / "constant")
+    (tmp / "scripts").mkdir()
+    for f in ("check_ax_mesh.py", "check_ax_scoring.py"):
+        shutil.copy2(ROOT_SCRIPTS_S26 / f, tmp / "scripts" / f)
+    return case
+
+
+def _ax_mesh_section() -> None:
+    script = ROOT_SCRIPTS_S26 / "check_ax_mesh.py"
+    r = subprocess.run([sys.executable, "-B", str(script)], capture_output=True, text=True)
+    assert r.returncode == 0 and "AX MESH CHECK OK" in r.stdout, f"check_ax_mesh.py exit {r.returncode}: {(r.stdout + r.stderr)[-400:]}"
+    names = re.findall(r'"(n\d\w*)"', re.search(r"(?m)^NEGATIVES = \(([^)]*)\)", script.read_text()).group(1))
+    assert len(names) == 9, names                    # design s10 row 1: the nine negatives
+    for n in names:
+        r = subprocess.run([sys.executable, "-B", str(script), "--negative", n], capture_output=True, text=True)
+        assert r.returncode == 0 and "SEEN TO FAIL AS STATED" in r.stdout, f"check_ax_mesh.py --negative {n} exit {r.returncode}: {(r.stdout + r.stderr)[-300:]}"
+    for label, old, new, neg in (("the wedge-plane tolerance opened to 1.0 m", "PLANE_TOL_M = 1e-9", "PLANE_TOL_M = 1.0", "n1_y_only"), ("the n_x bound opened to 1.0", "AX_NX_MAX = 1e-8", "AX_NX_MAX = 1.0", "n7a_rotated_1e6")):
+        with tempfile.TemporaryDirectory(prefix="am2020-axmesh-") as tmp:
+            case = _ax_scratch(Path(tmp))
+            p = case / "scripts" / "ax_mesh.py"
+            assert p.read_text().count(old) == 1, old
+            p.write_text(p.read_text().replace(old, new))
+            r = subprocess.run([sys.executable, "-B", str(Path(tmp) / "scripts" / "check_ax_mesh.py"), "--negative", neg], capture_output=True, text=True)
+            assert r.returncode == 1 and "NOT AS STATED" in r.stdout, f"{label}: the validator must stop failing {neg} (exit 1, NOT AS STATED), got exit {r.returncode}: {(r.stdout + r.stderr)[-300:]}"
+    print(f"   ax mesh: check_ax_mesh.py exit 0; its {len(names)} negatives each seen to fail as stated ({', '.join(names)}); with PLANE_TOL_M or AX_NX_MAX opened the validator no longer fails n1_y_only / n7a_rotated_1e6")
+
+
+def ax_expectation_defects(controls: dict, design_text: str) -> list:
+    """AX_STEADY against the pre-registration it must carry: every non-blank line of the design's section 11 (from the line after '### 11.1' to the line before '## 12.') inside its `expectation`, the
+    failing-run and source keys non-empty, and the series' children in order. [] = as designed."""
+    lines = design_text.split("\n")
+    a = next(i for i, ln in enumerate(lines) if ln.startswith("### 11.1")) + 1
+    b = next(i for i, ln in enumerate(lines) if ln.startswith("## 12."))
+    kids = [c for c in controls["children"] if c.get("series") == "ax_ret"]
+    defects = []
+    if [c["child_id"] for c in kids] != [AX_CHILD]:
+        defects.append(f"the ax_ret children are {[c['child_id'] for c in kids]}, release 1 carries [{AX_CHILD!r}]")
+        return defects
+    c = kids[0]
+    e = c.get("expectation") or ""
+    for n in range(a, b):
+        line = lines[n].strip()
+        if line and line not in e:
+            defects.append(f"{AX_CHILD}: expectation does not hold design line {n + 1} verbatim ({line[:50]!r}...)")
+    for key in ("_what_a_failing_run_looks_like", "_every_number_and_its_source", "role"):
+        if not c.get(key):
+            defects.append(f"{AX_CHILD}: {key} is empty")
+    return defects
+
+
+def _ax_expect_section() -> None:
+    import copy
+    controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
+    design = S262_REPO / AX_DESIGN
+    assert design.is_file(), f"the design is absent: {design}"
+    text = design.read_text()
+    base = ax_expectation_defects(controls, text)
+    assert base == [], base
+    lines = text.split("\n")
+    a = next(i for i, ln in enumerate(lines) if ln.startswith("### 11.1")) + 1
+    b = next(i for i, ln in enumerate(lines) if ln.startswith("## 12."))
+    assert b - a >= 40 and sum(1 for ln in lines[a:b] if ln.strip()) >= 35, (a, b)
+    print(f"   ax expect: AX_STEADY holds design lines {a + 1}-{b} (section 11, {sum(1 for ln in lines[a:b] if ln.strip())} non-blank lines) verbatim, and the failing-run, source and role keys")
+
+    def edit(fn):
+        c = copy.deepcopy(controls)
+        fn(next(x for x in c["children"] if x["child_id"] == AX_CHILD))
+        return c
+    first = next(n for n in range(a, b) if lines[n].startswith("**Mesh verdicts"))
+    conv = next(n for n in range(a, b) if lines[n].startswith("| converged |"))
+    table = next(n for n in range(a, b) if lines[n].startswith("| mass |"))
+    for label, c, why in (
+            ("the mesh-verdict paragraph removed", edit(lambda x: x.update(expectation=x["expectation"].replace(lines[first].strip(), ""))), f"expectation does not hold design line {first + 1}"),
+            ("the mass row of the flow table removed", edit(lambda x: x.update(expectation=x["expectation"].replace(lines[table].strip(), ""))), f"expectation does not hold design line {table + 1}"),
+            ("one word altered in the mass row (1e-4 -> 1e-3)", edit(lambda x: x.update(expectation=x["expectation"].replace(lines[table].strip(), lines[table].strip().replace("**1e-4**", "**1e-3**", 1)))), f"expectation does not hold design line {table + 1}"),
+            ("one word altered in the converged row (p_in settled < 1e-5 -> 1e-4)", edit(lambda x: x.update(expectation=x["expectation"].replace(lines[conv].strip(), lines[conv].strip().replace("< 1e-5", "< 1e-4", 1)))), f"expectation does not hold design line {conv + 1}"),
+            ("the failing-run key emptied", edit(lambda x: x.update(_what_a_failing_run_looks_like="")), "_what_a_failing_run_looks_like is empty"),
+            ("the source key removed", edit(lambda x: x.pop("_every_number_and_its_source")), "_every_number_and_its_source is empty"),
+            ("AX_STEADY removed", (lambda c: (c.update(children=[x for x in c["children"] if x["child_id"] != AX_CHILD]), c)[1])(copy.deepcopy(controls)), "the ax_ret children are")):
+        d = ax_expectation_defects(c, text)
+        assert any(why in x for x in d), (label, d)
+        print(f"   ax expect: refused, {label}: {d[0][:90]}")
+
+
+def _ax_batch_section() -> None:
+    import importlib.util
+    sp = importlib.util.spec_from_file_location("nbsel_ax", S262_REPO / "scripts" / "check_notebook_batch_selector.py")
+    nbsel = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(nbsel)
+    nbp = S262_REPO / "notebooks" / "AM2020_main_case_colab.ipynb"
+    batch, batches = nbsel.parse(nbsel.source_of(nbp))
+    assert 93 in batches and 92 in batches and 91 in batches and 87 in batches, sorted(batches)[-6:]       # BATCH 93 (AX_STEADY) is read by its number; 91 and 92 stay launchable
+    assert batches[93].split() == [AX_CHILD], batches[93]
+    names = nbsel.notebook_names(nbsel.launch_cell(nbp))
+    assert names["LAUNCHES"][93] == {1: (AX_CHILD, 2.0)}, names["LAUNCHES"][93]            # hours 2.0 = the child's wall budget (steady.wall_budget_h)
+    assert 93 in names["ONE_CORE_BATCHES"] and names["LAUNCH_CONCURRENCY"][93] == 1, "BATCH 93 must run on the 1-core runtime at concurrency 1"
+    launch_filters_generate(nbsel, 93, filtered_generation)
+    records = nbsel.check_launches(nbsel.launch_cell(nbp), CASE / "constant" / "mainCaseControls.json", 72)
+    by = {(r["launch"], r.get("variant", "cold")): r for r in records if r["batch"] == 93}
+    assert sorted(by) == [(1, "cold")], sorted(by)                                          # a cold single launch: no restart variant, no seed
+    rec = by[(1, "cold")]
+    a = rec["argv"]
+    assert rec["children"] == [AX_CHILD] and a[a.index("--only") + 1].split() == [AX_CHILD], (rec["children"], a)
+    assert "--mkl-cbwr" not in a and a[a.index("--mkl-threads") + 1] == "1" and rec["library_passed"] == [], a
+    assert not any(f in a for f in ("--seed-from", "--restart-from", "--baseline-solver", "--s22-solver", "--p2prime-solver", "--s26-solver")), a
+    printed = " ".join(rec["printed"])
+    for token in ("BEFORE foamRun", "at most 20,000 SIMPLE iterations", "log.axMeshGate", "gate1.json", "ONE launch on the 1-core runtime"):
+        assert token in printed, f"BATCH 93 does not print {token!r}"
+    r = subprocess.run([sys.executable, "-B", str(ROOT_SCRIPTS_S26 / "check_notebook_batch_selector.py"), "--self-test"], capture_output=True, text=True)
+    assert r.returncode == 0 and "notebook batch selector self-test OK" in r.stdout, f"the selector's self-test exit {r.returncode}: {(r.stdout + r.stderr)[-300:]}"
+    refused = [ln for ln in r.stdout.splitlines() if ln.strip().startswith("refused: BATCH 93") or "ax_ret child" in ln]
+    assert len(refused) >= 13, f"the selector's self-test names {len(refused)} BATCH 93 refusals, expected at least 13: {refused}"
+    for reason in ("BATCH 93 is a COLD start", "SEED_FROM is read only by", "has launches [1]", "ONE child on the 1-core runtime", "lacks it", "hours 3.0 is not the child's wall budget",
+                   "the series ax_ret has the one child AX_STEADY", "does not print 'at most 15,000 SIMPLE iterations'", "does not print 'BEFORE foamRun'", "a second ax_ret child"):
+        assert any(reason in ln for ln in refused), f"the selector's self-test has no BATCH 93 refusal for {reason!r}"
+    print(f"   ax batch: BATCH 93 = {{1: {AX_CHILD} 2.0 h}} on the 1-core runtime, cold (no seed, no restart), argv --mkl-threads 1 --only {AX_CHILD}; the launch filter generates; the selector's self-test exit 0 with {len(refused)} BATCH 93 refusals "
+          "(restart, seed, launch 2, concurrency 2, out of ONE_CORE_BATCHES, hours 3.0, a planar child, a changed cap, the gate sentence, a second ax_ret child) each named")
+
+
+def ax_allrun_defects(text: str) -> list:
+    """Allrun's ax branches, read as TEXT (comment lines dropped): taper after blockMesh and before checkMesh, the mesh gate after checkMesh, each keyed on constant/axGate.json and each a setup failure on exit,
+    the steady detection, the initialiser refusal. [] = as built (report 14: the 'taper + gate removed' state runs the solver on the straight wedge, exit 0)."""
+    code = "\n".join(ln for ln in text.split("\n") if not ln.lstrip().startswith("#"))
+    d = []
+
+    def at(pat):
+        m = re.search(pat, code)
+        return m.start() if m else -1
+    i_bm, i_cm = at(r"blockMesh > log\.blockMesh"), at(r"checkMesh > log\.checkMesh")
+    block = lambda script: re.search(r'if \[ "\$setup_code" -eq 0 \] && \[ -f "\$case/constant/axGate\.json" \]; then\n\s*\( cd "\$case" && python3 "\$gate/scripts/' + script + r'\.py" [^\n]*\) \|\| setup_code=\$\?\n\s*fi', code)
+    tp, gt = block("ax_taper"), block("ax_mesh_gate")
+    if min(i_bm, i_cm) < 0:
+        d.append("blockMesh or checkMesh line not found")
+    if tp is None:
+        d.append("no ax_taper.py branch keyed on constant/axGate.json that sets setup_code on failure (the solver would run on the straight wedge)")
+    elif not i_bm < tp.start() < i_cm:
+        d.append("ax_taper.py does not run after blockMesh and before checkMesh")
+    if gt is None:
+        d.append("no ax_mesh_gate.py branch keyed on constant/axGate.json that sets setup_code on failure (a wrong mesh would reach foamRun)")
+    elif not gt.start() > i_cm:
+        d.append("ax_mesh_gate.py does not run after checkMesh (it reads log.checkMesh)")
+    if not re.search(r"""grep -q '"ax_role": "steady"' "\$case/child\.json"[^\n]*; then mm_steady=1; fi""", code):
+        d.append('the steady detection does not read "ax_role": "steady" (the ax child would get the clot initialiser)')
+    if not re.search(r'if \[ -f "\$case/constant/axGate\.json" \]; then\n\s*case_initialiser="\$gate/scripts/ax_initialise\.py"\n\s*if \[ ! -f "\$case_initialiser" \]; then\n\s*echo [^\n]*\n\s*setup_code=4\n\s*fi\n', code):
+        d.append("no initialiser branch for a child with constant/axGate.json that refuses a missing ax_initialise.py (setup_code=4)")
+    return d
+
+
+def _ax_runner_section() -> None:
+    allrun = (CASE / "Allrun").read_text()
+    base = ax_allrun_defects(allrun)
+    assert base == [], base
+
+    def cut(pat, n=1):
+        assert len(re.findall(pat, allrun)) == n, pat
+        return re.sub(pat, "", allrun)
+    taper = re.search(r'    if \[ "\$setup_code" -eq 0 \] && \[ -f "\$case/constant/axGate\.json" \]; then\n[^\n]*ax_taper\.py[^\n]*\n    fi\n', allrun)
+    assert taper
+    cm = "    [ \"$setup_code\" -eq 0 ] && ( cd \"$case\" && checkMesh > log.checkMesh 2>&1 ) || setup_code=$?\n"
+    assert allrun.count(cm) == 1
+    for label, text, why in (
+            ("the taper branch removed", allrun.replace(taper.group(0), ""), "no ax_taper.py branch"),
+            ("the taper moved after checkMesh", allrun.replace(taper.group(0), "").replace(cm, cm + taper.group(0)), "ax_taper.py does not run after blockMesh and before checkMesh"),
+            ("the taper's failure not a setup failure", allrun.replace(taper.group(0), taper.group(0).replace(" || setup_code=$?", "")), "no ax_taper.py branch"),
+            ("the taper not keyed on axGate.json (it would run on every child)", allrun.replace(taper.group(0), taper.group(0).replace('[ -f "$case/constant/axGate.json" ]', "true")), "no ax_taper.py branch"),
+            ("the mesh gate removed", cut(r'    if \[ "\$setup_code" -eq 0 \] && \[ -f "\$case/constant/axGate\.json" \]; then\n[^\n]*ax_mesh_gate\.py[^\n]*\n    fi\n'), "no ax_mesh_gate.py branch"),
+            ("the steady detection removed", cut(r"""    if grep -q '"ax_role": "steady"'[^\n]*\n"""), 'the steady detection does not read "ax_role"'),
+            ("the initialiser refusal removed", allrun.replace("            setup_code=4\n", "            setup_code=0\n"), "no initialiser branch")):
+        assert text != allrun, label
+        got = ax_allrun_defects(text)
+        assert any(why in x for x in got), (label, got)
+        print(f"   ax runner: refused, {label}: {got[0][:90]}")
+    for argv in (("AM2020_planar_mural_detachment",), ("--self-test",)):
+        r = subprocess.run([sys.executable, "-B", str(ROOT_SCRIPTS_S26 / "check_runner_staging.py"), *argv], capture_output=True, text=True)
+        assert r.returncode == 0, f"check_runner_staging.py {' '.join(argv)} exit {r.returncode}: {(r.stdout + r.stderr)[-400:]}"
+    print("   ax runner: Allrun's ax branches as built (taper after blockMesh and before checkMesh, gate after checkMesh, each keyed on axGate.json and a setup failure on exit, the steady detection, the initialiser refusal); "
+          "check_runner_staging.py exit 0, and its --self-test exit 0")
+
+
+AX_SCORER_MUTANTS = {'tol_dpdx_5pct': ('"dpdx_rel": 0.01,', '"dpdx_rel": 0.05,', ['neg_dpdx_plus_1p5', 'edges_dpdx']), 'nan_passes': ('ok = bool(lo <= x <= hi)', 'ok = not (x < lo or x > hi)', ['neg_no_inflow', 'drop_bracket']), 'mass_sign_ignored': ('ok = bool(m["mass_rel"] <= pin["mass_rel"] and m["flux_signs_opposite"])', 'ok = bool(m["mass_rel"] <= pin["mass_rel"])', ['neg_mass_same_sign']), 'gate_absent_is_pass': ('"verdict": "INCOMPLETE", "why": "postProcessing/axGate/gate1.json is absent', '"verdict": "PASS", "why": "postProcessing/axGate/gate1.json is absent', ['file_neg_gate_absent']), 'matched_time_dropped': ('elif not math.isclose(last[0], t_last, rel_tol=1e-9, abs_tol=1e-9):', 'elif False:', ['file_neg_stale_fields']), 'route_swapped': ('    if is_ax_child(spec):      # BEFORE is_y_mm_child: an ax child is never read as a Y child\n', '    if False:\n', ['route_before_y_mm']), 'clot_role_scored': ('if role not in AX_ROLES_SCORED:', 'if role not in AX_ROLES:', ['route_clot_roles_refused', 'file_neg_role']), 'drop_bracket_wide': ('"drop_lo_pa": 0.85 * 302.9, "drop_hi_pa": 1.15 * 397.3,', '"drop_lo_pa": 0.0, "drop_hi_pa": 1e9,', ['drop_bracket', 'file_neg_drop', 'pins_derived'])}
+
+
+def _ax_scoring_section() -> None:
+    r = subprocess.run([sys.executable, "-B", str(ROOT_SCRIPTS_S26 / "check_ax_scoring.py")], capture_output=True, text=True)
+    m = re.search(r"check_ax_scoring: (\d+)/(\d+) scenarios behave as stated", r.stdout)
+    assert r.returncode == 0 and m and m.group(1) == m.group(2) and int(m.group(2)) >= 35, f"check_ax_scoring.py exit {r.returncode}: {(r.stdout + r.stderr)[-400:]}"
+    print(f"   ax scoring: check_ax_scoring.py exit 0 ({m.group(1)}/{m.group(2)} scenarios: the fixtures that pass, the planted defects that fail)")
+    for name, (old, new, scenarios) in AX_SCORER_MUTANTS.items():
+        with tempfile.TemporaryDirectory(prefix="am2020-axscore-") as tmp:
+            case = _ax_scratch(Path(tmp))
+            p = case / "scripts" / "assess_case.py"
+            t = p.read_text()
+            assert t.count(old) == 1, f"mutant {name}: its anchor {old[:60]!r} occurs {t.count(old)} times in assess_case.py"
+            p.write_text(t.replace(old, new))
+            res = [(s, subprocess.run([sys.executable, "-B", str(Path(tmp) / "scripts" / "check_ax_scoring.py"), "--only", s], capture_output=True, text=True)) for s in scenarios]
+            clean = [s for s, x in res if x.returncode == 1 and (x.stdout.strip().splitlines() or [""])[-1].startswith("FAIL ") and "RAISED" not in x.stdout and "Traceback" not in x.stderr]
+            assert clean, f"scorer mutant {name} SURVIVED: {[(s, x.returncode, (x.stdout.strip().splitlines() or [x.stderr[-100:]])[-1][:100]) for s, x in res]}"
+        print(f"   ax scoring: mutant {name} killed by {clean[0]} (a clean FAIL line)")
+
+
+def ax_checks(only: str | None = None) -> None:
+    sections = (("units", _ax_units_section), ("mesh", _ax_mesh_section), ("gen", lambda: _ax_neg_section("gen")), ("cap", lambda: _ax_neg_section("cap")), ("expect", _ax_expect_section),
+                ("batch", _ax_batch_section), ("runner", _ax_runner_section), ("scoring", _ax_scoring_section))
+    if only in _ax_negatives():
+        print(f"   ax negative {only}: refused as stated: ...{ax_negative(only)[-80:]}")
+        return
+    ran = 0
+    for name, fn in sections:
+        if only is not None and only != name:
+            continue
+        fn()
+        ran += 1
+    assert ran, f"no ax section named {only!r}"
+
+
+# ---- AX_SOLVER_GATE (design section 1 and section 10 row 0): the clot solver refuses a wedge mesh at THREE sites; a clot role may be admitted only when all three are lifted ----
+# The gate keys on the three statements, by their text and not by line number (the design's L2689 / L14626 / L14635 were re-read on 2026-11-20: site 1 is still L2689, sites 2 and 3 moved to L14988 / L14997 with S34's
+# insertions), on comment-stripped text, in the patch loop that holds them:
+#   site 1  `mesh.nSolutionD() != 2` (a FatalError on any mesh that is not planar 2-D): admitted state = the literal ABSENT and S35 R1's clause `mesh.nGeometricD() == 2` PRESENT
+#   site 2  `!isA<fixedValueFvPatchScalarField>(pp)` (a p patch that is neither fixedValue nor zeroGradient is a FatalError; a wedge p is neither): admitted = a wedge token (`wedgeFvPatch` or `type() == "wedge"`) in the
+#           patch loop at or before THIS statement, or the statement absent
+#   site 3  `Up.assignable() &&` (an assignable U that is not zeroGradient / pressureInletOutletVelocity is a FatalError; a wedge U is assignable): the same; site 2's own statement is blanked from site 3's window, so
+#           a guard written inside site 2's condition does not lift site 3
+#   marker  S35's `s35WedgeStressDev` (its log token) and `wedgeR3Coefficient` (its kernel function) both present
+# shortcut: it reads a TOKEN in the loop, not the control flow (a wedge guard that is declared and never used passes); S35's kernel tests own the semantics, this gate owns "the refusals are not still there".
+# Two states are failures: a clot role admitted while a site still refuses or the marker is absent; NO clot role admitted while all three sites are lifted (the solver admits the wedge and the generator still refuses
+# every clot child: release 2's commit widens AX_ROLES_ADMITTED in the same commit as the S35 source). A site-1 statement that is neither the refusal nor the clause is a lost anchor: a failure in both states.
+AX_SITE1 = re.compile(r"mesh\s*\.\s*nSolutionD\s*\(\s*\)\s*!=\s*2")
+AX_SITE1_CLAUSE = re.compile(r"mesh\s*\.\s*nGeometricD\s*\(\s*\)\s*==\s*2")
+AX_SITE2 = re.compile(r"!\s*isA<\s*fixedValueFvPatchScalarField\s*>\s*\(\s*pp\s*\)")
+AX_SITE3 = re.compile(r"\bUp\s*\.\s*assignable\s*\(\s*\)\s*&&")
+AX_WEDGE_TOKEN = re.compile(r'wedgeFvPatch|type\s*\(\s*\)\s*==\s*"wedge"')
+AX_PATCH_LOOP = re.compile(r"forAll\s*\(\s*mesh\s*\.\s*boundary\s*\(\s*\)\s*,\s*patchi\s*\)")
+AX_EXIT = re.compile(r"exit\s*\(\s*FatalError\s*\)")
+AX_MARKERS = ("s35WedgeStressDev", "wedgeR3Coefficient")
+
+
+def ax_strip_comments(src: str) -> str:
+    """Comments blanked, string literals kept, every offset and every newline preserved (a line number read from the result is the file's)."""
+    return re.sub(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/', lambda m: m.group(0) if m.group(0)[0] == '"' else re.sub(r"[^\n]", " ", m.group(0)), src, flags=re.S)
+
+
+def ax_solver_sites(src: str) -> dict:
+    """site number -> {state: refuses | fixed | lost, line}, and 'markers' -> the tokens present."""
+    flat = ax_strip_comments(src)
+    line = lambda i: flat.count("\n", 0, i) + 1
+    sites = {}
+    m1 = AX_SITE1.search(flat)
+    if m1:
+        sites[1] = {"state": "refuses", "line": line(m1.start())}
+    else:
+        c = AX_SITE1_CLAUSE.search(flat)
+        sites[1] = {"state": "fixed", "line": line(c.start())} if c else {"state": "lost", "line": 0}
+
+    def span(m):
+        """the whole statement: from the `if` that owns the match (a guard written inside its condition precedes the match) to the statement's `exit(FatalError)`"""
+        e = AX_EXIT.search(flat, m.start())
+        ifs = [x.start() for x in re.finditer(r"\bif\b", flat[max(0, m.start() - 400):m.start()])]
+        return (max(0, m.start() - 400) + ifs[-1] if ifs else m.start()), (e.end() if e else len(flat))
+    s2 = [(m, span(m)) for m in AX_SITE2.finditer(flat)]
+    s3 = [(m, span(m)) for m in AX_SITE3.finditer(flat)]
+    for n, hits in ((2, s2), (3, s3)):
+        state, ln = "fixed", 0
+        for m, (a, b) in hits:
+            loops = [x.start() for x in AX_PATCH_LOOP.finditer(flat, 0, a)]
+            win = flat[loops[-1]:b] if loops else ""
+            if n == 3:                                   # site 2's own statement is not a guard for site 3
+                for m2, (a2, b2) in s2:
+                    if loops and loops[-1] <= a2 and b2 <= a:
+                        win = win[:a2 - loops[-1]] + " " * (b2 - a2) + win[b2 - loops[-1]:]
+            if not AX_WEDGE_TOKEN.search(win):
+                state, ln = "refuses", line(a)
+                break
+            ln = line(a)
+        sites[n] = {"state": state, "line": ln}
+    sites["markers"] = [t for t in AX_MARKERS if t in flat]
+    return sites
+
+
+def ax_solver_gate_defects(src: str, admitted: tuple) -> list:
+    """[(tag, message)]: [] = the solver and the generator agree. `admitted` = create_cases.AX_ROLES_ADMITTED."""
+    s = ax_solver_sites(src)
+    clot = [r for r in admitted if r != "steady"]
+    d = []
+    if s[1]["state"] == "lost":
+        d.append(("site1", "site 1 has neither `mesh.nSolutionD() != 2` nor S35 R1's `mesh.nGeometricD() == 2`: the anchor is lost (the refusal was removed or rewritten, extend the gate)"))
+    if clot:
+        for n in (1, 2, 3):
+            if s[n]["state"] == "refuses":
+                d.append((f"site{n}", f"site {n} (L{s[n]['line']}) still refuses a wedge mesh while the clot roles {clot} are admitted"))
+        for t in AX_MARKERS:
+            if t not in s["markers"]:
+                d.append(("marker", f"S35's marker {t} is absent from the solver while the clot roles {clot} are admitted"))
+    elif all(s[n]["state"] == "fixed" for n in (1, 2, 3)):
+        d.append(("stale", "the solver lifts all three wedge refusals but AX_ROLES_ADMITTED admits no clot role: widen it in the same commit as the S35 source (design section 1)"))
+    return d
+
+
+AX_SITE1_TODAY = r'''        if (mesh.nSolutionD() != 2 || mesh.solutionD()[vector::Z] != -1)
+        {
+            FatalErrorInFunction
+                << "momentumPressureCoupling blockCoupled solves the 2-D (x, "
+                << "y) block, z empty; this mesh has " << mesh.nSolutionD()
+                << " solution directions (S19 section 2)." << exit(FatalError);
+        }
+'''
+AX_LOOP_TODAY = r'''    forAll(mesh.boundary(), patchi)
+    {
+        const fvPatch& fp = mesh.boundary()[patchi];
+        if (!fp.size())
+        {
+            continue;
+        }
+        const fvPatchScalarField& pp = p.boundaryField()[patchi];
+        const fvPatchVectorField& Up = U.boundaryField()[patchi];
+        const fvPatchVectorField& Vsp = Vs_.boundaryField()[patchi];
+        if (fp.coupled())
+        {
+            FatalErrorInFunction
+                << "momentumPressureCoupling blockCoupled: patch "
+                << fp.name() << " is coupled; the block is serial over this "
+                << "series' patches (S19 section 2)." << exit(FatalError);
+        }
+        // Any fixedValue-derived p (fanPressure included) has fixedValue's coefficients, which are all the block reads.
+        if (!isA<fixedValueFvPatchScalarField>(pp) && pp.type() != "zeroGradient")
+        {
+            FatalErrorInFunction
+                << "momentumPressureCoupling blockCoupled: p on patch "
+                << fp.name() << " is " << pp.type() << "; the block's "
+                << "continuity face takes p derived from fixedValue, or "
+                << "zeroGradient p, only (S19 section 2 boundary table)."
+                << exit(FatalError);
+        }
+        if
+        (
+            Up.assignable()
+         && (
+                (
+                    Up.type() != "zeroGradient"
+                 && Up.type() != "pressureInletOutletVelocity"
+                )
+             || Vsp.type() != "zeroGradient"
+            )
+        )
+        {
+            FatalErrorInFunction
+                << "momentumPressureCoupling blockCoupled: open patch "
+                << fp.name() << " has U " << Up.type() << " and Vs "
+                << Vsp.type() << "; its continuity face takes U and Vs from "
+                << "the interior (zeroGradient or pressureInletOutletVelocity "
+                << "U, zeroGradient Vs; S19 section 2 boundary table)."
+                << exit(FatalError);
+        }
+        forAll(fp, facei)
+        {
+            bPatch.push_back(patchi);
+            bFace.push_back(facei);
+        }
+    }
+'''
+
+
+def ax_solver_fixtures() -> dict:
+    """name -> (source, admitted, expected tags). The sources are TODAY's text of the three sites (.C L2689-2695 and the patch loop L14970-15022, copied verbatim on 2026-11-20, before S35) with single-site
+    edits, so the fixtures do not move when the live .C does; the live file is judged on its own by ax_solver_gate_checks."""
+    admitted = ("steady", "gate", "seed", "rest", "lt")
+    steady = ("steady",)
+
+    def sub(text, old, new):
+        assert text.count(old) == 1, f"fixture anchor {old[:50]!r} occurs {text.count(old)} times"
+        return text.replace(old, new)
+    site1_old = "if (mesh.nSolutionD() != 2 || mesh.solutionD()[vector::Z] != -1)"
+    site1_new = "if (!(mesh.nGeometricD() == 2 && mesh.geometricD()[vector::Z] == -1))"
+    cond2_old = 'if (!isA<fixedValueFvPatchScalarField>(pp) && pp.type() != "zeroGradient")'
+    cond2_new = 'if (!isA<wedgeFvPatch>(fp) && !isA<fixedValueFvPatchScalarField>(pp) && pp.type() != "zeroGradient")'
+    cond3_old = "            Up.assignable()\n         && ("
+    cond3_new = "            !isA<wedgeFvPatch>(fp)\n         && Up.assignable()\n         && ("
+    marker = '    Info << "s35WedgeStressDev " << 0 << endl;\n    const scalar a35 = blockCoupled::wedgeR3Coefficient(1.0, 1.0, 1.0);\n'
+
+    site1_lifted = sub(AX_SITE1_TODAY, site1_old, site1_new)
+
+    def make(s1, loop, mark):
+        return "void setup()\n{\n" + (site1_lifted if s1 else AX_SITE1_TODAY) + "\n}\n\nvoid block()\n{\n" + loop + "\n" + (marker if mark else "") + "}\n"
+    loop2 = sub(AX_LOOP_TODAY, cond2_old, cond2_new)
+    loop3 = sub(AX_LOOP_TODAY, cond3_old, cond3_new)
+    loop23 = sub(loop2, cond3_old, cond3_new)
+    guard = "        const bool wedgeF = isA<wedgeFvPatch>(fp);\n"
+    top = "        const fvPatch& fp = mesh.boundary()[patchi];\n"
+    loop_top = sub(AX_LOOP_TODAY, top, top + guard)                      # S35's form: a loop-level declaration above both sites
+    loop_none = re.sub(r"        if\n        \(\n            Up\.assignable\(\)[\s\S]*?exit\(FatalError\);\n        \}\n", "", sub(AX_LOOP_TODAY, cond2_old, "if (false)"), count=1)
+    assert loop_none != AX_LOOP_TODAY and "Up.assignable()" not in loop_none
+    comment_only = sub(AX_LOOP_TODAY, top, top + "        // const bool wedgeF = isA<wedgeFvPatch>(fp);   (S35 will add this)\n")
+    return {
+        "today_admitted": (make(False, AX_LOOP_TODAY, False), admitted, {"site1", "site2", "site3", "marker"}),
+        "only_site1_lifted": (make(True, AX_LOOP_TODAY, False), admitted, {"site2", "site3", "marker"}),
+        "only_site2_lifted": (make(False, loop2, False), admitted, {"site1", "site3", "marker"}),
+        "only_site3_lifted": (make(False, loop3, False), admitted, {"site1", "site2", "marker"}),
+        "all_three_lifted_no_marker": (make(True, loop23, False), admitted, {"marker"}),
+        "markers_only": (make(False, AX_LOOP_TODAY, True), admitted, {"site1", "site2", "site3"}),
+        "wedge_token_in_a_comment_only": (make(True, comment_only, True), admitted, {"site2", "site3"}),
+        "site1_anchor_lost": (make(False, loop_top, True).replace(AX_SITE1_TODAY, ""), admitted, {"site1"}),
+        "all_lifted_but_not_admitted": (make(True, loop_top, True), steady, {"stale"}),
+        "today_not_admitted_PASSES": (make(False, AX_LOOP_TODAY, False), steady, set()),
+        "all_three_lifted_PASSES": (make(True, loop_top, True), admitted, set()),
+        "sites_2_and_3_in_the_condition_PASSES": (make(True, loop23, True), admitted, set()),
+        "sites_2_and_3_absent_PASSES": (make(True, loop_none, True), admitted, set()),
+    }
+
+
+def ax_solver_gate_checks(only: str | None = None) -> None:
+    assert S23_SOLVER_C.is_file(), f"the solver source is absent: {S23_SOLVER_C}"
+    live = S23_SOLVER_C.read_text()
+    cc = _s26b_load("create_cases_ax_gate", AX_SCRIPTS / "create_cases.py")
+    admitted = tuple(cc.AX_ROLES_ADMITTED)
+    sites = ax_solver_sites(live)
+    got = ax_solver_gate_defects(live, admitted)
+    assert got == [], f"the live solver and AX_ROLES_ADMITTED = {admitted} disagree: {got}"
+    flat = lambda t: re.sub(r"\s+", "", t)
+    if all(sites[n]["state"] == "refuses" for n in (1, 2, 3)):              # today's solver: the fixtures must be faithful to it, verbatim
+        assert flat(AX_SITE1_TODAY) in flat(live) and flat(AX_LOOP_TODAY) in flat(live), "the fixtures' text is no longer today's solver text: the three sites changed in part (re-read them and extend the table)"
+    print(f"   ax_solver_gate: the live .C: site 1 {sites[1]['state']} (L{sites[1]['line']}), site 2 {sites[2]['state']} (L{sites[2]['line']}), site 3 {sites[3]['state']} (L{sites[3]['line']}), markers {sites['markers']}; "
+          f"AX_ROLES_ADMITTED = {admitted}: no defect")
+    ran = 0
+    for name, (src, adm, want) in ax_solver_fixtures().items():
+        if only is not None and only != name:
+            continue
+        tags = {t for t, _m in ax_solver_gate_defects(src, adm)}
+        assert tags == want, f"fixture {name}: the gate reports {sorted(tags)}, expected {sorted(want)}: {ax_solver_gate_defects(src, adm)}"
+        print(f"   ax_solver_gate: {name}: {'PASSES' if not want else 'FAILS on ' + ', '.join(sorted(want))}, as stated")
+        ran += 1
+    assert ran, f"no ax_solver_gate fixture named {only!r}"
+    if only in (None, "only_site1_lifted"):
+        # the rev. 1 gate keyed on site 1 alone would PASS this fixture (the one that is missing sites 2 and 3): the fixture is what makes the three-site key necessary
+        src, adm, _w = ax_solver_fixtures()["only_site1_lifted"]
+        assert [x for x in ax_solver_gate_defects(src, adm) if x[0] == "site1"] == [], "the site-1-only fixture trips site 1: it no longer shows the rev. 1 gap"
+        print("   ax_solver_gate: the site-1-only fixture is clean on site 1 (the rev. 1 key would pass it) and fails on sites 2 and 3 (the three-site key)")
 
 
 def filtered_generation(filt, mutate_controls=None, patch_generator=None, inspect=None):
@@ -8152,7 +8782,7 @@ S21_GENERATOR_NEGATIVES = (
 # Y_MCA (case-engineer 05/07, design 2026-11-12-case-y-mca-stiff-clot.md): + MCA_STEADY, MCA_GATE, MCA_S29 (series y_mca): 74 + 3 = 77 ("generated 77 main-case children").
 # Y_MCU (docket 20261112-1500 case-engineer 05): + MCU_STEADY, MCU_GATE, MCU_S29 (series y_mcu): 77 + 3 = 80.
 # S32 restart probes (docket 20261116-2150-case-s32-restart-probes): + MCA_RS_A, MCA_RS_B (series y_mca): 80 + 2 = 82.
-KEPT_CHILDREN = 90      # the fixed-dt probe (BATCH 92, series y_mca): + FD_W, FD_8, FD_7, FD_6 (86 before them); S33: + MCA_NT (the no-tearing clot, series y_mca; 82 before it); the flat-fork tip-tear series (BATCH 91): + MCA_TT_S29_R18, MCA_TT_S36_R155, MCA_TT_S36_R18 (83 before them)
+KEPT_CHILDREN = 91      # the round vessel geometry gate (BATCH 93, series ax_ret, release 1): + AX_STEADY (the stock foamRun child; 90 before it); the fixed-dt probe (BATCH 92, series y_mca): + FD_W, FD_8, FD_7, FD_6 (86 before them); S33: + MCA_NT (the no-tearing clot, series y_mca; 82 before it); the flat-fork tip-tear series (BATCH 91): + MCA_TT_S29_R18, MCA_TT_S36_R155, MCA_TT_S36_R18 (83 before them)
 
 
 def s21_generator_negatives() -> None:
@@ -8450,6 +9080,8 @@ def main() -> int:
     run_direct("s33_tooling_a_h_entry_oi123_and_mca_nt", s33_tooling_checks)
     run_direct("s34_flat_fork_tip_tear_children_refusals_and_batch_91", s34tt_checks)
     run_direct("s34fd_fixed_dt_probe_refusals_and_batch_92", s34fd_checks)
+    run_direct("ax_solver_gate_three_wedge_refusals_marker_and_single_site_fixtures", ax_solver_gate_checks)
+    run_direct("ax_checks_units_mesh_generator_caps_expectation_batch_93_runner_and_scoring", ax_checks)
     run_direct("s27_kernel_tests_e_keys_parse_and_g3_refusals", s27_checks)
 
 
@@ -9324,7 +9956,7 @@ def main() -> int:
         # carries --mkl-threads 1 and NO --mkl-cbwr, design section 12.1), and that filter generates by itself, as the cell hands it to Allrun.
         argvs = nbsel.check_one_core(nbsel.launch_cell(
             Path(__file__).resolve().parents[3] / "notebooks" / "AM2020_main_case_colab.ipynb"), nbsel.CONTROLS)
-        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 90, 91, 92], sorted(argvs)   # 92: the fixed-dt probe; 91: the flat-fork tip-tear series; 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot; 90: the S32 restart probes; 87: the mm-scale Y
+        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 90, 91, 92, 93], sorted(argvs)   # 93: the round vessel's geometry gate AX_STEADY (ax_ret, release 1); 92: the fixed-dt probe; 91: the flat-fork tip-tear series; 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot; 90: the S32 restart probes; 87: the mm-scale Y
         filt = ["P73_G4_r3_40"]
         rc, built, last = _filtered_generation(filt)
         assert rc == 0, f"the 1-core stand-in filter was refused: {last}"

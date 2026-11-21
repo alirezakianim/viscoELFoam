@@ -319,9 +319,12 @@ def classify_fvsolution_stock(path, byp):
 
 
 def is_stock(child):
-    """A stock-solver child: child.json mm_role 'steady' (as check_refused_dictionary_values.py). Narrow on purpose."""
+    """A stock-solver child: child.json mm_role 'steady' (Y_MM) or ax_role 'steady' (AX_RET), as check_refused_dictionary_values.py. Narrow on purpose."""
     f = child / "child.json"
-    return f.is_file() and json.loads(f.read_text()).get("mm_role") == "steady"
+    if not f.is_file():
+        return False
+    spec = json.loads(f.read_text())
+    return spec.get("mm_role") == "steady" or spec.get("ax_role") == "steady"
 
 
 def solver_integer_keys():
@@ -566,9 +569,11 @@ def self_test():
             return 1
         print("  no-op: the unmutated tree passes")
         kids = sorted(p for p in runs.iterdir() if p.is_dir())
+        clot_kids = [k for k in kids if not is_stock(k)]   # the stock steady children (AX_STEADY sorts first) carry no PIMPLE, no phaseClotProperties
+        clot0 = clot_kids[0]
 
         def pick(rel, pattern):
-            for k in kids:
+            for k in clot_kids:
                 if re.search(pattern, (k / rel).read_text()):
                     return k / rel
             raise SystemExit(f"self-test: no child's {rel} matches {pattern!r}; the mutation has no site")
@@ -601,13 +606,13 @@ def self_test():
 
         w35 = runs / "W_35" / "system" / "controlDict"
         if not w35.is_file():
-            w35 = kids[0] / "system" / "controlDict"
+            w35 = clot0 / "system" / "controlDict"
         failed = FAILED_CONTROLDICT.read_text()
         run(w35, lambda t: failed, f"the real failed controlDict ({FAILED_CONTROLDICT.name}) as {w35.parent.parent.name}'s",
             "functions/wallBudget/stopTime = '34999.92000000001': not an integer token; type time_t")
         run(w35, lambda t: failed.replace("34999.92000000001", "34999"),
             "the same controlDict with stopTime 34999 (whole seconds)", "", refuse=False)
-        cd = kids[0] / "system" / "controlDict"
+        cd = clot0 / "system" / "controlDict"
         run(cd, sub1(r"^(writePrecision\s+)17;", r"\g<1>17.0;"), "writePrecision 17.0", "writePrecision = '17.0'")
         run(cd, sub1(r"^(timePrecision\s+)(\d+);", r"\g<1>\g<2>.5;"), "timePrecision fractional", "timePrecision")
         run(cd, sub1(r"^(purgeWrite\s+)(\d+);", r"\g<1>\g<2>.0;"), "purgeWrite with a decimal point", "purgeWrite")
@@ -625,7 +630,7 @@ def self_test():
         run(cd, sub1(r"(type\s+stopAtClockTime;)", r"\g<1>\n        executeInterval 2.5;"),
             "a function object's executeInterval 2.5 with no executeControl",
             "executeInterval = '2.5': not an integer token")
-        sol = kids[0] / "system" / "fvSolution"
+        sol = clot0 / "system" / "fvSolution"
         run(sol, sub1(r"(nOuterCorrectors\s+)(\d+);", r"\g<1>\g<2>.0;"), "PIMPLE nOuterCorrectors with a decimal point",
             "nOuterCorrectors")
         run(sol, sub1(r"(nCorrectors\s+)(\d+);", r"\g<1>\g<2>.5;"), "PIMPLE nCorrectors fractional", "PIMPLE/nCorrectors")
@@ -634,7 +639,7 @@ def self_test():
         run(sol, sub1(r"(pRefCell\s+)(\d+);", r"\g<1>\g<2>.5;"), "PIMPLE pRefCell fractional", "pRefCell")
         run(sol, sub1(r"(minIter\s+)(\d+);", r"\g<1>\g<2>.5;"), "a solver's minIter fractional", "/minIter")
         run(sol, sub1(r"(maxIter\s+)(\d+);", r"\g<1>\g<2>.0;"), "a solver's maxIter with a decimal point", "/maxIter")
-        pcp = kids[0] / "constant" / "phaseClotProperties"
+        pcp = clot0 / "constant" / "phaseClotProperties"
         run(pcp, sub1(r"^(beCorrectors\s+)(\d+);", r"\g<1>\g<2>.0;"),
             "phaseClotProperties beCorrectors with a decimal point (solver lookupOrDefault<label>)", "beCorrectors")
         bm = pick("system/blockMeshDict", r"\barc\b")
@@ -672,7 +677,7 @@ def self_test():
             print(f"  mutation {'refused' if ok else 'NOT REFUSED'}: MM_STEADY not marked mm_role steady still needs constant/phaseClotProperties")
             if not ok:
                 missed.append("unmarked steady child")
-            victim = kids[0] / "constant" / "phaseClotProperties"
+            victim = clot0 / "constant" / "phaseClotProperties"
             saved = victim.read_text()
             victim.unlink()
             try:
@@ -684,7 +689,24 @@ def self_test():
                   + (f"\n      {got[0]}" if got else ""))
             if not ok:
                 missed.append("clot child without phaseClotProperties")
-            run(kids[0] / "system" / "fvSolution",
+            # AX_RET's stock steady child: the same rule keys on ax_role; unmarked, it needs phaseClotProperties like a clot child
+            ax = runs / "AX_STEADY"
+            if not (ax / "child.json").is_file():
+                print("  mutation NOT APPLIED: no AX_STEADY child to test the ax stock-solver rule on")
+                missed.append("ax stock child")
+            else:
+                acj = ax / "child.json"
+                saved_acj = acj.read_text()
+                acj.write_text(saved_acj.replace('"ax_role": "steady"', '"ax_role": "gate"'))
+                try:
+                    got = tree_failures(runs, ids, int_keys)
+                finally:
+                    acj.write_text(saved_acj)
+                ok = any("AX_STEADY: constant/phaseClotProperties was not generated" in g for g in got)
+                print(f"  mutation {'refused' if ok else 'NOT REFUSED'}: AX_STEADY not marked ax_role steady still needs constant/phaseClotProperties")
+                if not ok:
+                    missed.append("unmarked ax steady child")
+            run(clot0 / "system" / "fvSolution",
                 lambda t: t.rstrip("\n") + "\n\nSIMPLE\n{\n    residualControl\n    {\n        p 1e-06;\n    }\n}\n",
                 "a clot child with a SIMPLE residualControl (only the stock steady child is classified)", "UNCLASSIFIED")
     finally:

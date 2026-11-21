@@ -69,7 +69,7 @@ def child_facts(d):
     f["ended"] = bool(re.search(r"^End\s*$", t, re.M))
     # a steady child (end_time_s None) is finished only by residualControl: End alone
     # is also what its iteration cap prints
-    steady = spec.get("mm_role") == "steady"
+    steady = spec.get("mm_role") == "steady" or spec.get("ax_role") == "steady"
     f["converged"] = bool(re.search(r"^SIMPLE solution converged in \d+ iterations", t, re.M))
     stack = []
     if "sigHandler" in t:

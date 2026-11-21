@@ -192,7 +192,7 @@ def P_cases_time_scale(f):
 
     def walk(o):
         if isinstance(o, dict):
-            if ("child_id" in o or ("id" in o and "series" not in o)) and o.get("mm_role") != "steady":      # Y_MM's steady child runs the stock solver: no clot dictionary, no timeScale
+            if ("child_id" in o or ("id" in o and "series" not in o)) and o.get("mm_role") != "steady" and o.get("ax_role") != "steady":      # Y_MM's and AX_RET's steady children run the stock solver: no clot dictionary, no timeScale
                 ts = o.get("time_scale")
                 if not (isinstance(ts, (int, float)) and not isinstance(ts, bool) and ts > 0):
                     bad.append(o.get("child_id") or o.get("id"))

@@ -3530,6 +3530,20 @@ def y_wide_batch_refusal(controls: dict) -> dict:
             cap = _wide_child_cap(c, o)
             if b > cap * GIB:
                 raise ValueError(f"{c['child_id']}: writes {b / GIB:.3f} GiB on its schedule at {cells} cells, over the {cap} GiB per-child cap (design BATCH 86 section 6)")
+    for name in AX_SERIES:      # the ax series: its own block through ONE view, its own per-child dispatch (design 2026-11-19-case-ax-retention.md section 10 row 6); y_wide_child_refusal is never called on an ax child
+        series = controls["series"].get(name)
+        if series is None:
+            continue
+        view = ax_wide_view(series)
+        cells = view["y_gate"]["mesh"]["counts"]["nCells"]
+        for c in controls["children"]:
+            if c["series"] != name:
+                continue
+            b = ax_price(c, series, view, cells)
+            prices[c["child_id"]] = b
+            cap = view["y_gate"]["wide"]["output"]["child_cap_gib"]
+            if b > cap * GIB:
+                raise ValueError(f"{c['child_id']}: writes {b / GIB:.3f} GiB on its schedule at {cells} cells, over the {cap} GiB per-child cap (design 2026-11-19-case-ax-retention.md section 10 row 6)")
     return prices
 
 
@@ -3543,6 +3557,18 @@ def y_wide_launch_refusal(controls: dict, prices: dict, selected: list, only: li
             continue
         o = series["y_gate"]["wide"]["output"]
         cells = series["y_gate"]["mesh"]["counts"]["nCells"]
+        ids = [c["child_id"] for c in selected if c["series"] == name]
+        total = sum(prices[i] for i in ids)
+        if total > o["batch_cap_gib"] * GIB:
+            scope = f"the launch set {only} writes" if only else "its children write"
+            raise ValueError(f"series {name}: {scope} {total / GIB:.3f} GiB together at {cells} cells ({len(ids)} children), over the {o['batch_cap_gib']} GiB batch cap "
+                             f"(per launch set: name the launch's children on the command line; with no filter the whole series is priced)")
+    for name in AX_SERIES:      # the same cap, per launch set, on the ax series' own view (the message keeps the form generate_whole_matrix.CAP splits on)
+        series = controls["series"].get(name)
+        if series is None:
+            continue
+        o = ax_wide_view(series)["y_gate"]["wide"]["output"]
+        cells = ax_wide_view(series)["y_gate"]["mesh"]["counts"]["nCells"]
         ids = [c["child_id"] for c in selected if c["series"] == name]
         total = sum(prices[i] for i in ids)
         if total > o["batch_cap_gib"] * GIB:
@@ -3567,6 +3593,14 @@ def y_wide_child_refusal(child: dict, series: dict) -> None:
         y_mm_child_refusal(child, series)       # the inlet is the series' fanPressure: no per-child p_in; the material and the seed are the series'
     elif not _is_number(p_in) or not p_in > 0:
         raise ValueError(f"{cid}: a wide-series child names its drive: inlet_pressure_m2_s2 {p_in!r} must be a positive number (kinematic, m2/s2; the pair differs ONLY here)")
+    wide_schedule_refusal(child, series, stadium=True)
+
+
+def wide_schedule_refusal(child: dict, series: dict, stadium: bool) -> None:
+    """The schedule half of y_wide_child_refusal, MOVED unchanged (wall budget, price_basis, end time, dt keys, the clot_override key test, write_schedule, the interval rule, the end-time rule);
+    `stadium` False skips the clot_override test (the stadium's keys are the Y series': the ax series' schedule half is ax_schedule_refusal)."""
+    cid = child["child_id"]
+    reader = is_fixed_dt_reader(child)
     dry = "stop_after_step" in child
     wh = child.get("wall_budget_h")
     if dry:
@@ -3592,11 +3626,12 @@ def y_wide_child_refusal(child: dict, series: dict) -> None:
     for key in ("delta_t_s", "max_delta_t_s"):
         if key in child and (isinstance(child[key], bool) or not isinstance(child[key], (int, float)) or not 0 < child[key] <= series[key]):
             raise ValueError(f"{cid}: {key} {child[key]!r} must be a positive number not above the series' {series[key]!r}")
-    sc = child.get("clot_override", {})
-    import y_plug
-    inert = [k for k in sc if k not in y_plug.STADIUM_KEYS and not k.startswith("_")]
-    if inert:
-        raise ValueError(f"{cid}: clot_override holds {inert}, which the stadium never reads (silently inert); it reads exactly {list(y_plug.STADIUM_KEYS)}")
+    if stadium:
+        sc = child.get("clot_override", {})
+        import y_plug
+        inert = [k for k in sc if k not in y_plug.STADIUM_KEYS and not k.startswith("_")]
+        if inert:
+            raise ValueError(f"{cid}: clot_override holds {inert}, which the stadium never reads (silently inert); it reads exactly {list(y_plug.STADIUM_KEYS)}")
     # THE WRITE SCHEDULE and the interval rule on the child's own inputs (the WRITTEN controlDict is checked again, y_wide_controldict_apply).
     dtm = float(child.get("max_delta_t_s", series["max_delta_t_s"]))
     wi = child.get("write_interval_s", series["write_interval_s"])
@@ -4194,7 +4229,12 @@ def y_mm_steady_child_refusal(child: dict, series: dict) -> None:
     miss = sorted(k for k in Y_MM_STEADY_KEYS if k not in child)
     if stray or miss or child["mm_role"] != "steady":
         raise ValueError(f"{cid}: the steady child holds exactly {list(Y_MM_STEADY_KEYS)} (stray {stray}, missing {miss}): a stock solver reads none of the clot keys, so any other key would be silently inert")
-    s = child["steady"]
+    steady_block_refusal(cid, child["steady"])
+
+
+def steady_block_refusal(cid: str, s: dict) -> None:
+    """The `steady` block of a stock-solver child (y_mm.STEADY_KEYS), MOVED unchanged out of y_mm_steady_child_refusal so that the ax_ret steady child is held to the same values."""
+    import y_mm
     have = sorted(k for k in s if not k.startswith("_"))
     if have != sorted(y_mm.STEADY_KEYS):
         raise ValueError(f"{cid}: steady holds {have}, it must hold exactly {sorted(y_mm.STEADY_KEYS)}")
@@ -4336,6 +4376,270 @@ def y_wide_plane_flux_objects(ext: dict) -> str:
     return s
 
 
+# =====================================================================================================================================================
+# THE AX_RET SERIES (design research/designs/2026-11-19-case-ax-retention.md rev. 3, Route B: a round vessel as a 5 degree wedge; DECISIONS D4, 2026-11-19 17:11, approved by Alireza).
+# RELEASE 1 ONLY: one stock-solver child, AX_STEADY (`ax_role` "steady": foamRun incompressibleFluid, steadyState SIMPLE, a Poiseuille inlet), on the wedge mesh of scripts/ax_mesh.py
+# (system/blockMeshDict and constant/axGate.json are WRITTEN from the series' `ax_gate` keys; Allrun's blockMesh -> ax_taper.py -> checkMesh -> ax_mesh_gate.py chain is piece 10's).
+# What differs from the Y_MM steady child, each READ below or REFUSED (no silently inert key):
+#   * the key is `ax_role`, never `mm_role` (assess_case.is_y_mm_child keys on mm_role and would score a wedge case with the planar G1-G5: design section 7 row 3);
+#   * every clot role is REFUSED by AX_ROLES_ADMITTED: the clot solver refuses a wedge mesh today (.C L2689 `mesh.nSolutionD() != 2`, and two more sites), a loud refusal at runtime that this
+#     generator turns into a refusal at generation. Release 2 widens the tuple in the commit that carries S34 + S35; it is a code state, not a switch;
+#   * the series is NOT in Y_MM_SERIES / Y_WIDE_SERIES, so no Y refusal, pin or price ever sees it (every Y child stays byte-identical); the output refusals reach it through ONE view of
+#     its own block (ax_wide_view), in the SECOND loop of y_wide_batch_refusal and y_wide_launch_refusal; y_wide_child_refusal is never called on an ax child;
+#   * the inlet is fixedProfile (OF-13 fixedProfileFvPatchField.C L30-56: profile, origin, direction required, `value` not), every field on all six patches (inlet, outlet, wall, axis
+#     `empty`, front and back `wedge`), through the mural gate's field_boundary().
+# =====================================================================================================================================================
+AX_SERIES = ("ax_ret",)
+AX_ROLES = ("steady", "gate", "seed", "rest", "lt")
+AX_ROLES_ADMITTED = ("steady",)      # RELEASE 1. Release 2 widens it to AX_ROLES in the same commit as the S35 solver source (design section 1, piece 0)
+AX_SERIES_KEYS = ("ax_gate", "ax", "output")
+AX_STEADY_KEYS = ("series", "child_id", "ax_role", "steady", "role", "expectation", "_what_a_failing_run_looks_like", "_every_number_and_its_source")
+AX_PATCHES = ("inlet", "outlet", "wall", "axis", "front", "back")
+AX_STEADY_BCS = {"U": {"inlet": "fixedProfile", "outlet": "zeroGradient", "wall": "noSlip", "axis": "empty", "front": "wedge", "back": "wedge"},
+                 "p": {"inlet": "zeroGradient", "outlet": "fixedValue", "wall": "zeroGradient", "axis": "empty", "front": "wedge", "back": "wedge"}}
+AX_FOREIGN_CLOT_KEYS = ("mm_role", "mm_seed_child", "throatProfile", "inlet_pressure_m2_s2", "steady", "wall_shear_rate_1_s", "mean_velocity_m_s", "frame_interval_s", "frame_fields",
+                        "s26_smoke_arm", "write_every_step", "restart_from_child", "restart_index", "solver_library", "restart_source_child")
+AX_STEADY_PRICE_MAX_GIB = 0.3        # the steady form prices AX_STEADY at 0.208 GiB (an upper bound: the kept directories at the clot solver's write size; a stock U/p/phi directory measured 18.9 MB at 140,250 cells, run 20261112-121136 MCA_STEADY/20000); y_wide_price's log term alone is 0.4826. The design's 0.1 GiB rests on a double cell scaling of 58.4 MB (report 12)
+AX_STRETCH_PAIRS = ((1.50, 1.80), (1.30, 1.55))      # the generator's own two admitted pairs (design section 6; y_mm_rupture_stretch_refusal)
+AX_SCHEDULE_KEYS = ("end_time_s", "max_delta_t_s", "write_interval_s", "delta_t_s")      # what the pricing view carries from the series (y_wide_price and wide_schedule_refusal read them)
+
+
+def ax_series_refusal(name: str, series: dict) -> None:
+    """The ax series block, on the CONTROLS entry: `ax_gate` (the mesh keys, exactly ax_mesh.KEYS), `ax` (units, drive, material_phys: ax_units derives every sim number from them and the design's
+    printed numbers are asserted again), `output` (the shape y_wide_price reads) and the schedule keys the pricing view carries. All three blocks are read ONLY for the ax series: elsewhere
+    they would be silently inert. The resolution floors are refusals here (ax_mesh.refusals: each lumen gap >= 3 epsilonC)."""
+    is_ax = name in AX_SERIES
+    for key in AX_SERIES_KEYS:
+        if (key in series) != is_ax:
+            raise ValueError(f"series {name}: {key} is " + ("required by the ax series (the generator and the pricing view read it)" if is_ax else
+                                                            f"read only for the series {', '.join(AX_SERIES)}; here it would be silently inert"))
+    if not is_ax:
+        return
+    import ax_mesh
+    import ax_units
+    g = series["ax_gate"]
+    geo = ax_mesh.geometry(g)                                  # refuses a missing or an unread key
+    problems = ax_mesh.refusals(geo)
+    if problems:
+        raise ValueError(f"series {name}: ax_gate resolution floor: " + "; ".join(problems))
+    counts, patches = ax_mesh.counts(geo["nx"], geo["nr"])
+    if counts != ax_mesh.DESIGN_COUNTS or patches != ax_mesh.DESIGN_PATCHES:
+        raise ValueError(f"series {name}: ax_gate blocks to {counts} / {patches}, the design pins {ax_mesh.DESIGN_COUNTS} / {ax_mesh.DESIGN_PATCHES} (section 3)")
+    sc = series["ax"]
+    have = sorted(k for k in sc if not k.startswith("_"))
+    if have != ["drive", "material_phys", "units"]:
+        raise ValueError(f"series {name}: ax holds {have}, it must hold exactly ['drive', 'material_phys', 'units']")
+    ax_units.self_test()                                       # the formula on the design's own inputs, with its negatives each refused
+    d = ax_units.derive(sc, g, g["wedge_angle_deg"])
+    ax_units.check_design(d, ax_units.SERIES_DESIGN[name])     # every number the design prints (section 5) reproduced to its printed digits
+    stray = [k for k in ("rho_kg_m3", "nu_m2_s", "nu_pore_m2_s") if k in series]
+    if stray:
+        raise ValueError(f"series {name}: {stray} would be a second copy of numbers ax_units.derive owns (ax.units: rho, mu, the unit map); the generic plasma rule would also demand nu_pore equal to nu (series_plasma_refusal). Not declared here.")
+    for key in ("core_shell", "growth"):
+        if series.get(key) is not False:
+            raise ValueError(f"series {name}: {key} must be false (homogeneous parent-filling clot, no growth; design section 6)")
+    out = series["output"]
+    got = sorted(k for k in out if not k.startswith("_"))
+    if got != sorted(WIDE_OUTPUT_KEYS):
+        raise ValueError(f"series {name}: output holds {got}, it must hold exactly {sorted(WIDE_OUTPUT_KEYS)} (the keys y_wide_price reads; an extra key would be silently inert)")
+    for k in WIDE_OUTPUT_KEYS:
+        if not _is_number(out[k]) or not out[k] > 0:
+            raise ValueError(f"series {name}: output.{k} {out[k]!r} must be a positive number")
+    if out["child_cap_gib"] > 3.0 + 1e-12 or out["batch_cap_gib"] > 8.0 + 1e-12:
+        raise ValueError(f"series {name}: output caps {out['child_cap_gib']!r} / {out['batch_cap_gib']!r} GiB exceed the CE's 3.0 per child and 8 per batch")
+    if out["movie_upper_bytes"] < out["movie_bytes"]:
+        raise ValueError(f"series {name}: output.movie_upper_bytes {out['movie_upper_bytes']!r} is below movie_bytes {out['movie_bytes']!r}")
+    if out["ref_cells"] != counts["nCells"]:
+        raise ValueError(f"series {name}: output.ref_cells {out['ref_cells']!r} != the mesh's {counts['nCells']} cells (the sizes are stated for this mesh)")
+    for k in AX_SCHEDULE_KEYS:
+        if not _is_number(series.get(k)) or not series[k] > 0:
+            raise ValueError(f"series {name}: {k} {series.get(k)!r} must be a positive number (the pricing view carries it)")
+    adjustable_interval_refusal(f"series {name}", series["max_delta_t_s"], [("series write_interval_s", series["write_interval_s"], ())])
+
+
+def ax_wide_view(series: dict) -> dict:
+    """The ONE view of an ax series block that the output pricing reads (design section 10 row 6): exactly `y_gate.wide.output`, `y_gate.mesh.counts.nCells` and the schedule keys
+    (max_delta_t_s, write_interval_s, plus end_time_s and delta_t_s, which wide_schedule_refusal reads and the design's list omitted); nothing else. y_wide_price, y_mm_steady_price and
+    wide_schedule_refusal take it where they take a Y series' block."""
+    import ax_mesh
+    g = ax_mesh.geometry(series["ax_gate"])
+    return {"y_gate": {"wide": {"output": series["output"]}, "mesh": {"counts": {"nCells": g["n_cells"]}}}, **{k: series[k] for k in AX_SCHEDULE_KEYS}}
+
+
+def ax_role_refusal(child: dict) -> None:
+    """The first look at any child of an ax series: the key is read only there, the role is one of the five, and it is ADMITTED (piece 0). The per-child cap is the series'."""
+    cid = child["child_id"]
+    if child["series"] not in AX_SERIES:
+        raise ValueError(f"{cid}: ax_role is read only by the series {', '.join(AX_SERIES)}; here it would be silently inert")
+    role = child.get("ax_role")
+    if role not in AX_ROLES:
+        raise ValueError(f"{cid}: ax_role {role!r} must be one of {AX_ROLES} (never mm_role: assess_case would route a wedge case to the planar gates)")
+    if "child_cap_gib" in child:
+        raise ValueError(f"{cid}: child_cap_gib is not a child key of the ax series: the cap is the series' output.child_cap_gib (a per-child key would be read by nothing: silently inert)")
+    if role not in AX_ROLES_ADMITTED:
+        raise ValueError(f"{cid}: ax_role {role!r} is not admitted (AX_ROLES_ADMITTED = {AX_ROLES_ADMITTED}): the clot solver refuses a wedge mesh until S35 is built (user-applications/"
+                         f"phaseClotAxisymmetricFluid .C `mesh.nSolutionD() != 2` and two more sites); release 2 widens the tuple in the commit that carries it")
+
+
+def ax_steady_child_refusal(child: dict, series: dict) -> None:
+    """AX_STEADY's controls entry: exactly AX_STEADY_KEYS (a stock solver reads none of the clot keys: any other key is refused as silently inert) and the `steady` block of
+    y_mm.STEADY_KEYS with the Y steady child's own value rules (steady_block_refusal, moved out of y_mm_steady_child_refusal)."""
+    ax_role_refusal(child)
+    cid = child["child_id"]
+    stray = sorted(k for k in child if not k.startswith("_") and k not in AX_STEADY_KEYS)
+    miss = sorted(k for k in AX_STEADY_KEYS if k not in child)
+    if stray or miss or child["ax_role"] != "steady":
+        raise ValueError(f"{cid}: the steady child holds exactly {list(AX_STEADY_KEYS)} (stray {stray}, missing {miss}): a stock solver reads none of the clot keys, so any other key would be silently inert")
+    steady_block_refusal(cid, child["steady"])
+
+
+def ax_child_refusal(child: dict, series: dict) -> None:
+    """A CLOT-solver child of the ax series (every role but steady). In release 1 none is admitted: ax_role_refusal refuses it first. The keys below are what release 2's roles may and may not
+    carry (design section 6), refused here so that none is silently inert; each has a dry-run negative."""
+    ax_role_refusal(child)
+    cid, role = child["child_id"], child["ax_role"]
+    if role == "steady":
+        raise ValueError(f"{cid}: a steady child is refused by ax_steady_child_refusal (its keys are not a clot child's)")
+    for key in AX_FOREIGN_CLOT_KEYS:
+        if key in child:
+            raise ValueError(f"{cid}: {key} is not a key of an ax clot child (the fan is the series' drive, the geometry and the throat are the series', the schedule is write_schedule); here it would be silently inert")
+    if "seed_state" in child and role != "seed":
+        raise ValueError(f"{cid}: seed_state is read only by the seed role (ax_seed.py); on {role!r} it would be silently inert")
+    go = child.get("geometry_override") or {}
+    if any(k in go for k in ("nx", "ny")):
+        raise ValueError(f"{cid}: geometry_override.nx/ny: the ax block owns the blocking (ax_gate.nx, nr)")
+    shape = (child.get("clot_override") or {}).get("shape")
+    if shape not in (None, "axial plug", "none"):
+        raise ValueError(f"{cid}: clot_override.shape {shape!r} must be 'axial plug' or 'none' (the ax initialiser draws no other)")
+    import ax_units
+    if "G0_phys_pa" in child and not (_is_number(child["G0_phys_pa"]) and ax_units.G0_RANGE_PA[0] - 1e-9 <= child["G0_phys_pa"] <= ax_units.G0_RANGE_PA[1] + 1e-9):
+        raise ValueError(f"{cid}: G0_phys_pa {child['G0_phys_pa']!r} must lie in {ax_units.G0_RANGE_PA} Pa (the sourced range; refused, never clamped)")
+    pair = (child.get("network_damage_onset_stretch"), child.get("network_critical_stretch"))
+    if pair not in AX_STRETCH_PAIRS:
+        raise ValueError(f"{cid}: the stretch pair {pair!r} must be one of {AX_STRETCH_PAIRS}")
+
+
+def ax_schedule_refusal(child: dict, view: dict) -> None:
+    """The schedule half of the wide child rules (wall budget, price_basis, end time, dt keys, write_schedule, the interval rule, the end-time rule), on the ax view; the Y stadium's clot_override
+    key test is not part of it (wide_schedule_refusal, stadium False)."""
+    wide_schedule_refusal(child, view, stadium=False)
+
+
+def ax_price(child: dict, series: dict, view: dict, cells: int) -> float:
+    """The bytes an ax child returns, by ITS role (design section 10 row 6): AX_STEADY through the steady price (y_mm_steady_price: (purge_write + 1) directories and the log, keyed on the child's
+    `steady` block); every clot role through ax_child_refusal, the schedule half, and y_wide_price. y_wide_child_refusal is never called on an ax child (it would demand inlet_pressure_m2_s2)."""
+    if child.get("ax_role") == "steady":
+        ax_steady_child_refusal(child, series)
+        b = y_mm_steady_price(child, view, cells)["bytes"]
+        if b > AX_STEADY_PRICE_MAX_GIB * GIB:      # the steady form reads 0.208 GiB; the y_wide_price log term alone reads 0.4826: a dispatch that prices AX_STEADY as a clot child is caught here
+            raise ValueError(f"{child['child_id']}: the steady child is priced at {b / GIB:.4f} GiB, over AX_STEADY_PRICE_MAX_GIB = {AX_STEADY_PRICE_MAX_GIB} GiB "
+                             f"(the steady form is (purge_write + 1) directories and a 2000 B log line per iteration; pricing it as a clot child reads 0.4826 GiB)")
+        return b
+    ax_child_refusal(child, series)
+    ax_schedule_refusal(child, view)
+    return y_wide_price(child, view, cells)["bytes"]
+
+
+def ax_children_refusal(controls: dict) -> None:
+    """Across children: ax_role belongs to the ax series alone; the ax series holds exactly one steady child (release 1; the pair rules of the clot roles are release 2's)."""
+    for c in controls["children"]:
+        if "ax_role" in c and c["series"] not in AX_SERIES:
+            raise ValueError(f"{c['child_id']}: ax_role is read only by the series {', '.join(AX_SERIES)}; this child is in '{c['series']}', where it would be silently inert")
+    for name in AX_SERIES:
+        roles = [c.get("ax_role") for c in controls["children"] if c["series"] == name]
+        if roles.count("steady") > 1:
+            raise ValueError(f"series {name}: {roles.count('steady')} steady children; the series holds one")
+
+
+def ax_steady_fields(case: Path, child_id: str, series: dict) -> None:
+    """0/U and 0/p of AX_STEADY (design section 4 table B) through the mural gate's field_boundary(); the six patches of the wedge mesh. Interior uniform zero (the template's 0.0075 is not
+    inherited). U inlet: fixedProfile, the Poiseuille profile u(y) = 2 v (1 - y^2 / Rw^2) along (0 1 0), origin 0 (the wedge inlet faces have z = 0 at their centres, so direction . Cf is the
+    radius exactly); Rw = R0 cos(half the wedge angle) = the wall faces' y, so that the profile vanishes at the no-slip wall's face centre (R0 would leave a 0.19% slip). OF-13 reads the
+    profile as Function1<vector>: polynomial coefficients in INCREASING power (Polynomial1.C convertRead / header), here three vectors."""
+    import ax_mesh
+    g = series["ax_gate"]
+    geo = ax_mesh.geometry(g)
+    v = series["ax"]["units"]["v_bar_sim_m_s"]
+    rw = geo["Yw"]
+    fb = mural_gen.field_boundary
+    for f in ("U", "p"):
+        shutil.copyfile(TEMPLATE / "0" / f, case / "0" / f)
+    u = (case / "0" / "U").read_text()
+    u, n = re.subn(r"internalField\s+uniform\s+\([^)]*\)\s*;", "internalField uniform (0 0 0);", u, count=1)
+    if n != 1:
+        raise ValueError(f"{child_id}: the template's 0/U has no uniform internalField to zero")
+    (case / "0" / "U").write_text(u)
+    tail = "    axis { type empty; }\n    front { type wedge; }\n    back { type wedge; }"
+    fb(case / "0" / "U", f"    inlet {{ type fixedProfile; profile polynomial (({2.0 * v!r} 0 0) (0 0 0) ({-2.0 * v / (rw * rw)!r} 0 0)); direction (0 1 0); origin 0; }}\n"
+                         "    outlet { type zeroGradient; }\n    wall { type noSlip; }\n" + tail)
+    fb(case / "0" / "p", "    inlet { type zeroGradient; }\n    outlet { type fixedValue; value uniform 0; }\n    wall { type zeroGradient; }\n" + tail)
+
+
+def ax_readback_fields(case: Path, child_id: str, series: dict) -> None:
+    """Every written 0/ field read back from the FILE: six patches with the table's types (y_gate_readback_fields, the table AX_STEADY_BCS), and the fixedProfile entry's numbers: the three
+    coefficient vectors, direction (0 1 0), origin 0, and the profile vanishing at y = Rw."""
+    import ax_mesh
+    y_gate_readback_fields(case, child_id, bcs=AX_STEADY_BCS)
+    rw = ax_mesh.geometry(series["ax_gate"])["Yw"]
+    v = series["ax"]["units"]["v_bar_sim_m_s"]
+    text = re.sub(r"//[^\n]*", "", (case / "0" / "U").read_text())
+    m = re.search(r"inlet\s*\{\s*type\s+fixedProfile\s*;\s*profile\s+polynomial\s*\(\s*\(([^()]*)\)\s*\(([^()]*)\)\s*\(([^()]*)\)\s*\)\s*;\s*direction\s*\(([^()]*)\)\s*;\s*origin\s+([-+0-9.eE]+)\s*;\s*\}", text)
+    if m is None:
+        raise ValueError(f"{child_id}: 0/U inlet is not `fixedProfile` with `profile polynomial (three vectors); direction (...); origin ...;` (OF-13 fixedProfileFvPatchField.C reads profile, origin, direction)")
+    c = [[float(t) for t in grp.split()] for grp in m.groups()[:3]]
+    d, o = [float(t) for t in m.group(4).split()], float(m.group(5))
+    want = [[2.0 * v, 0.0, 0.0], [0.0, 0.0, 0.0], [-2.0 * v / (rw * rw), 0.0, 0.0]]
+    if any(len(r) != 3 for r in c + [d]) or any(not math.isclose(a, b, rel_tol=1e-12, abs_tol=0.0) for r, w in zip(c, want) for a, b in zip(r, w)) or d != [0.0, 1.0, 0.0] or o != 0.0:
+        raise ValueError(f"{child_id}: 0/U inlet profile reads back {c!r}, direction {d!r}, origin {o!r}; expected {want!r}, (0 1 0), 0")
+    if abs(c[0][0] + c[2][0] * rw * rw) > 1e-12 * abs(c[0][0]):
+        raise ValueError(f"{child_id}: the inlet profile does not vanish at the wall face centre y = {rw!r}")
+
+
+def ax_build_steady(child: dict, series: dict) -> dict:
+    """AX_STEADY: a stock `foamRun -solver incompressibleFluid` case on the wedge mesh (system/blockMeshDict and constant/axGate.json written from the series' ax_gate keys), the series' nu, the
+    Poiseuille fixedProfile inlet and limitedLinearV (y_mm.py writes and reads back every dictionary). No clot field, no initialiser. -> the child.json / matrix entry."""
+    import ax_mesh
+    import ax_units
+    import y_mm
+    cid = child["child_id"]
+    s = child["steady"]
+    view = ax_wide_view(series)
+    cells = view["y_gate"]["mesh"]["counts"]["nCells"]
+    g = series["ax_gate"]
+    d = ax_units.derive(series["ax"], g, g["wedge_angle_deg"])
+    case = RUNS / cid
+    for sub in ("system", "constant", "0"):
+        (case / sub).mkdir(parents=True)
+    (case / "system" / "blockMeshDict").write_text(ax_mesh.wedge_mesh(g))
+    marker = ax_mesh.marker(g)
+    (case / "constant" / "axGate.json").write_text(json.dumps(marker, indent=1) + "\n")
+    ax_steady_fields(case, cid, series)
+    ax_readback_fields(case, cid, series)
+    fo = y_gate_function_objects()
+    budget_s = int(round(float(s["wall_budget_h"]) * 3600.0))
+    (case / "system" / "controlDict").write_text(y_mm.steady_controldict(s, fo, budget_s))
+    (case / "system" / "fvSchemes").write_text(y_mm.steady_fvschemes())
+    (case / "system" / "fvSolution").write_text(y_mm.steady_fvsolution(s))
+    (case / "constant" / "physicalProperties").write_text(y_mm.steady_physical_properties(d["nu_sim_m2_s"]))
+    (case / "constant" / "momentumTransport").write_text(y_mm.steady_momentum_transport())
+    (case / "case.foam").write_text("")
+    files = {k: (case / sub / k).read_text() for k, sub in (("controlDict", "system"), ("fvSchemes", "system"), ("fvSolution", "system"), ("physicalProperties", "constant"), ("momentumTransport", "constant"))}
+    y_mm.steady_check(files, s, d["nu_sim_m2_s"])
+    blocks = controldict_function_blocks(re.sub(r"//[^\n]*", "", files["controlDict"]))
+    want = {"wallBudget", "inletFlux", "outletFlux", "inletP", "outletP"}
+    if set(blocks) != want:
+        raise ValueError(f"{cid}: the steady controlDict declares the function objects {sorted(blocks)}, expected exactly {sorted(want)}")
+    price = y_mm_steady_price(child, view, cells)
+    if price["bytes"] > price["child_cap_gib"] * GIB:
+        raise ValueError(f"{cid}: writes up to {price['gib']:.3f} GiB, over the {price['child_cap_gib']} GiB per-child cap")
+    spec = {"child_id": cid, "experiment": "planar_mural_detachment", "series": child["series"], "role": child["role"], "ax_role": "steady", "steady": json.loads(json.dumps(s)),
+            "wall_budget_h": float(s["wall_budget_h"]), "nu_m2_s": d["nu_sim_m2_s"], "rho_kg_m3": series["ax"]["units"]["rho_sim_kg_m3"], "mean_velocity_m_s": series["ax"]["units"]["v_bar_sim_m_s"],
+            "ax_gate": json.loads(json.dumps(marker)), "non_orthogonal_correctors": int(s["n_non_orthogonal_correctors"]), "write_plan": price,
+            "ax": {k: d[k] for k in ("A_patch_m2", "R_fan", "P_m2_s2", "dP_dom_phys_pa", "dynamic_head_phys_pa", "t_tr_sim_s", "Re", "nu_sim_m2_s")}}
+    (case / "child.json").write_text(json.dumps(spec, indent=2) + "\n")
+    return spec
+
+
 def whole_count(value, child_id: str, key: str) -> int:
     """An OpenFOAM label (a PIMPLE corrector count) written from a control. A fraction is REFUSED, never truncated:
     int(1.5) was 1, an integer token that no type check downstream can see (solver-engineer 01, docket
@@ -4401,6 +4705,7 @@ def main() -> int:
     for _name, _spec in series_spec.items():
         series_plasma_refusal(_name, _spec)
         y_gate_series_refusal(_name, _spec)
+        ax_series_refusal(_name, _spec)
     fixed_pore_refusal(controls["material_fixed"])
     s25_pairs_refusal(controls)
     # S25 B76-RT: every child's RT-1 keys first (the specific refusals), then the registry that scores them.
@@ -4411,12 +4716,15 @@ def main() -> int:
     s25_rt1_pairs_refusal(controls)
     y_rt_pairs_refusal(controls)
     y_plug_verdict_refusal(controls)
+    ax_children_refusal(controls)          # ax_ret: ax_role belongs to the ax series alone; one steady child
     y_mm_pairs_refusal(controls)           # Y_MM: one steady, one gate, one lt; the seeds; the lt equals the gate but for the clot, the run control and the schedule
     _wide_prices = y_wide_batch_refusal(controls)         # BATCH 86: the per-child output cap, priced on the generated mesh's cell count (the batch cap is per launch set: y_wide_launch_refusal, after the filter)
     for _c in controls["children"]:        # S28 R5: the restart probes, AFTER the wide child rules (a source's own defect is refused as itself, not as a probe that no longer equals it)
         restart_probe_refusal(_c, series_spec[_c["series"]], _children_by_id)
     wide_soft_parent_check(_children_by_id)     # design 2026-10-21-case-w281-soft.md: the soft child is W_281 with one variable
     for child in controls["children"]:
+        if "ax_role" in child:      # an ax child: refused whole by ax_steady_child_refusal / ax_child_refusal (via y_wide_batch_refusal); no Y or clot-child rule applies to it
+            continue
         spec = series_spec[child["series"]]
         welded = spec["wall_condition"] == "fixedValue"
         if child.get("mm_role") == "steady":    # a stock-solver child (Y_MM): refused whole by y_mm_steady_child_refusal (via y_wide_batch_refusal); no clot-child rule applies to it
@@ -4677,7 +4985,7 @@ def main() -> int:
     # S26 (CE ruling 2026-10-17): the live library refuses every coupling but blockCoupled. LAST, so every refusal above
     # still fires for its own reason first.
     for child in controls["children"]:
-        if child.get("mm_role") != "steady":      # the stock steady child has no momentum_pressure_coupling to name
+        if child.get("mm_role") != "steady" and "ax_role" not in child:      # the stock steady children have no momentum_pressure_coupling to name
             s26_coupling_refusal(child)
 
     # SERIES FILTER, for debugging turnaround.
@@ -4713,6 +5021,11 @@ def main() -> int:
         series = series_spec[child["series"]]
         if child.get("mm_role") == "steady":    # MM_STEADY: a stock-solver case, built whole by y_mm_build_steady
             matrix.append(y_mm_build_steady(child, series, series["y_gate"], series["y_gate"]["mesh"]["counts"]["nCells"]))
+            continue
+        if "ax_role" in child:                  # AX_STEADY: a stock-solver case, built whole by ax_build_steady; a clot role is refused (release 2's builder does not exist)
+            if child["ax_role"] != "steady":
+                raise ValueError(f"{child_id}: ax_role {child['ax_role']!r} has no builder in this release (AX_ROLES_ADMITTED = {AX_ROLES_ADMITTED})")
+            matrix.append(ax_build_steady(child, series))
             continue
 
         # PER-SERIES GEOMETRY. Everything without an override gets the mural
@@ -6757,7 +7070,8 @@ def main() -> int:
     's262_wideclot': 30,
     'y_mm': 31,
     'y_mca': 32,
-    'y_mcu': 33}
+    'y_mcu': 33,
+    'ax_ret': 34}
     missing = {c["series"] for c in controls["children"]} - set(order)
     if missing:
         raise ValueError(f"no run order declared for series {sorted(missing)}")

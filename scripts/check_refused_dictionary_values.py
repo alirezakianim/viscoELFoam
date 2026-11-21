@@ -338,8 +338,10 @@ def generated_failures(runs, want_ids, template_text):
         bad.append(f"generated children {have} differ from the controls' {sorted(want_ids)}")
     for d in (runs / c for c in have):
         pcp = d / "constant" / "phaseClotProperties"
-        # Y_MM: the series' steady child is a STOCK-solver case (`solver incompressibleFluid`, child.json mm_role "steady"): it has no phaseClotProperties, and every other file of it is still scanned below.
-        stock = (d / "child.json").is_file() and json.loads((d / "child.json").read_text()).get("mm_role") == "steady"
+        # Y_MM / AX_RET: a series' steady child is a STOCK-solver case (`solver incompressibleFluid`, child.json mm_role "steady" for the Y series, ax_role "steady" for the round vessel's): it has no phaseClotProperties,
+        # and every other file of it is still scanned below. A clot-role ax child (any other ax_role) is NOT stock and still needs the file.
+        cj_ = json.loads((d / "child.json").read_text()) if (d / "child.json").is_file() else {}
+        stock = cj_.get("mm_role") == "steady" or cj_.get("ax_role") == "steady"
         if not pcp.is_file() and not stock:
             bad.append(f"{d.name}: no constant/phaseClotProperties")
             continue
@@ -437,8 +439,10 @@ def self_test():
             for b in base:
                 print("  " + b)
             return 1
-        first = sorted(p for p in runs.iterdir() if p.is_dir())[0]
-        last = sorted(p for p in runs.iterdir() if p.is_dir())[-1]
+        # clot children only: a stock steady child (AX_STEADY sorts first) has no phaseClotProperties to mutate
+        clot = sorted(p for p in runs.iterdir() if p.is_dir() and (p / "constant" / "phaseClotProperties").is_file())
+        first = clot[0]
+        last = clot[-1]
 
         def with_edit(path, text, label, tag, tmpl_text=tmpl):
             saved = path.read_text() if path is not None else None
@@ -468,6 +472,16 @@ def self_test():
                   "a built-in member re-added to a child.json", "child.json names")
         with_edit(None, None, "a built-in key re-added to the main case's template dictionary",
                   "template phaseClotProperties names", tmpl + "\nclotMechanics true;\n")
+        # a stock steady child is exempt from the file ONLY by its role: AX_STEADY's role changed to a clot role (no file written for it) must fail
+        ax = runs / "AX_STEADY"
+        if not (ax / "child.json").is_file() or json.loads((ax / "child.json").read_text()).get("ax_role") != "steady":
+            raise SystemExit("self-test: the generated AX_STEADY child (ax_role steady) is missing: the stock-child negative cannot run")
+        with_edit(ax / "child.json", lambda t: json.dumps(dict(json.loads(t), ax_role="gate")),
+                  "an ax child whose role is a clot role (gate) and has no phaseClotProperties",
+                  "AX_STEADY: no constant/phaseClotProperties")
+        with_edit(ax / "child.json", lambda t: json.dumps({k: v for k, v in json.loads(t).items() if k != "ax_role"}),
+                  "an ax child with no role key and no phaseClotProperties",
+                  "AX_STEADY: no constant/phaseClotProperties")
         shutil.rmtree(last)
         with_edit(None, None, "a child the generator did not write", "differ from the controls'")
     finally:

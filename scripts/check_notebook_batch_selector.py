@@ -120,12 +120,15 @@ ONE_CORE_SESSIONS = {76: {1: ("B76_OFF_A",), 2: ("B76_OFF_B",),
                    91: {1: ("MCA_S29",), 2: ("MCA_TT_S36_R18",), 3: ("MCA_TT_S29_R18",), 4: ("MCA_TT_S36_R155",)},
                    # BATCH 92, the fixed-dt probe of the held MCA_NT clot (design 2026-11-19-probe-held-clot-fixed-dt.md rev. 2, DECISIONS D6; docket research/investigations/20261119-1808-b88l3-mca-nt-stall/): ONE launch, ONE session at CONCURRENCY 1, FOUR children
                    # in the generator's matrix order (PROBE_LAUNCHES: REQUIRES RESTART_FROM): the warm-up FD_W restarts the S33 tarball, then the readers FD_8, FD_7, FD_6 restart from its stop write. The ORDER is the decision: a reader that ran first would find no sibling.
-                   92: {1: ("FD_W", "FD_8", "FD_7", "FD_6")}}
+                   92: {1: ("FD_W", "FD_8", "FD_7", "FD_6")},
+                   # BATCH 93, the round vessel's geometry gate, release 1 (design 2026-11-19-case-ax-retention.md rev. 3; docket research/investigations/20261119-1410-case-ax-retention/): ONE launch, ONE child on the STOCK solver,
+                   # a COLD start (no chain, no seed, no probe). The child list is derived from the controls by check_ax_batch; every clot child of the series is refused by the generator (AX_ROLES_ADMITTED) and is not in it.
+                   93: {1: ("AX_STEADY",)}}
 # SESSION_SHARERS: two children that MUST run in the SAME cold launch (one Colab session, hence one CPU by construction): BATCH 83's continuous arm and the restarted arm's leg 1 (BATCH 82 was VOID because leg 1 ran on an AMD EPYC and
 # the continuous arm, run in another session, on an Intel Xeon). Each must be in exactly one cold launch, the same one; a restart launch is not a cold launch.
 SESSION_SHARERS = {83: ("Y80_RT_A", "Y80_RT86_B")}
 ONE_CORE_ONE_SESSION = (78, 79)
-ONE_CORE_LIBRARY_LAUNCHES = {76: {1: ["baseline"], 2: [], 3: []}, 78: {1: ["baseline"]}, 79: {1: []}, 80: {1: [], 2: []}, 81: {1: [], 2: []}, 82: {1: [], 2: []}, 83: {1: [], 2: []}, 84: {1: [], 2: []}, 86: {1: [], 3: [], 4: [], 6: []}, 87: {1: [], 2: []}, 88: {1: [], 2: [], 3: []}, 89: {1: [], 2: []}, 90: {1: [], 2: []}, 91: {1: [], 2: [], 3: [], 4: []}, 92: {1: []}}
+ONE_CORE_LIBRARY_LAUNCHES = {76: {1: ["baseline"], 2: [], 3: []}, 78: {1: ["baseline"]}, 79: {1: []}, 80: {1: [], 2: []}, 81: {1: [], 2: []}, 82: {1: [], 2: []}, 83: {1: [], 2: []}, 84: {1: [], 2: []}, 86: {1: [], 3: [], 4: [], 6: []}, 87: {1: [], 2: []}, 88: {1: [], 2: [], 3: []}, 89: {1: [], 2: []}, 90: {1: [], 2: []}, 91: {1: [], 2: [], 3: [], 4: []}, 92: {1: []}, 93: {1: []}}
 # A launch that IS a restart (the runner's --restart-from, RESTART_FROM in the notebook): its children are children of an EARLIER launch of the same batch, so it is exempt from "the launches partition the batch".
 # The notebook's own RESTART_LAUNCHES (inside the launch_plan block, where launch_plan reads it) must be this dict.
 RESTART_LAUNCHES = {80: (2,), 82: (2,), 83: (2,)}
@@ -149,6 +152,7 @@ SEED_LAUNCHES = {87: (2,), 88: (2, 3), 89: (2,), 91: (1, 2, 3, 4)}
 # RETIRED: the batches whose children left the live controls (BATCH 85, the S26.1 smoke: its S261_* children were removed, DECISIONS 2026-10-19). The notebook's RETIRED_BATCHES must name exactly these; the children are DERIVED from the notebook's own
 # BATCHES entry (not spelt here), and none may be in the controls; a retired batch is in no live table and launch_plan refuses it.
 RETIRED = (85,)
+AX_BATCH = 93          # the round vessel's geometry gate, release 1: ONE cold launch of the controls' ax_ret children (the steady child only), derived from the controls (check_ax_batch)
 FD_PROBE_BATCH = 92    # the fixed-dt probe of the held MCA_NT clot: ONE launch of the warm-up and its three readers, derived from the controls (check_fd_probe)
 S32_PROBE_BATCH = 90   # the S32 restart probes: two launches, one probe child each, derived from the controls (check_s32_probes)
 WIDE_BATCH = 86      # the wide clot in the Y without friction: its gate / dry-run / chain split is derived from the controls (check_wide_batch)
@@ -478,6 +482,7 @@ def check_launches(cell: str, controls: Path = CONTROLS, selected: int | None = 
     check_wide_batch(records, controls, batches, launches)
     check_s32_probes(records, controls, batches, launches)
     check_fd_probe(records, controls, batches, launches)
+    check_ax_batch(records, controls, batches, launches)
     # S25 BATCH 76: three sessions, their children in the order they run, the baseline library on launch 1 only
     for b, sessions in ONE_CORE_SESSIONS.items():
         if b not in batches:
@@ -633,6 +638,30 @@ def check_s32_probes(records: list, controls: Path, batches: dict, launches: dic
                        f"stop_after_step {k['stop_after_step']}", "LAUNCHED ONLY AFTER THE CE READS BOTH PROBES", "label carrier; FAIL above 37 of 75", "FAIL above 10 times the old run"):
             if needle not in t:
                 raise LaunchError(f"BATCH {b} launch {lnum} does not print {needle!r} (derived from the controls); it prints {r['printed']}")
+
+
+def check_ax_batch(records: list, controls: Path, batches: dict, launches: dict) -> None:
+    """BATCH 93 (the round vessel's geometry gate, release 1). ONE cold launch, ONE child on the stock solver: the controls' series ax_ret children, which in release 1 are exactly the steady child (ax_role steady;
+    the generator refuses every other role through AX_ROLES_ADMITTED, so a second ax_ret child here means a release-2 role was admitted and this batch must be re-planned, not silently extended). Its hours are the child's
+    wall budget; every number the launch prints (the iteration cap, the hours, the cold start) is derived from the controls."""
+    b = AX_BATCH
+    if b not in launches:
+        return
+    kids = [c for c in json.loads(controls.read_text())["children"] if c.get("series") == "ax_ret"]
+    mine = [r for r in records if r["batch"] == b]
+    if [r["launch"] for r in mine] != [1] or mine[0].get("variant", "cold") != "cold" or len(kids) != 1 or kids[0].get("ax_role") != "steady":
+        raise LaunchError(f"BATCH {b}: launches {[(r['launch'], r.get('variant', 'cold')) for r in mine]} and ax_ret children {[(c['child_id'], c.get('ax_role')) for c in kids]}; the decision is ONE cold launch of the ONE steady child "
+                          f"(release 1; a clot role is refused by the generator and needs its own release)")
+    c, r = kids[0], mine[0]
+    if r["children"] != [c["child_id"]]:
+        raise LaunchError(f"BATCH {b} launch 1 runs {r['children']}; the series ax_ret has the one child {c['child_id']} (release 1)")
+    if abs(r["hours"] - c["steady"]["wall_budget_h"]) > 1e-9:
+        raise LaunchError(f"BATCH {b} launch 1: hours {r['hours']} is not the child's wall budget {c['steady']['wall_budget_h']} (steady.wall_budget_h)")
+    t = "\n".join(l for l in r["printed"] if not l.startswith("Batch "))
+    for needle in ("a COLD start only", f"at most {c['steady']['iteration_cap']:,} SIMPLE iterations", f"about {c['steady']['wall_budget_h']:.1f} h of child wall time", "ax_taper.py", "ax_mesh_gate.py", "BEFORE foamRun",
+                   "no reference library", "a non-zero run-exit-code.txt with no log.foamRun is the mesh verdict"):
+        if needle not in t:
+            raise LaunchError(f"BATCH {b} launch 1 does not print {needle!r} (derived from the controls); it prints {r['printed']}")
 
 
 def check_fd_probe(records: list, controls: Path, batches: dict, launches: dict) -> None:
@@ -1208,9 +1237,35 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 72) -> list:
         ("BATCH 92's reader restarts from another index than the warm-up's stop", lambda: check_launches(
             cell, _controls_edit_child(controls, "FD_7", restart_index=3872), selected), "the warm-up FD_W stops at 3873"),
         ("BATCH 92 not forced to concurrency 1 by LAUNCH_CONCURRENCY", lambda: check_launches(
-            _replace_all(cell, "91: 1, 92: 1}", "91: 1}", 1), controls, selected), "CONCURRENCY must be 1"),
+            _concurrency(cell, 92, None), controls, selected), "CONCURRENCY must be 1"),
         ("BATCH 92 out of ONE_CORE_BATCHES (no --mkl-threads 1)", lambda: check_launches(
             _one_core(cell, drop=92), controls, selected), "ONE_CORE_BATCHES"),
+        # BATCH 93 (the round vessel's geometry gate, release 1): ONE cold launch of the steady child; the hours, the iteration cap and the child are derived from the controls
+        ("BATCH 93 launch 1 run with a RESTART_FROM (a restart would skip the mesh gate)", lambda: fn_launch80(cell, 1, controls, restart_from=FAKE_RESTART, batch=93), "must be empty"),
+        ("BATCH 93 with a SEED_FROM (nothing reads it)", lambda: fn_launch80(cell, 1, controls, batch=93, seed_from=FAKE_SEED), "SEED_FROM is read only by"),
+        ("BATCH 93 launch 2 (there is one)", lambda: fn_launch80(cell, 2, controls, batch=93), "has launches [1]"),
+        ("BATCH 93 at CONCURRENCY 2 (the 1-core branch)", lambda: fn_launch80(cell, 1, controls, concurrency=2, batch=93), "CONCURRENCY must be 1"),
+        ("BATCH 93 at CONCURRENCY 2 with 93 out of ONE_CORE_BATCHES (its own refusal)", lambda: fn_launch80(
+            _one_core(cell, drop=93), 1, controls, concurrency=2, batch=93), "ONE child on the 1-core runtime"),
+        ("BATCH 93 not forced to concurrency 1 by LAUNCH_CONCURRENCY", lambda: check_launches(
+            _concurrency(cell, 93, None), controls, selected), "CONCURRENCY must be 1"),
+        ("BATCH 93 out of ONE_CORE_BATCHES (no --mkl-threads 1)", lambda: check_launches(
+            _one_core(cell, drop=93), controls, selected), "lacks it"),
+        ("BATCH 93 priced at other than the child's wall budget", lambda: check_launches(
+            _replace_all(cell, '93: {1: ("AX_STEADY", 2.0)}', '93: {1: ("AX_STEADY", 3.0)}', 1), controls, selected), "is not the child's wall budget"),
+        ("BATCH 93 runs a planar child (not in the series ax_ret)", lambda: check_launches(
+            _replace_all(_replace_all(cell, '93: {1: ("AX_STEADY", 2.0)}', '93: {1: ("MCA_S29", 2.0)}', 1), '93: ("AX_STEADY", 2.0,', '93: ("MCA_S29", 2.0,', 1), controls, selected), "the series ax_ret has the one child AX_STEADY"),
+        ("BATCH 93 prints another iteration cap than the child's", lambda: check_launches(
+            _replace_all(cell, "at most 20,000 SIMPLE iterations", "at most 10,000 SIMPLE iterations", 1), controls, selected), "does not print 'at most 20,000 SIMPLE iterations'"),
+        ("BATCH 93's child's iteration cap changed in the controls (the printed number is derived)", lambda: check_launches(
+            cell, _controls_edit_child(controls, "AX_STEADY", steady=dict(_ax_steady(controls), iteration_cap=15000)), selected), "does not print 'at most 15,000 SIMPLE iterations'"),
+        ("BATCH 93's child's wall budget changed in the controls", lambda: check_launches(
+            cell, _controls_edit_child(controls, "AX_STEADY", steady=dict(_ax_steady(controls), wall_budget_h=2.5)), selected), "is not the child's wall budget"),
+        ("BATCH 93 loses the mesh-gate statement (the failure reads as a solver crash)", lambda: check_launches(
+            _replace_all(cell, "BEFORE foamRun (log.axTaper", "before the solver (log.axTaper", 1), controls, selected), "does not print 'BEFORE foamRun'"),
+        ("a second ax_ret child (a clot role admitted) is in the controls but not in the batch", lambda: check_launches(
+            cell, _controls_with_ax_clot(controls), selected), "the decision is ONE cold launch of the ONE steady child"),
+        (f"BATCH = 92 (the fixed-dt probe as the default while {newest} is the newest entry that is not staged)", lambda: check_default_batch(_set_literal(cell, "BATCH", "92")), f"newest entry that is not staged is {newest}"),
         # BATCH 85 is RETIRED (its S261_* children left the live controls): the entry stays as the record, launch_plan refuses it, no live table names it
         (f"BATCH = 85 (the retired batch as the default while {newest} is the newest entry that is not staged)", lambda: check_default_batch(_set_literal(cell, "BATCH", "85")), f"newest entry that is not staged is {newest}"),
         ("the notebook empties RETIRED_BATCHES (BATCH 85 could be launched)", lambda: check_launches(
@@ -1310,6 +1365,26 @@ def _controls_without(controls: Path, child_id: str) -> Path:
         raise AssertionError(f"self-test: {child_id} is not a child of the controls")
     data["children"] = kept
     handle, name = tempfile.mkstemp(prefix="controls-without-", suffix=".json")
+    with os.fdopen(handle, "w") as out:
+        out.write(json.dumps(data))
+    atexit.register(lambda: os.path.exists(name) and os.unlink(name))
+    return Path(name)
+
+
+def _ax_steady(controls: Path) -> dict:
+    """AX_STEADY's steady block as the controls hold it (a negative changes one key of it)."""
+    return next(c for c in json.loads(controls.read_text())["children"] if c.get("child_id") == "AX_STEADY")["steady"]
+
+
+def _controls_with_ax_clot(controls: Path) -> Path:
+    """A scratch copy of the controls with a SECOND ax_ret child (a copy of AX_STEADY with ax_role gate, the way a release-2 role would be added)."""
+    import atexit
+    import os
+    import tempfile
+    data = json.loads(controls.read_text())
+    src = next(c for c in data["children"] if c.get("child_id") == "AX_STEADY")
+    data["children"].append(dict(src, child_id="AX_GATE_NEG", ax_role="gate"))
+    handle, name = tempfile.mkstemp(prefix="controls-axclot-", suffix=".json")
     with os.fdopen(handle, "w") as out:
         out.write(json.dumps(data))
     atexit.register(lambda: os.path.exists(name) and os.unlink(name))
