@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -4290,6 +4291,262 @@ def score_fixed_dt_probe(fd: dict) -> dict:
                        "note": "reported, not gated: a residue decays, a stationary mode does not"}
     return out
 
+
+# ---- S37 run 1 (BATCH 95) scoring: the gates of design 2026-11-21-S37-continuous-skeleton-lumen-transition.md rev. 2 section 7 (DECISIONS D7/D8 of docket research/investigations/20261121-1930-20261121-b94-fixed-dt-probe/) ----
+# G4 (construction: kernel tests K22a/K22b) and G8 (run 2) are not scored here. Every number is a design number; the statistics are the ones the design's rr08 re-check measured on BATCH 94's FD_8 / FD_7 / FD_6 (probes/rr08_g6g3.py).
+S37_FIXED = ("S37_8", "S37_7", "S37_2", "S37_6")      # launch 1: fixed dt 5e-8 / 5e-7 / 2e-6 / 5e-6 for 50 steps, a full write every step (the last 10 kept)
+S37_IDS = S37_FIXED + ("S37_FREE", "B_FREE", "S37_FREE_3373", "B_FREE_3373", "START_S37", "START_B")
+S37_B94_ENV = "AM2020_S37_B94_FD8_DIR"                  # G7 (and G3's exact FD_8 pairs): a directory holding BATCH 94's FD_8 write directories (0.0104..., each with Vs, thetaC, thetaH), as `runs/FD_8` of that run's case-after-run, plus 0/Vc
+S37_G1 = {"pass": 3.2e-15, "fail": 1.33e-14}          # M(5e-8) = median Num over steps 4-20: PASS <= 3.2e-15 (5x below 1.581e-14), FAIL >= 1.33e-14
+S37_G2 = {"pass": 5.0, "fail": 3.0}                    # M(5e-7)/M(5e-8): PASS >= 5, FAIL < 3
+S37_G3 = {"pass": 0.1, "fail": 0.5}                    # ratio of medians of Num^2 over ind >= 2c (steps 41-50, 9 pairs), S37_8 over FD_8: PASS <= 0.1, FAIL >= 0.5, between = PARTIAL (no ship on G3' alone)
+S37_G5_BAND = (0.99, 1.01)                             # the median over steps 1-60 of dt_START_S37 / dt_START_B
+S37_G6 = {"pass": -0.3, "fail": -0.5}                  # lag-1 cos over the 0 < s < 1 cells at 2e-6: PASS >= -0.3, FAIL <= -0.5, between = no reading; at 5e-6 report-only
+S37_G7_MAX = 0.05                                      # |Vs_S37 - Vs_B94|_w over ind >= 0.5, relative to |Vs_B94|_w, at every matched write
+S37_G9_MIN = 0.9                                       # S37_FREE / B_FREE median dt over steps 200-300
+S37_G10 = {"pass": 10.0, "fail": 3.0}                  # S37_FREE_3373 / B_FREE_3373 median dt over steps 200-300: PASS >= 10, FAIL < 3, between = UNDECIDED
+S37_FREE_WIN, S37_START_WIN = (200, 300), (1, 60)
+S37_WRITES = 10                                        # the last 10 writes kept: 9 consecutive pairs (steps 41-50)
+# FD_8's nine s = 1 Num^2 pairs of BATCH 94 (run 20261121-202636, steps 41-50), 3 significant figures, as printed by probes/rr08_g6g3.py (docket 20261121-1930-20261121-b94-fixed-dt-probe): used when S37_B94_ENV is not set
+S37_FD8_S1_PINNED = (7.82e-29, 4.12e-29, 2.81e-28, 2.73e-28, 1.24e-28, 9.24e-29, 1.83e-28, 1.87e-28, 6.42e-29)
+
+
+def _s37_verdict(value, lo_pass, lo_fail, *, higher_is_better: bool, between: str) -> str:
+    """PASS / FAIL / `between` for a value against a pass bound and a fail bound (inclusive on the pass side for higher-is-better gates, the design's `>=` / `<=`)."""
+    if value is None:
+        return "VOID"
+    if higher_is_better:
+        return "PASS" if value >= lo_pass else "FAIL" if value < lo_fail else between
+    return "PASS" if value <= lo_pass else "FAIL" if value >= lo_fail else between
+
+
+def s37_dt_series(text: str) -> list:
+    """deltaT of every PHASE_CLOT_DT record, in log order (record k = the child's k-th step)."""
+    out = []
+    for _step, dt in _RT1_DT.findall(text):
+        try:
+            v = float(dt)
+        except ValueError:
+            return []
+        out.append(v if math.isfinite(v) and v > 0 else None)
+    return out if None not in out else []
+
+
+def s37_dt_median(series: list, win: tuple):
+    """Median dt over records win[0]..win[1] (1-based, inclusive); None unless every record of the window exists."""
+    lo, hi = win
+    if len(series) < hi:
+        return None
+    return _fd_median(series[lo - 1:hi])
+
+
+def s37_log_config(text: str) -> dict | None:
+    """residualChi, skeletonVolumeFraction from the log's PHASE_CLOT_CONFIG line (what the solver read), None when either is missing."""
+    m = re.search(r"^PHASE_CLOT_CONFIG .*?\bskeletonVolumeFraction=(\S+) .*?\bresidualChi=(\S+)", text, re.M)
+    if not m:
+        return None
+    try:
+        phi0, chi = float(m.group(1)), float(m.group(2))
+    except ValueError:
+        return None
+    return {"phi0": phi0, "chi": chi} if phi0 > 0 and chi > 0 else None
+
+
+def s37_write_dirs(case: Path) -> list:
+    """The write directories of a case (0.<digits> with Vs, thetaC and thetaH), in time order."""
+    if not case.is_dir():
+        return []
+    d = [p for p in case.iterdir() if p.is_dir() and re.fullmatch(r"0\.\d+", p.name) and all((p / f).is_file() for f in ("Vs", "thetaC", "thetaH"))]
+    return sorted(d, key=lambda p: float(p.name))
+
+
+def s37_load_writes(case: Path, restart_name: str | None) -> dict:
+    """{'names', 'Vs' (per write: list of (x, y)), 'th' (thetaC + thetaH), 'V'} of the child's per-step writes AFTER the restart write; raises ValueError (the gate then reads VOID) unless exactly S37_WRITES remain
+    and every field holds one value per cell (a uniform field is broadcast)."""
+    dirs = [d for d in s37_write_dirs(case) if d.name != restart_name]
+    if len(dirs) != S37_WRITES:
+        raise ValueError(f"{len(dirs)} write directories after the restart write, expected {S37_WRITES} (the last 10 kept): {[d.name for d in dirs][:12]}")
+    vc = case / "0" / "Vc"
+    f = rt1_read_field(vc) if vc.is_file() else None
+    if f is None:
+        raise ValueError(f"{vc} is absent or not a field: the cell volumes are needed")
+    V = rt1_broadcast(f, f[1], "Vc")
+    n = len(V)
+    Vs, th = [], []
+    for d in dirs:
+        v = rt1_read_field(d / "Vs")
+        if v is None:
+            raise ValueError(f"{d / 'Vs'} is not a vector field")
+        flat = v[2] * n if v[0] == "uniform" and len(v[2]) == 3 else v[2]
+        if len(flat) != 3 * n:
+            raise ValueError(f"{d / 'Vs'}: {len(flat)} numbers for {n} cells")
+        Vs.append([(flat[3 * i], flat[3 * i + 1]) for i in range(n)])
+        c, h = rt1_broadcast(rt1_read_field(d / "thetaC"), n, "thetaC"), rt1_broadcast(rt1_read_field(d / "thetaH"), n, "thetaH")
+        th.append([a + b for a, b in zip(c, h)])
+    return {"names": [d.name for d in dirs], "Vs": Vs, "th": th, "V": V}
+
+
+def s37_pair_stats(w: dict, chi: float, phi0: float) -> dict:
+    """The fields' statistics of 10 consecutive writes (rr08): S1[j-1] = sum th_j V |Vs_j - Vs_(j-1)|^2 over ind_j >= 2c (c = chi/2, ind = max(thetaC + thetaH, 0)/phi0), j = 1..9; ramp_cos[j-2] = the th_j V weighted
+    cosine of dVs_j and dVs_(j-1) over the cells with 0 < s_j < 1 (s = clip((ind - c)/c, 0, 1)), j = 2..9, None where a denominator is 0; n_ramp[j-2] its cell count."""
+    c, V, n = 0.5 * chi, w["V"], len(w["V"])
+    ind = [[max(t, 0.0) / phi0 for t in th] for th in w["th"]]
+    dV = [None] + [[(a[0] - b[0], a[1] - b[1]) for a, b in zip(w["Vs"][j], w["Vs"][j - 1])] for j in range(1, S37_WRITES)]
+    S1, cos, nr = [], [], []
+    for j in range(1, S37_WRITES):
+        S1.append(sum(w["th"][j][i] * V[i] * (dV[j][i][0] ** 2 + dV[j][i][1] ** 2) for i in range(n) if ind[j][i] >= 2 * c))
+    for j in range(2, S37_WRITES):
+        num = aa = bb = 0.0
+        cnt = 0
+        for i in range(n):
+            s = min(max((ind[j][i] - c) / c, 0.0), 1.0)
+            if 0.0 < s < 1.0:
+                wt = w["th"][j][i] * V[i]
+                a, b = dV[j][i], dV[j - 1][i]
+                num += wt * (a[0] * b[0] + a[1] * b[1])
+                aa += wt * (a[0] ** 2 + a[1] ** 2)
+                bb += wt * (b[0] ** 2 + b[1] ** 2)
+                cnt += 1
+        cos.append(num / math.sqrt(aa * bb) if aa > 0 and bb > 0 else None)
+        nr.append(cnt)
+    return {"S1": S1, "ramp_cos": cos, "n_ramp": nr}
+
+
+def s37_body_ratios(a: dict, b: dict, phi0: float) -> dict:
+    """G7: at every write time the two children share, |Vs_a - Vs_b|_w / |Vs_b|_w over the cells with ind_b >= 0.5, w = th_b V, |x|_w = sqrt(sum w |x|^2). `a` = the S37 child, `b` = BATCH 94's FD_8."""
+    common = [t for t in a["names"] if t in b["names"]]
+    out = {}
+    for t in common:
+        ia, ib = a["names"].index(t), b["names"].index(t)
+        num = den = 0.0
+        for i, v in enumerate(b["V"]):
+            if max(b["th"][ib][i], 0.0) / phi0 >= 0.5:
+                wt = b["th"][ib][i] * v
+                x, y = a["Vs"][ia][i], b["Vs"][ib][i]
+                num += wt * ((x[0] - y[0]) ** 2 + (x[1] - y[1]) ** 2)
+                den += wt * (y[0] ** 2 + y[1] ** 2)
+        out[t] = math.sqrt(num / den) if den > 0 else None
+    return out
+
+
+def _s37_fd_m(fd: dict | None, dt):
+    """M(dt) of a fixed_dt reader exactly as BATCH 94 read it: the median of Num over steps 4-20 after G-T (the steps ending in a tear window dropped); (None, why) when it cannot be read."""
+    if not fd:
+        return None, "no fixed_dt block (the child did not run or its log cannot be read)"
+    st = _fd_steps(fd)
+    if not st or not dt:
+        return None, "the step numbering cannot be trusted"
+    drop = _fd_dropped(st, _fd_tear_times(st), dt)
+    kept = _fd_vals(st, FD_WIN[0], FD_WIN[1], "num", drop)
+    unknown = [j for j, v in st.items() if v["tear"] is None and j != max(st)]
+    if unknown or len(kept) < FD_GT_MIN:
+        return None, f"G-T: {len(kept)} steps kept of {FD_WIN[0]}-{FD_WIN[1]}, {len(unknown)} steps with an unknown tear count"
+    return _fd_median(kept), None
+
+
+def s37_run1_score(runs: Path, children: dict, env: dict | None = None) -> dict:
+    """The S37 run-1 gates from the returned children (`children` = assess_child results, `runs` = the case's runs/ directory). A gate whose inputs are missing reads VOID with the reason; nothing is defaulted.
+    G1, G2 from the fixed_dt blocks of S37_8 / S37_7 (the same M as BATCH 94); G5, G9, G10 from the DT records of the paired children; G3', G6, G7 from the writes (G7 and the exact FD_8 pairs need S37_B94_ENV)."""
+    env = env if env is not None else {}
+    G: dict = {}
+
+    def fd_of(cid):
+        return ((children.get(cid) or {}).get("s26") or {}).get("fixed_dt")
+
+    def text_of(cid):
+        p = runs / cid / "log.phaseClotAxisymmetricFluid"
+        return p.read_text(errors="replace") if p.is_file() else ""
+
+    # G1, G2
+    m8, why8 = _s37_fd_m(fd_of("S37_8"), (fd_of("S37_8") or {}).get("fixed_delta_t_s"))
+    m7, why7 = _s37_fd_m(fd_of("S37_7"), (fd_of("S37_7") or {}).get("fixed_delta_t_s"))
+    G["G1"] = {"verdict": _s37_verdict(m8, S37_G1["pass"], S37_G1["fail"], higher_is_better=False, between="UNDECIDED"), "M_5e-8": m8, "pass_at_most": S37_G1["pass"], "fail_at_least": S37_G1["fail"], **({"why": why8} if why8 else {})}
+    r2 = (m7 / m8) if m7 is not None and m8 else None
+    G["G2"] = {"verdict": _s37_verdict(r2, S37_G2["pass"], S37_G2["fail"], higher_is_better=True, between="UNDECIDED"), "M_5e-7": m7, "M_5e-8": m8, "ratio": r2, "pass_at_least": S37_G2["pass"], "fail_below": S37_G2["fail"],
+                **({"why": why8 or why7} if (why8 or why7) else {})}
+    # the writes of the fixed children (G3', G6, G7)
+    stats, loaded, cfgs, errs = {}, {}, {}, {}
+    for cid in S37_FIXED:
+        try:
+            rec = json.loads((runs / cid / "restart.json").read_text())
+            cfg = s37_log_config(text_of(cid))
+            if cfg is None:
+                raise ValueError("the log has no PHASE_CLOT_CONFIG residualChi / skeletonVolumeFraction")
+            loaded[cid] = s37_load_writes(runs / cid, rec.get("chosen") if isinstance(rec, dict) else None)
+            cfgs[cid] = cfg
+            stats[cid] = s37_pair_stats(loaded[cid], cfg["chi"], cfg["phi0"])
+        except (OSError, ValueError, KeyError) as error:
+            errs[cid] = case_relative_error(error, runs / cid)      # no absolute path in result.json: the same run reported twice must not differ in where it was unpacked
+    b94 = None
+    if env.get(S37_B94_ENV):
+        base = Path(env[S37_B94_ENV])
+        try:
+            b94_dirs = [d for d in s37_write_dirs(base)]
+            names_a = (loaded.get("S37_8") or {}).get("names") or []
+            b94 = s37_load_writes(base, next((d.name for d in b94_dirs if d.name not in names_a), None)) if len(b94_dirs) == S37_WRITES + 1 else s37_load_writes(base, None)
+        except (OSError, ValueError) as error:
+            errs["B94_FD_8"] = case_relative_error(error, base)
+    # G3'
+    if "S37_8" in stats:
+        cfg = cfgs["S37_8"]
+        ref = list(S37_FD8_S1_PINNED)
+        ref_src = f"pinned (3 significant figures, probes/rr08_g6g3.py on BATCH 94): set {S37_B94_ENV} for the exact pairs"
+        if b94 is not None:
+            ref = s37_pair_stats(b94, cfg["chi"], cfg["phi0"])["S1"]
+            ref_src = f"computed from {env[S37_B94_ENV]}"
+        s1 = stats["S37_8"]["S1"]
+        ratios = [a / b for a, b in zip(s1, ref) if b > 0]
+        med = lambda v: _fd_median(list(v))
+        rm = med(s1) / med(ref) if med(ref) else None
+        G["G3'"] = {"verdict": _s37_verdict(rm, S37_G3["pass"], S37_G3["fail"], higher_is_better=False, between="PARTIAL"), "ratio_of_medians": rm, "median_of_pair_ratios": (med(ratios) if len(ratios) == len(s1) else None),
+                    "S37_8_S1_pairs": s1, "FD_8_S1_pairs": ref, "FD_8_source": ref_src, "pass_at_most": S37_G3["pass"], "partial_to": S37_G3["fail"],
+                    "partial_means": "no ship on G3' alone", **({"fail_action": "log per step, on the 20 hot s = 1 cells, the FCT limiter's active faces and the sign of dVs against the row neighbours; predicted causes in order: the cluster/odd-even mode (76155), an FCT limiter switch, the BSD explicit half, the be gradient, R3 coupling, the torn path"}
+                                                                                                                if rm is not None and rm >= S37_G3["fail"] else {})}
+    else:
+        G["G3'"] = {"verdict": "VOID", "why": errs.get("S37_8", "S37_8 not returned")}
+    # G6 (at 2e-6; 5e-6 report-only)
+    for key, cid, gate in (("G6", "S37_2", True), ("G6_5e-6_report_only", "S37_6", False)):
+        if cid in stats:
+            cs = [c for c in stats[cid]["ramp_cos"] if c is not None]
+            med_cos = _fd_median(cs) if len(cs) == len(stats[cid]["ramp_cos"]) else None
+            G[key] = {"verdict": (_s37_verdict(med_cos, S37_G6["pass"], S37_G6["fail"], higher_is_better=True, between="NO_READING") if gate else "REPORT"), "median_lag1_cos_ramp": med_cos,
+                      "per_write": stats[cid]["ramp_cos"], "n_ramp": stats[cid]["n_ramp"], **({"pass_at_least": S37_G6["pass"], "fail_at_most": S37_G6["fail"]} if gate else {"why": "report-only: the prediction -0.64 cannot be told from the shipped -0.721"})}
+        else:
+            G[key] = {"verdict": "VOID", "why": errs.get(cid, f"{cid} not returned")}
+    # G7
+    if "S37_8" in loaded and b94 is not None:
+        rel = s37_body_ratios(loaded["S37_8"], b94, cfgs["S37_8"]["phi0"])
+        worst = max((v for v in rel.values() if v is not None), default=None)
+        G["G7"] = {"verdict": ("VOID" if not rel or worst is None or None in rel.values() else "PASS" if worst <= S37_G7_MAX else "FAIL"), "max_relative_difference": worst, "per_write": rel, "pass_at_most": S37_G7_MAX,
+                   **({"why": "no write time in common with BATCH 94's FD_8"} if not rel else {})}
+    else:
+        G["G7"] = {"verdict": "VOID", "why": errs.get("S37_8") or errs.get("B94_FD_8") or f"{S37_B94_ENV} is not set (BATCH 94's FD_8 writes are not in this run)"}
+    # G5, G9, G10 from the DT records
+    def pair(num_id, den_id, win):
+        a, b = s37_dt_series(text_of(num_id)), s37_dt_series(text_of(den_id))
+        return a, b, s37_dt_median(a, win), s37_dt_median(b, win)
+    a, b, _, _ = pair("START_S37", "START_B", S37_START_WIN)
+    lo, hi = S37_START_WIN
+    if len(a) >= hi and len(b) >= hi:
+        per = [x / y for x, y in zip(a[lo - 1:hi], b[lo - 1:hi])]
+        med_r = _fd_median(per)
+        G["G5"] = {"verdict": "PASS" if S37_G5_BAND[0] <= med_r <= S37_G5_BAND[1] else "FAIL", "median_ratio": med_r, "band": list(S37_G5_BAND), "per_step_max_abs_dev": max(abs(r - 1.0) for r in per), "steps": [lo, hi]}
+    else:
+        G["G5"] = {"verdict": "VOID", "why": f"START_S37 has {len(a)} and START_B {len(b)} DT records; steps {lo}-{hi} of both are needed"}
+    for key, num_id, den_id, rule in (("G9", "S37_FREE", "B_FREE", "pass"), ("G10", "S37_FREE_3373", "B_FREE_3373", "stall")):
+        a, b, ma, mb = pair(num_id, den_id, S37_FREE_WIN)
+        if ma is None or mb is None:
+            G[key] = {"verdict": "VOID", "why": f"{num_id} has {len(a)} and {den_id} {len(b)} DT records; steps {S37_FREE_WIN[0]}-{S37_FREE_WIN[1]} of both are needed"}
+            continue
+        r = ma / mb
+        v = (("PASS" if r >= S37_G9_MIN else "FAIL") if rule == "pass" else _s37_verdict(r, S37_G10["pass"], S37_G10["fail"], higher_is_better=True, between="UNDECIDED"))
+        G[key] = {"verdict": v, "ratio_of_median_dt": r, f"median_dt_{num_id}": ma, f"median_dt_{den_id}": mb, "steps": list(S37_FREE_WIN),
+                  **({"pass_at_least": S37_G9_MIN} if rule == "pass" else {"pass_at_least": S37_G10["pass"], "fail_below": S37_G10["fail"]})}
+    need = ("G1", "G2", "G3'", "G5", "G7")      # D8.4: run 2 is packaged only after run 1 passes G1-G5 and G7 (G4, the kernel tests, is scored by scripts/s19_block_kernel_test.cpp, not here)
+    v = [G[g]["verdict"] for g in need]
+    return {"gates": G, "verdicts": {g: x["verdict"] for g, x in G.items()}, "errors": errs,
+            "run2_allowed": (False if any(x not in ("PASS", "VOID") for x in v) else None if "VOID" in v else True),
+            "run2_needs": list(need) + ["G4 (kernel tests, not scored here)"], "not_scored_here": ["G4", "G8"]}
 
 
 def s26_report(text: str, spec: dict) -> dict:
@@ -8962,6 +9219,9 @@ def main() -> int:
     fd_probe = score_fixed_dt_probe({cid: c["s26"]["fixed_dt"] for cid, c in children.items() if cid in FD_IDS and (c.get("s26") or {}).get("fixed_dt")}) if any(
         cid in FD_IDS and (c.get("s26") or {}).get("fixed_dt") for cid, c in children.items()) else None
 
+    # S37 run 1 (BATCH 95): the gates of its children read together; no key, no print when none of them ran.
+    s37_run1 = s37_run1_score(runs, children, dict(os.environ)) if any(cid in S37_IDS for cid in children) else None
+
     result = {
         "case": "AM2020_planar_mural_detachment",
         "what_this_is": controls["_what_this_is_and_is_not"],
@@ -8983,6 +9243,7 @@ def main() -> int:
         **({"ax": ax} if ax else {}),
         "s25_stability_failures": sorted(cid for cid, v in s25_stab.items() if v == "FAIL"),
         **({"fixed_dt_probe": fd_probe} if fd_probe else {}),
+        **({"s37_run1": s37_run1} if s37_run1 else {}),
         "growth_vs_flow": growth_table(children, controls),
         "required_strength": required_strength_table(children),
         "deformation": deformation_table(children, controls),
@@ -9029,6 +9290,7 @@ def main() -> int:
         **({"y_plug": y_plug} if y_plug else {}),
         **({"y_mm": y_mm} if y_mm else {}),
         **({"ax": ax} if ax else {}),
+        **({"s37_run1": {"verdicts": s37_run1["verdicts"], "run2_allowed": s37_run1["run2_allowed"]}} if s37_run1 else {}),
         "growth_exponent": result["growth_vs_flow"]["flow_dependence"]["exponent"],
         "required_strength_rows": len(result["required_strength"]["rows"]),
         "demonstration": [

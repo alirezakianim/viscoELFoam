@@ -111,8 +111,32 @@
 //       in a row); refining the first solve too moves the final solution by
 //       at most 1e-12 per variable
 //   K21 (check 6) the cached stencil gives x and F bit for bit
+//
+// S37 (research/designs/2026-11-21-S37-continuous-skeleton-lumen-transition.md
+// rev. 2, section 7), on the front30 fixture with R3 on; the reference is the
+// shipped kernel, scripts/s37_block_kernel_reference.H (namespace
+// blockCoupledS36):
+//   K22a s = 1 on every cell: CSR p, i, x, b, then x, F, Fv, El after the step,
+//       memcmp-identical to the shipped kernel; plant: s = 1 - 2^-52 in one
+//       cell must make the comparison fail
+//   K22b s = 0 on 18 isSkel cells (12 next to the band, 6 on the inlet): CSR and b memcmp-equal to
+//       the shipped kernel with those cells flagged band in the same S; Vs == U
+//       bitwise there, El_f == +0 bitwise on faces with an s = 0 side, x and F
+//       memcmp-equal to the shipped band solution
+//   K22c continuity: max|Vs - U| over those cells at s = 2^-39 over s = 2^-40
+//       in [1.999, 2.001]; |x(2^-40) - x(0)|inf <= 1e-9 |x(0)|inf
+//   K22d lambda_min(Sym Z_R) > 0 (Z_R: the slip W = Vs - U response over the
+//       ramp rows to loads on them, from the s = 1 matrix, dense); the
+//       kernel's rows equal s A(1) + (1 - s) A(0); 200 random s plus {2^-40,
+//       1e-3, 0.1, 0.5, 0.9, 1 - 2^-40}: status OK, linRes <= 1e-12, x equal
+//       to the dense solve to 1e-10, the final cell sums of F vanish (1e-12
+//       of the flux scale), min dense pivot >= 1e-12 of its s = 1
+//       value, det sign unchanged
+//   K22e plant: one ramp row negated before blending (dense model): K22d's
+//       lines flag it (lambda_min < 0 and a det sign change)
 #include "blockCoupledKernel.H"
 #include "s19a_block_kernel_reference.H"
+#include "s37_block_kernel_reference.H"
 
 #include <cstdio>
 #include <cstdlib>
@@ -633,6 +657,83 @@ static Vec toBlock(const Vec& xi, int N) { Vec y(5*N); for (int P = 0; P < N; ++
 static Vec toInter(const Vec& yb, int N) { Vec x(5*N); for (int P = 0; P < N; ++P) for (int k = 0; k < 5; ++k) x[idx(P, k)] = yb[k*N + P]; return x; }
 static double relmax(const Vec& a, const Vec& b) { double d = 0, s = 0; for (std::size_t i = 0; i < a.size(); ++i) { d = std::max(d, std::fabs(a[i] - b[i])); s = std::max(s, std::fabs(b[i])); } return s > 0 ? d/s : d; }
 
+// ---- S37 K22 helpers ----
+template<class T>
+static bool bytesEq(const std::vector<T>& a, const std::vector<T>& b)
+{
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size()*sizeof(T)) == 0);
+}
+// The shipped kernel takes its own types: copy the inputs field by field (Coeffs::s has no counterpart).
+static blockCoupledS36::Mesh toS36(const Mesh& mm)
+{
+    blockCoupledS36::Mesh mo;
+    mo.nCells = mm.nCells; mo.V = mm.V; mo.Cx = mm.Cx; mo.Cy = mm.Cy; mo.own = mm.own; mo.nei = mm.nei;
+    mo.Sx = mm.Sx; mo.Sy = mm.Sy; mo.magS = mm.magS; mo.w = mm.w; mo.ndc = mm.ndc; mo.kx = mm.kx; mo.ky = mm.ky;
+    mo.bCell = mm.bCell; mo.bSx = mm.bSx; mo.bSy = mm.bSy; mo.bMagS = mm.bMagS; mo.bOpen = mm.bOpen;
+    return mo;
+}
+static blockCoupledS36::Coeffs toS36(const Coeffs& c)
+{
+    blockCoupledS36::Coeffs co;
+    for (int k = 0; k < 2; ++k) { co.dU[k] = c.dU[k]; co.sU[k] = c.sU[k]; co.dVs[k] = c.dVs[k]; co.sVs[k] = c.sVs[k]; }
+    co.upU = c.upU; co.loU = c.loU; co.upVs = c.upVs; co.loVs = c.loVs;
+    co.K = c.K; co.Kres = c.Kres; co.phiF = c.phiF; co.phiS = c.phiS;
+    co.FelX = c.FelX; co.FelY = c.FelY; co.isSkel = c.isSkel;
+    co.phiFf = c.phiFf; co.phiSf = c.phiSf; co.rAf = c.rAf; co.cEf = c.cEf; co.fSigE = c.fSigE;
+    co.bPhiF = c.bPhiF; co.bPhiS = c.bPhiS; co.bRAf = c.bRAf; co.bCE = c.bCE; co.bFSigE = c.bFSigE;
+    co.bWallFlux = c.bWallFlux; co.pvIC = c.pvIC; co.pvBC = c.pvBC; co.pgIC = c.pgIC; co.pgBC = c.pgBC;
+    co.r3 = c.r3; co.nu3w = c.nu3w; co.bNu3w = c.bNu3w; co.eliminateLumen = c.eliminateLumen;
+    return co;
+}
+static Dense denseOf(const Csr& A)
+{
+    Dense D(A.n, A.n);
+    for (int r = 0; r < A.n; ++r) for (int q = A.p[r]; q < A.p[r + 1]; ++q) D(r, A.i[q]) += A.x[q];
+    return D;
+}
+// Partial-pivoting elimination: the smallest |pivot| and the sign of det A.
+static void pivotInfo(Dense A, double& minPiv, int& sign)
+{
+    const int n = A.r; minPiv = 1e300; sign = 1;
+    for (int k = 0; k < n; ++k)
+    {
+        int piv = k; double best = std::fabs(A(k, k));
+        for (int i = k + 1; i < n; ++i) if (std::fabs(A(i, k)) > best) { best = std::fabs(A(i, k)); piv = i; }
+        if (piv != k) { for (int j = 0; j < n; ++j) std::swap(A(k, j), A(piv, j)); sign = -sign; }
+        minPiv = std::min(minPiv, std::fabs(A(k, k)));
+        if (A(k, k) == 0) { sign = 0; return; }
+        if (A(k, k) < 0) sign = -sign;
+        for (int i = k + 1; i < n; ++i)
+        {
+            const double f = A(i, k)/A(k, k);
+            if (f == 0) continue;
+            for (int j = k; j < n; ++j) A(i, j) -= f*A(k, j);
+        }
+    }
+}
+// Cyclic Jacobi: the smallest eigenvalue of a symmetric matrix.
+static double symMinEig(Dense A)
+{
+    const int n = A.r;
+    for (int sweep = 0; sweep < 100; ++sweep)
+    {
+        double off = 0, diag = 0;
+        for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) (i == j ? diag : off) += A(i, j)*A(i, j);
+        if (off <= 1e-30*diag) break;
+        for (int p = 0; p < n; ++p) for (int q = p + 1; q < n; ++q)
+        {
+            if (A(p, q) == 0) continue;
+            const double th = 0.5*(A(q, q) - A(p, p))/A(p, q);
+            const double t = (th >= 0 ? 1.0 : -1.0)/(std::fabs(th) + std::sqrt(th*th + 1.0));
+            const double cs = 1.0/std::sqrt(t*t + 1.0), sn = t*cs;
+            for (int k = 0; k < n; ++k) { const double a = A(k, p), b = A(k, q); A(k, p) = cs*a - sn*b; A(k, q) = sn*a + cs*b; }
+            for (int k = 0; k < n; ++k) { const double a = A(p, k), b = A(q, k); A(p, k) = cs*a - sn*b; A(q, k) = sn*a + cs*b; }
+        }
+    }
+    double lo = 1e300; for (int i = 0; i < n; ++i) lo = std::min(lo, A(i, i));
+    return lo;
+}
+
 static Vec refStep(const Ref& R, const Vec& xb0, int N, int k)
 {
     Vec p(xb0.begin() + 4*N, xb0.end()), x;
@@ -1132,6 +1233,193 @@ int main()
                 && std::memcmp(sA.F.data(), sB.F.data(), sA.F.size()*sizeof(double)) == 0;
         }
         check(same, "K21", "the cached stencil gives x and F bit-identical to a stencil computed each step", 0.0);
+    }
+
+    // ---------------- S37 (design 2026-11-21 rev. 2, section 7): K22 ----------------
+    // front30(4, .): isSkel = columns 0-3, the band columns 4-5. The ramp
+    // cells are the isSkel cells of columns 2-3 (12, next to the band) and of
+    // column 0 (6, on the open inlet, so the boundary El weight is reached).
+    {
+        const blockCoupledS36::Mesh m36 = toS36(m30);
+        std::vector<blockCoupledS36::LsqRow> L36; blockCoupledS36::lsqRows(m36, L36);
+        std::vector<int> ramp; for (int P = 0; P < N30; ++P) if (P % 12 == 0 || P % 12 == 2 || P % 12 == 3) ramp.push_back(P);
+        const Coeffs base = front30(4, 0);
+        std::vector<char> S; dilatePattern(m30, base.isSkel, blockPatternBand, S);
+        // the solver's s: 1 on isSkel, 0 off it, sv on the ramp cells
+        auto withS = [&](const double sv) { Coeffs cc = base; cc.s.assign(N30, 0.0); for (int P = 0; P < N30; ++P) if (cc.isSkel[P]) cc.s[P] = 1.0; for (int P : ramp) cc.s[P] = sv; return cc; };
+        auto stepOf = [&](const Coeffs& cc, const int nNonOrth) { UmfpackLU lu; Pattern pat; pat.S = S; Step s; solveStep(m30, cc, nNonOrth, x30, lu, s, L30, pat); return s; };
+        struct Same { bool A = false, b = false, x = false, F = false, Fv = false, El = false; };
+        auto compare = [&](const Coeffs& cn, const blockCoupledS36::Coeffs& co)
+        {
+            Same r;
+            Csr An; Vec bn; Layout ln; assemble(m30, cn, gaussGradRows(m30, cn), L30, An, bn, ln, S);
+            blockCoupledS36::Csr Ao; Vec bo; blockCoupledS36::Layout lo;
+            blockCoupledS36::assemble(m36, co, blockCoupledS36::gaussGradRows(m36, co), L36, Ao, bo, lo, S);
+            r.A = An.n == Ao.n && An.p == Ao.p && An.i == Ao.i && bytesEq(An.x, Ao.x);
+            r.b = bytesEq(bn, bo);
+            const Step sn = stepOf(cn, 2);
+            blockCoupledS36::UmfpackLU luo; blockCoupledS36::Pattern po; po.S = S; blockCoupledS36::Step so;
+            blockCoupledS36::solveStep(m36, co, 2, x30, luo, so, L36, po);
+            const bool ok = sn.status == UMFPACK_OK && so.status == UMFPACK_OK;
+            r.x = ok && bytesEq(sn.x, so.x);
+            r.F = ok && bytesEq(sn.F, so.F) && bytesEq(sn.bF, so.bF);
+            r.Fv = ok && bytesEq(sn.Fv, so.Fv) && bytesEq(sn.bFv, so.bFv);
+            r.El = ok && bytesEq(sn.El, so.El) && bytesEq(sn.bEl, so.bEl);
+            return r;
+        };
+
+        // K22a: s = 1 is the shipped kernel byte for byte (the solver's s, and s = 1 in every cell).
+        for (int lit = 0; lit < 2; ++lit)
+        {
+            Coeffs cn = withS(1.0); if (lit) cn.s.assign(N30, 1.0);
+            const Same r = compare(cn, toS36(cn));
+            check(r.A && r.b, "K22a", lit ? "s = 1 in every cell: CSR p, i, x and b memcmp-identical to the shipped kernel"
+                                          : "s = 1 on isSkel, 0 off it: CSR p, i, x and b memcmp-identical to the shipped kernel", 0.0);
+            check(r.x && r.F && r.Fv && r.El, "K22a", lit ? "s = 1 in every cell: x, F, Fv, El memcmp-identical to the shipped kernel"
+                                                          : "s = 1 on isSkel, 0 off it: x, F, Fv, El memcmp-identical to the shipped kernel", 0.0);
+        }
+        {
+            Coeffs cp = withS(1.0); cp.s[ramp[0]] = 1.0 - std::ldexp(1.0, -52);
+            const Same r = compare(cp, toS36(cp));
+            std::printf("K22a plant s = 1 - 2^-52 in cell %d: A %d b %d x %d F %d Fv %d El %d (1 = identical)\n", ramp[0], r.A, r.b, r.x, r.F, r.Fv, r.El);
+            check(!(r.A && r.b && r.x && r.F && r.Fv && r.El), "K22a", "plant: s = 1 - 2^-52 in one cell makes the memcmp comparison fail", 0.0);
+        }
+
+        // K22b: s = 0 on the ramp cells is the shipped band, byte for byte.
+        {
+            const Coeffs cn = withS(0.0);
+            Coeffs cb = cn; for (int P : ramp) cb.isSkel[P] = 0;
+            int nAdj = 0; for (int P : ramp) nAdj += (cn.isSkel[P] && P % 12 >= 2) ? 1 : 0;
+            check(nAdj >= 10, "K22b", "fixture: >= 10 isSkel cells at s = 0 next to the band", double(nAdj));
+            const Same r = compare(cn, toS36(cb));
+            check(r.A && r.b, "K22b", "s = 0 rows and b memcmp-equal to the shipped band rows (the cells flagged band in the same S)", 0.0);
+            check(r.x && r.F, "K22b", "x and F memcmp-equal to the shipped band solution", 0.0);
+            const Step s = stepOf(cn, 2);
+            bool vsU = s.status == UMFPACK_OK;
+            for (int P : ramp) for (int k = 0; k < 2; ++k) vsU = vsU && std::memcmp(&s.x[idx(P, 2 + k)], &s.x[idx(P, k)], sizeof(double)) == 0;
+            check(vsU, "K22b", "Vs == U bitwise in every s = 0 cell", 0.0);
+            const double z = 0.0; int nF = 0; bool el0 = s.status == UMFPACK_OK;
+            std::vector<char> isRamp(N30, 0); for (int P : ramp) isRamp[P] = 1;
+            for (std::size_t f = 0; f < m30.own.size(); ++f) if (isRamp[m30.own[f]] || isRamp[m30.nei[f]]) { ++nF; el0 = el0 && std::memcmp(&s.El[f], &z, sizeof z) == 0; }
+            for (std::size_t bf = 0; bf < m30.bCell.size(); ++bf) if (isRamp[m30.bCell[bf]]) { ++nF; el0 = el0 && std::memcmp(&s.bEl[bf], &z, sizeof z) == 0; }
+            check(nF > 0 && el0, "K22b", "El_f == +0 bitwise on every face with an s = 0 side", double(nF));
+        }
+
+        // K22c: continuity at s -> 0.
+        {
+            const Step s39 = stepOf(withS(std::ldexp(1.0, -39)), 2), s40 = stepOf(withS(std::ldexp(1.0, -40)), 2), s0 = stepOf(withS(0.0), 2);
+            const bool ok = s39.status == UMFPACK_OK && s40.status == UMFPACK_OK && s0.status == UMFPACK_OK;
+            double w39 = 0, w40 = 0;
+            for (int P : ramp) for (int k = 0; k < 2; ++k)
+            {
+                w39 = std::max(w39, std::fabs(s39.x[idx(P, 2 + k)] - s39.x[idx(P, k)]));
+                w40 = std::max(w40, std::fabs(s40.x[idx(P, 2 + k)] - s40.x[idx(P, k)]));
+            }
+            const double ratio = w40 > 0 ? w39/w40 : 0.0;
+            double dx = 0, xs = 0; for (std::size_t i = 0; i < s0.x.size(); ++i) { dx = std::max(dx, std::fabs(s40.x[i] - s0.x[i])); xs = std::max(xs, std::fabs(s0.x[i])); }
+            std::printf("K22c: max|Vs - U| over the ramp cells %.6e at 2^-39, %.6e at 2^-40; |x(2^-40) - x(0)|inf %.3e, |x(0)|inf %.3e\n", w39, w40, dx, xs);
+            check(ok && ratio >= 1.999 && ratio <= 2.001, "K22c", "(Vs - U)(2^-39)/(Vs - U)(2^-40) in [1.999, 2.001]", ratio);
+            check(ok && dx <= 1e-9*xs, "K22c", "|x(2^-40) - x(0)|inf <= 1e-9 |x(0)|inf", xs > 0 ? dx/xs : dx);
+        }
+
+        // K22d / K22e: non-singularity on the ramp rows, dense.
+        {
+            check(std::fabs(symMinEig([] { Dense D(2, 2); D(0, 0) = 2; D(0, 1) = 1; D(1, 0) = 1; D(1, 1) = 2; return D; }()) - 1.0) <= 1e-14,
+                  "K22d", "fixture: the eigen routine gives 1 for [[2, 1], [1, 2]]", 0.0);
+            Csr A1c, A0c; Vec b1, b0v; Layout l1, l0;
+            const Coeffs c1 = withS(1.0), c0 = withS(0.0);
+            assemble(m30, c1, gaussGradRows(m30, c1), L30, A1c, b1, l1, S);
+            assemble(m30, c0, gaussGradRows(m30, c0), L30, A0c, b0v, l0, S);
+            const Dense A1 = denseOf(A1c), A0 = denseOf(A0c);
+            const int n = A1.r;
+            std::vector<int> rows, wS, wU, rowCell;   // the ramp rows; W = x[wS] - x[wU]
+            for (int P : ramp) for (int k = 0; k < 2; ++k) { rows.push_back(l1.row[idx(P, 2 + k)]); wS.push_back(l1.col[idx(P, 2 + k)]); wU.push_back(l1.col[idx(P, k)]); rowCell.push_back(P); }
+            const int mR = int(rows.size());
+            std::vector<char> isRampRow(n, 0); for (int r : rows) isRampRow[r] = 1;
+            double offRamp = 0; for (int i = 0; i < n; ++i) if (!isRampRow[i]) for (int j = 0; j < n; ++j) offRamp = std::max(offRamp, std::fabs(A1(i, j) - A0(i, j)));
+            check(offRamp == 0, "K22d", "fixture: A(1) and A(0) differ only on the ramp rows", offRamp);
+            auto blend = [&](const Dense& Ahi, const std::vector<double>& sc)   // sc per ramp cell index
+            {
+                Dense D = Ahi;
+                for (int q = 0; q < mR; ++q) { const double sv = sc[q/2]; for (int j = 0; j < n; ++j) D(rows[q], j) = sv*Ahi(rows[q], j) + (1 - sv)*A0(rows[q], j); }
+                return D;
+            };
+            auto zr = [&](const Dense& Ahi)
+            {
+                Dense Z(mR, mR);
+                for (int j = 0; j < mR; ++j)
+                {
+                    Vec e(n, 0.0); e[rows[j]] = 1.0;
+                    const Vec y = gaussSolve(Ahi, e);
+                    for (int i = 0; i < mR; ++i) Z(i, j) = y[wS[i]] - y[wU[i]];
+                }
+                Dense Sy(mR, mR); for (int i = 0; i < mR; ++i) for (int j = 0; j < mR; ++j) Sy(i, j) = 0.5*(Z(i, j) + Z(j, i));
+                return symMinEig(Sy);
+            };
+            double piv1; int sign1; pivotInfo(A1, piv1, sign1);
+            const double lam = zr(A1);
+            std::printf("K22d: n %d, %d ramp rows, lambda_min(Sym Z_R) = %.6e, min pivot at s = 1 %.6e, det sign %d\n", n, mR, lam, piv1, sign1);
+            check(lam > 0, "K22d", "lambda_min(Sym Z_R) > 0 on the ramp rows", lam);
+            std::mt19937 r22(3722);
+            std::vector<std::vector<double>> sets;
+            for (int t = 0; t < 200; ++t) { std::vector<double> v(ramp.size()); for (auto& x : v) { do { x = U01(r22); } while (!(x > 0 && x < 1)); } sets.push_back(v); }
+            for (double sv : {std::ldexp(1.0, -40), 1e-3, 0.1, 0.5, 0.9, 1.0 - std::ldexp(1.0, -40)}) sets.push_back(std::vector<double>(ramp.size(), sv));
+            int bad = 0, nOk = 0; double worstRes = 0, worstX = 0, worstRow = 0, worstSum = 0, minPivRatio = 1e300; bool signSame = true;
+            { double p0; int sg0; pivotInfo(A0, p0, sg0); signSame = sg0 == sign1; minPivRatio = p0/piv1; }
+            // El_f at s against El_f at s = 1: the weight s_o s_n (internal), s_P (open boundary)
+            const Step st1 = stepOf(c1, 0); double worstEl = st1.status == UMFPACK_OK ? 0.0 : 1.0; int nElW = 0;
+            std::vector<double> sCell(N30, 0.0);
+            for (const auto& v : sets)
+            {
+                Coeffs cc = withS(1.0); for (std::size_t q = 0; q < ramp.size(); ++q) cc.s[ramp[q]] = v[q];
+                for (int P = 0; P < N30; ++P) sCell[P] = cc.isSkel[P] ? cc.s[P] : 0.0;
+                Csr Ak; Vec bk; Layout lk; assemble(m30, cc, gaussGradRows(m30, cc), L30, Ak, bk, lk, S);
+                const Dense Ad = blend(A1, v), Akd = denseOf(Ak);
+                for (int i = 0; i < n; ++i) { double rm = 0, dm = 0; for (int j = 0; j < n; ++j) { rm = std::max(rm, std::fabs(Ad(i, j))); dm = std::max(dm, std::fabs(Akd(i, j) - Ad(i, j))); } worstRow = std::max(worstRow, rm > 0 ? dm/rm : dm); }
+                const Step s = stepOf(cc, 0);
+                if (s.status != UMFPACK_OK) { ++bad; continue; }
+                ++nOk;
+                for (std::size_t f = 0; f < m30.own.size(); ++f)
+                {
+                    const double want = sCell[m30.own[f]]*sCell[m30.nei[f]]*st1.El[f];
+                    if (want != 0 && want != st1.El[f]) ++nElW;
+                    worstEl = std::max(worstEl, std::fabs(s.El[f] - want)/std::max(std::fabs(st1.El[f]), 1e-300));
+                }
+                for (std::size_t bf = 0; bf < m30.bCell.size(); ++bf)
+                {
+                    const double want = sCell[m30.bCell[bf]]*st1.bEl[bf];
+                    if (want != 0 && want != st1.bEl[bf]) ++nElW;
+                    worstEl = std::max(worstEl, std::fabs(s.bEl[bf] - want)/std::max(std::fabs(st1.bEl[bf]), 1e-300));
+                }
+                worstRes = std::max(worstRes, linResOf(s));
+                double fs = 0, cs = 0; for (double v : s.F) fs = std::max(fs, std::fabs(v)); for (double v : s.bF) fs = std::max(fs, std::fabs(v));
+                for (double v : s.cellSum) cs = std::max(cs, std::fabs(v));
+                worstSum = std::max(worstSum, fs > 0 ? cs/fs : cs);
+                const Vec xd = gaussSolve(Akd, bk);
+                double dmax = 0, xmax = 0; for (int i = 0; i < lk.nFull; ++i) { dmax = std::max(dmax, std::fabs(s.x[i] - xd[lk.col[i]])); xmax = std::max(xmax, std::fabs(xd[lk.col[i]])); }
+                worstX = std::max(worstX, xmax > 0 ? dmax/xmax : dmax);
+                double pv; int sg; pivotInfo(Akd, pv, sg);
+                minPivRatio = std::min(minPivRatio, pv/piv1); signSame = signSame && sg == sign1;
+            }
+            std::printf("K22d: %d s sets, %d status OK; worst linRes %.3e, worst rel |x - dense| %.3e, worst rel row |kernel - s A(1) - (1 - s) A(0)| %.3e, min pivot / s = 1 pivot %.3e, det sign constant %d\n",
+                        int(sets.size()), nOk, worstRes, worstX, worstRow, minPivRatio, int(signSame));
+            check(bad == 0, "K22d", "status OK on every s set", double(bad));
+            check(worstRow <= 1e-14, "K22d", "the kernel's rows equal s A(1) + (1 - s) A(0) (rel. 1e-14 per row)", worstRow);
+            check(worstRes <= 1e-12, "K22d", "linRes <= 1e-12 on every s set", worstRes);
+            check(nElW > 0 && worstEl <= 1e-15, "K22d", "El_f = s_o s_n El_f(s = 1) on internal faces and s_P El_f(s = 1) on open boundary faces (rel. 1e-15) on every s set", worstEl);
+            check(worstSum <= 1e-12, "K22d", "the final cell sums of F vanish (<= 1e-12 of the flux scale; El weighted alike in the p row and the fluxes) on every s set", worstSum);
+            check(worstX <= 1e-10, "K22d", "x equals the dense solve to 1e-10 on every s set", worstX);
+            check(minPivRatio >= 1e-12, "K22d", "min dense pivot >= 1e-12 of its s = 1 value", minPivRatio);
+            check(signSame, "K22d", "det A(s) keeps the sign of det A(1) (s = 0 and every s set)", 0.0);
+
+            // K22e: the plant. One ramp row negated before blending.
+            Dense A1p = A1; for (int j = 0; j < n; ++j) A1p(rows[0], j) = -A1(rows[0], j);
+            const double lamP = zr(A1p);
+            std::vector<double> sHi(ramp.size(), 1.0), sLo(ramp.size(), 1.0); sLo[0] = 0.0;
+            double pHi, pLo; int gHi, gLo; pivotInfo(blend(A1p, sHi), pHi, gHi); pivotInfo(blend(A1p, sLo), pLo, gLo);
+            std::printf("K22e plant (row of cell %d negated): lambda_min(Sym Z_R) = %.6e, det sign at s = 1 %d, at s = 0 in that cell %d\n", rowCell[0], lamP, gHi, gLo);
+            check(lamP < 0 && gHi != gLo, "K22e", "plant: K22d's lines flag it (lambda_min < 0 and a det sign change)", lamP);
+        }
     }
 
     // ---------------- K12 (S19a): UMFPACK equilibrates A's ROWS ----------------

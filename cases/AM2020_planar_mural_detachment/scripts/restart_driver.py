@@ -335,10 +335,13 @@ def same_up_to_roundoff(ta: str, tb: str) -> bool:
 RESTART_KINDS = {"step_halved": {"system/controlDict": ("maxCo", "maxDeltaT"), "constant/phaseClotProperties": ("beAccuracyEpsilon",)},
                  # fixed_dt (probe design 2026-11-19-probe-held-clot-fixed-dt.md section 6): `adjustTimeStep no; deltaT <dt>` in controlDict and nothing else; nothing may be larger or smaller than the source's
                  # (the values are the case's own declaration, checked by fixed_dt_declaration), so no numeric ordering applies (LOWER_ONLY).
-                 "fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT")}}
+                 "fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT")},
+                 # adaptive_dt (S37 run 1, design 2026-11-21-S37-continuous-skeleton-lumen-transition.md rev. 2 section 7): a restart of a fixed_dt warm-up's write at the series' OWN adaptive step. The same two controlDict
+                 # entries differ from the warm-up's (`adjustTimeStep yes` against its `no`); adaptive_dt_declaration checks that the case says yes.
+                 "adaptive_dt": {"system/controlDict": ("adjustTimeStep", "deltaT")}}
 # a READING child of fixed_dt (a tarball restart of the warm-up's returned write, child.json write_every_step true) differs from the warm-up in its write schedule too: a full write every step, purgeWrite 10.
 KIND_READER_KEYS = {"fixed_dt": {"system/controlDict": ("writeControl", "writeInterval", "purgeWrite")}}
-LOWER_ONLY = ("step_halved",)
+LOWER_ONLY = ("step_halved",)      # (fixed_dt and adaptive_dt: no numeric ordering, the values are the case's own declaration)
 KIND_FREE_VALUE = "<declared-step-key>"
 # S34 design 2026-11-19-S34-content-passengers-and-realistic-damage.md section 5: a run must start from t = 0 (a restart from an earlier release's write imports its fringe ratios). The ONE deliberate
 # exception is restart_kind fixed_dt (the probe tests S34's operator on a held S33 state). The release of a state is read from EVIDENCE THE STATE CARRIES: the log of the session that wrote it. An S34 log has
@@ -350,7 +353,9 @@ S34_ALLOWED_KINDS = ("fixed_dt",)
 # probe design 2026-11-19-probe-held-clot-fixed-dt.md rev. 3, R3.5 row 12: a fixed_dt child whose source state was WRITTEN BY S34 (the three readers of FD_W's returned write) declares it in the controls
 # (`restart_state_release "s34"`, copied to child.json by the generator); the fixed_dt exemption above is then NOT applied to it, and a state without the markers (or of undecided release) is exit 4.
 STATE_RELEASE_KEY = "restart_state_release"
-STATE_RELEASE_VALUES = ("s34",)
+STATE_RELEASE_VALUES = ("s34", "s33")      # s34: markers required; s33: the copied start of the source session, admitted only on the proof of s33_state_proof (restart_kind adaptive_dt)
+PROVENANCE_FILE = "source_restart.json"     # written by extract_from_tarball next to the extracted source child: the source SESSION's own restart.json (what it restarted from, the release of that state, the digests of the copy)
+S33_PROOF_EXTRAS = ("magSqrU",)             # files a copied start may hold that its record does not hash: the stock function object magSqrU writes at the start time (4 other writes; no solver read)
 STATE_RELEASE_FILE = "state_release.json"      # written by extract_from_tarball next to the extracted source child, only when the tarball carries that child's log
 STATE_LOG = "log.phaseClotAxisymmetricFluid"   # the writing session's solver log, where a state is a case directory (a case-after-run `runs/<child>`) rather than an extraction
 
@@ -513,7 +518,69 @@ def fixed_dt_declaration(control: Path, dt) -> None:
         raise RestartError(3, f"{control}: restart_kind fixed_dt needs deltaT = child.json fixed_delta_t_s {dt!r} (found {None if dts is None else dts[2]!r})")
 
 
-def s34_state_refusal(src: Path, kind: str | None, declared: str | None = None) -> dict | None:
+def _provenance(src: Path) -> dict | None:
+    """The source session's restart.json as extract_from_tarball wrote it (PROVENANCE_FILE), or None when the extraction carries none (a directory laid out by hand, a source that was a cold start)."""
+    f = src / PROVENANCE_FILE
+    if not f.is_file():
+        return None
+    try:
+        rec = json.loads(f.read_text())
+    except (OSError, ValueError) as error:
+        raise RestartError(4, f"{f} cannot be read ({error!r})") from error
+    return rec if isinstance(rec, dict) else None
+
+
+def _hash_file(f: Path) -> str:
+    h = hashlib.sha256()
+    with open(f, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def s33_state_proof(src: Path, kind: str | None, index) -> dict:
+    """restart_state_release "s33" (S37 run 1: a child that restarts the COPIED START of a warm-up's session, MCA_NT's stall state written by S33, from a tarball whose session log is S34's). The log cannot decide this
+    write's release (it is the log of the session that COPIED it), so the evidence is the source session's own restart.json (PROVENANCE_FILE): the directory it restarted from must be THIS directory (chosen name and
+    index), its recorded state_release.s34_marker must be false (a state written before S34), and every file it hashed must be in this directory with the same sha256 (the copy has not been touched); a further file is
+    allowed only if it is in S33_PROOF_EXTRAS. Admitted only under restart_kind adaptive_dt. Anything else is exit 4. Returns the evidence."""
+    if kind != "adaptive_dt":
+        raise RestartError(4, f"{src}: restart_state_release s33 is read only under restart_kind adaptive_dt (child.json restart_kind is {kind!r}); anywhere else it would be silently inert")
+    if type(index) is not int:
+        raise RestartError(4, f"{src}: restart_state_release s33 needs child.json restart_source_index (an integer; got {index!r}): the proof is about that write")
+    rec = _provenance(src)
+    if rec is None:
+        raise RestartError(4, f"{src}: restart_state_release s33 cannot be proven: the extraction carries no {PROVENANCE_FILE} (the source session's restart.json) beside the state; the log of the session cannot decide a copied write's release, so an undecided state is refused")
+    chosen, _ = choose(src, index)
+    rel, sha = rec.get("state_release"), rec.get("sha256")
+    if rec.get("chosen") != chosen.name or rec.get("chosen_index") != index:
+        raise RestartError(4, f"{src}: the source session's restart.json says it restarted from {rec.get('chosen')!r} (index {rec.get('chosen_index')!r}); the write chosen is {chosen.name} (index {index}): it is the session's own write, not its copied start (declare s34)")
+    if not isinstance(rel, dict) or rel.get("s34_marker") is not False:
+        raise RestartError(4, f"{src}: the source session's restart.json records state_release {rel!r}, not s34_marker false: the state it copied was not shown to be written before S34, so s33 is not borne out")
+    if not isinstance(sha, dict) or not sha:
+        raise RestartError(4, f"{src}: the source session's restart.json holds no sha256 digests of the copy: the state cannot be shown untouched")
+    bad = []
+    for name, digest in sorted(sha.items()):
+        f = chosen / name
+        if not f.is_file():
+            bad.append(f"{name} missing")
+        elif _hash_file(f) != digest:
+            bad.append(f"{name} differs")
+    extra = sorted(str(f.relative_to(chosen)) for f in chosen.rglob("*") if f.is_file() and str(f.relative_to(chosen)) not in sha)
+    stray = [e for e in extra if e not in S33_PROOF_EXTRAS]
+    if bad or stray:
+        raise RestartError(4, f"{src}/{chosen.name}: the copied start is not the bytes the source session copied: {'; '.join(bad[:4]) or 'no file differs'}; files its record does not hash: {stray[:4] or 'none beyond ' + str(list(S33_PROOF_EXTRAS))}")
+    return {"proof": "source session restart.json", "chosen": chosen.name, "chosen_index": index, "files_hashed": len(sha), "files_equal": len(sha), "extras_allowed": extra}
+
+
+def adaptive_dt_declaration(control: Path) -> None:
+    """restart_kind adaptive_dt: the case's own controlDict must say exactly one top-level `adjustTimeStep yes` (the generator wrote and read it back). The mask of compare_dictionaries lets any value of adjustTimeStep and
+    deltaT through, so a regenerated case that kept the warm-up's `adjustTimeStep no` would otherwise restart as 'adaptive_dt' and run a fixed step."""
+    ats = _top_level_entry(control.read_text(), "adjustTimeStep")
+    if ats is None or ats[2] != "yes":
+        raise RestartError(3, f"{control}: restart_kind adaptive_dt needs `adjustTimeStep yes` (found {None if ats is None else ats[2]!r}): a fixed step would run and the child would measure nothing")
+
+
+def s34_state_refusal(src: Path, kind: str | None, declared: str | None = None, index=None) -> dict | None:
     """S34 design section 5 ("a run must start from t = 0"): a state written before S34 is restarted ONLY under a kind in S34_ALLOWED_KINDS (fixed_dt, the probe's deliberate exception); every other restart of
     it, with no kind or another, is refused (exit 4). The release is decided from state_release(src), the log the state carries. A state with NO such evidence (a directory laid out by hand, a tarball
     without that child's log) is UNDECIDED and is refused the same way: only the allowed kinds may restart from a state of unknown release. Returns the evidence (None when there is none and the kind is allowed).
@@ -521,6 +588,15 @@ def s34_state_refusal(src: Path, kind: str | None, declared: str | None = None) 
     rel = state_release(src)
     if declared is not None and declared not in STATE_RELEASE_VALUES:
         raise RestartError(4, f"{src}: restart_state_release {declared!r} must be one of {list(STATE_RELEASE_VALUES)}")
+    if declared == "s33":
+        # S37 run 1: the one admission of a pre-S34 write outside restart_kind fixed_dt's exemption, on the PROOF of s33_state_proof (exit 4 when the evidence does not bear it out). Nothing below is relaxed for any other state.
+        return {**(rel or {}), "declared": "s33", "s33_proof": s33_state_proof(src, kind, index)}
+    if declared == "s34" and type(index) is int:
+        # the copied start of the source session is NOT a write of that session's S34 run, whatever the session's log says: a state declared s34 whose directory is the one the source session restarted from, and that session
+        # recorded as written before S34, is refused (it would pass on the log alone, which is the log of the session that copied it).
+        prov = _provenance(src)
+        if prov is not None and prov.get("chosen_index") == index and isinstance(prov.get("state_release"), dict) and prov["state_release"].get("s34_marker") is False:
+            raise RestartError(4, f"{src}: index {index} is the write the source session restarted from ({prov.get('chosen')!r}), which its own restart.json records as written before S34; restart_state_release s34 does not bear out (declare s33 under restart_kind adaptive_dt)")
     if kind in S34_ALLOWED_KINDS and declared is None:
         return rel
     why = (f"child.json declares {STATE_RELEASE_KEY} {declared!r} (the state is S34's, so the fixed_dt exemption does not apply)" if declared is not None
@@ -570,6 +646,8 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
                               f"in place, or without the index, the kind would be silently inert")
     if kind == "fixed_dt":
         fixed_dt_declaration(control, fixed_dt)
+    if kind == "adaptive_dt":
+        adaptive_dt_declaration(control)
     # S32 probes: a probe whose source holds several full writes (the old run's 0.0242 s and 0.04196 s) restarts from the one it names, not from the latest; an index given on the command line wins (the guard below then compares).
     pinned = index is None and src != case and type(want_index) is int
     try:
@@ -594,7 +672,7 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     if src != case:
         # a SIBLING (RT-1's B) is the same session's own run, written by the package that is restarting from it: its release is this one. Every other source is a state from outside and is
         # refused unless its release is decided (s34_state_refusal).
-        release = s34_state_refusal(src, kind, declared_release) if sibling is None else None
+        release = s34_state_refusal(src, kind, declared_release, want_index) if sibling is None else None
         differing = compare_dictionaries(case, src, kind, declared, reading) if kind is not None else compare_dictionaries(case, src)
         # "the kind would be silently inert": at least one masked key must differ. A fixed_dt READER at the warm-up's own dt (FD_8, 5e-8 = FD_W's) differs from it in the WRITE keys only (writeControl,
         # writeInterval, purgeWrite), not in deltaT: the check is passed by the schedule keys, and it still fails for a reader whose child.json lost write_every_step (then nothing is masked, exit 3).
@@ -713,6 +791,18 @@ def restart_state_releases(children: list[str], controls: Path | None = None) ->
     return {c: rel.get(c) for c in children}
 
 
+def restart_source_indexes(children: list[str], controls: Path | None = None) -> dict[str, int | None]:
+    """requested child -> its restart_source_index in the controls (None: none, or a controls file that cannot be read). The runner passes it to s34_state_refusal, which needs the write a state declaration is about."""
+    path = CONTROLS if controls is None else controls
+    idx = {}
+    if path.is_file():
+        try:
+            idx = {c["child_id"]: c.get("restart_source_index") for c in json.loads(path.read_text())["children"]}
+        except (ValueError, KeyError, TypeError):
+            idx = {}
+    return {c: idx.get(c) for c in children}
+
+
 def restart_kinds(children: list[str], controls: Path | None = None) -> dict[str, str | None]:
     """requested child -> its restart_kind in the controls (None: no kind, or a controls file that cannot be read: the strictest reading, under which no S34-exempt kind applies). The runner reads it at the
     start of a session to apply s34_state_refusal to every tarball child (Allrun applies it again, per child, from child.json)."""
@@ -769,11 +859,15 @@ def extract_from_tarball(tarball: Path, children: list[str], dest: Path, control
                     shutil.copyfileobj(src, dst)
                 wanted += 1
     # S34 section 5: the release of each source state, from the writing session's own log (a state written by S34 has S34_LOG_MARKER on its FCT lines). Read by streaming, never extracted (92 MB).
-    releases = {}
+    releases, provenance = {}, {}
     with tarfile.open(tarball, "r:*") as tf:
         for m in tf:
-            hit = re.match(r"^[^/]+/runs/([^/]+)/(log\.phaseClotAxisymmetricFluid)$", m.name)
+            hit = re.match(r"^[^/]+/runs/([^/]+)/(log\.phaseClotAxisymmetricFluid|restart\.json)$", m.name)
             if not (m.isfile() and hit and hit.group(1) in full_src):
+                continue
+            if hit.group(2) == "restart.json":      # the source SESSION's own record of what it restarted from (s33_state_proof reads it; a cold start has none)
+                with tf.extractfile(m) as fh:
+                    provenance[hit.group(1)] = fh.read()
                 continue
             with tf.extractfile(m) as fh:
                 found, n = scan_release(fh)
@@ -781,6 +875,8 @@ def extract_from_tarball(tarball: Path, children: list[str], dest: Path, control
     for child in children:
         if source_of[child] in releases:
             (dest / child / STATE_RELEASE_FILE).write_text(json.dumps(releases[source_of[child]], indent=1) + "\n")
+        if source_of[child] in provenance:
+            (dest / child / PROVENANCE_FILE).write_bytes(provenance[source_of[child]])
     rec = {"tarball": str(tarball), "children": {c: sorted(s, key=float) for c, s in full.items()},
            "members_extracted": wanted}
     if releases:

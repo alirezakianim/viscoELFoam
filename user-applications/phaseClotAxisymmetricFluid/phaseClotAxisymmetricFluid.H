@@ -1816,6 +1816,24 @@ class phaseClotAxisymmetricFluid
     scalar s261TransientVsOldNorm_;
     scalar s261TransientUNorm_;
     scalar s261TransientDt_;
+    //  S37 (research/designs/2026-11-21-S37-continuous-skeleton-lumen-
+    //  transition.md rev. 2, sections 3 and 7): the ramp weight s each
+    //  cell's skeleton row carried in this step's block solve (set by
+    //  solveBlockCoupledStep(), read and cleared by updateTransientRate()),
+    //  the previous step's dVs = Vs^n - Vs^(n-1), and the DT-line
+    //  instruments: transientF2 = |sum w dVs|/sqrt(sum w), transientF7 =
+    //  sum w dVs^n . dVs^(n-1), the parts of Num^2 over 0 < s < 1 and over
+    //  s = 1, and the count of 0 < s < 1 cells. Log-only, NOT persisted.
+    scalarField s37RampS_;
+    vectorField dVsPrev_;
+    bool s37InstrumentsKnown_;
+    bool s37F2Known_;
+    bool s37F7Known_;
+    scalar s37TransientF2_;
+    scalar s37TransientF7_;
+    scalar s37Num2Ramp_;
+    scalar s37Num2S1_;
+    label s37NRampCells_;
     mutable scalar s261DtTransient_;
     //  F3, the TRANSPORT bound 2 eps/r_a and r_a, UNLAGGED; F2's logged
     //  companions: the max-over-cells form it replaced (not applied), sigma_w,

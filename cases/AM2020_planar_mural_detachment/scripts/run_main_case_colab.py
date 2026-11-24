@@ -770,7 +770,7 @@ def s25_cbwr_refusal(pin: str, probe: dict):
 # it prepends the directory to LD_LIBRARY_PATH). name -> (the variable, the libbin
 # directory under /content, the label, the verdict when its build fails, the command-line
 # flag's attribute). BATCH 71 uses p2prime (tag digest-8497d46a7010); BATCH 72 uses s22
-# (tag digest-442b95afaec8); BATCH 85 uses s26 (tag digest-63ebce1105e6).
+# (tag digest-442b95afaec8); BATCH 85 uses s26 (tag digest-63ebce1105e6); BATCH 95 uses s36 (tag digest-432d150d213f).
 REFERENCE_LIBRARIES = {
     "p2prime": ("PHASE_CLOT_P2PRIME_LIBBIN", "p2prime_libbin", "P2-prime", "P2PRIME_COMPILE_FAILED",
                 "p2prime_solver"),
@@ -782,6 +782,10 @@ REFERENCE_LIBRARIES = {
     # S26.1 section 5 (BATCH 85, S261_S3 and S261_S3_DRY; rev. 2.2 'The S3 control'): the S26 release (release-126d7e91, tag digest-63ebce1105e6), the control the transient bound is measured against.
     "s26": ("PHASE_CLOT_S26_LIBBIN", "s26_libbin", "S26 reference (release-126d7e91)",
             "S26REF_COMPILE_FAILED", "s26_solver"),
+    # S37 run 1 (BATCH 95; design 2026-11-21-S37-continuous-skeleton-lumen-transition.md rev. 2 section 7, DECISIONS D8.2): the shipped arm of the S37 test (B_FREE, B_FREE_3373, START_B) runs release ee3551ab
+    # (the S36 release, tag digest-432d150d213f), the binary BATCH 94 ran. Not the "baseline" library: that is release-e2a57db1, which predates S25.
+    "s36": ("PHASE_CLOT_S36_LIBBIN", "s36_libbin", "S36 reference (release-ee3551ab)",
+            "S36REF_COMPILE_FAILED", "s36_solver"),
 }
 P2PRIME_LIB = "libphaseClotAxisymmetricFluid.so"   # the library file, the same for every reference
 
@@ -813,12 +817,12 @@ def stage_restart(restart_from: str, child_ids: list, driver_path: Path, dest: P
             extracted, source = None, src
         else:
             raise RuntimeError(f"--restart-from {restart_from!r} is neither a tarball nor a directory")
-        chosen, kinds, declared = {}, driver.restart_kinds(child_ids), driver.restart_state_releases(child_ids)
+        chosen, kinds, declared, indexes = {}, driver.restart_kinds(child_ids), driver.restart_state_releases(child_ids), driver.restart_source_indexes(child_ids)
         for child in child_ids:
             if not (source / child).is_dir():
                 raise RuntimeError(f"--restart-from holds no directory for child {child!r} ({source})")
-            chosen[child] = driver.choose(source / child)[0].name
-            driver.s34_state_refusal(source / child, kinds[child], declared[child])     # S34 section 5 (B6): a state whose release is pre-S34 or cannot be decided from what it carries (its log) restarts only under restart_kind fixed_dt; Allrun applies the same rule per child
+            chosen[child] = driver.choose(source / child, indexes[child] if type(indexes[child]) is int else None)[0].name     # the write restart_driver will restart from (the child's restart_source_index when it names one: a source that holds two full writes, FD_W's 3373 and 3948)
+            driver.s34_state_refusal(source / child, kinds[child], declared[child], indexes[child])     # S34 section 5 (B6): a state whose release is pre-S34 or cannot be decided from what it carries (its log) restarts only under restart_kind fixed_dt; Allrun applies the same rule per child
     except driver.RestartError as error:
         raise RuntimeError(f"S25 restart: {error}") from error
     os.environ["AM2020_RESTART_FROM"] = str(source)
@@ -1054,6 +1058,15 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--s36-solver", default="",
+        help=(
+            "S37 run 1 (BATCH 95) only: the clone of the S36 release's (release-ee3551ab, tag digest-432d150d213f) "
+            "user-applications/phaseClotAxisymmetricFluid directory, built into a separate FOAM_USER_LIBBIN "
+            "(s36_libbin) for the children that name solver_library s36 (the shipped arms B_FREE, B_FREE_3373, START_B). "
+            "Empty (the default) builds nothing."
+        ),
+    )
+    parser.add_argument(
         "--mkl-threads", type=_non_negative_int, default=0,
         help=(
             "S25 (the 1-core batches): pin MKL_NUM_THREADS to this many solver threads whatever the "
@@ -1223,7 +1236,7 @@ def main() -> int:
         # Reference libraries (S22 arm A0: p2prime; S23 arm (1'): s22), only when the notebook
         # passes the clone. Each selected child's solver_library must have been passed, and no
         # library is built for nothing; both are refused here, before the first build.
-        reference_args = {"p2prime": args.p2prime_solver, "s22": args.s22_solver, "baseline": args.baseline_solver, "s26": args.s26_solver}
+        reference_args = {"p2prime": args.p2prime_solver, "s22": args.s22_solver, "baseline": args.baseline_solver, "s26": args.s26_solver, "s36": args.s36_solver}
         check_reference_libraries(
             reference_libraries_needed(
                 series_filter, PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment"
@@ -1240,7 +1253,7 @@ def main() -> int:
             except RuntimeError:
                 result["verdict"] = REFERENCE_LIBRARIES[_name][3]
                 raise
-            result[{"p2prime": "p2prime", "s22": "s22_reference", "baseline": "baseline_reference", "s26": "s26_reference"}[_name]] = references[_name]
+            result[{"p2prime": "p2prime", "s22": "s22_reference", "baseline": "baseline_reference", "s26": "s26_reference", "s36": "s36_reference"}[_name]] = references[_name]
         p2prime = references.get("p2prime")
 
         ignore = shutil.ignore_patterns(
@@ -1278,6 +1291,7 @@ def main() -> int:
             "s22_reference": references.get("s22"),
             "baseline_reference": references.get("baseline"),
             "s26_reference": references.get("s26"),
+            "s36_reference": references.get("s36"),
         }
         (artifact / "environment.json").write_text(
             json.dumps(environment, indent=2) + "\n"

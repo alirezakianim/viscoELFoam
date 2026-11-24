@@ -2176,6 +2176,19 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
                 << residualChi_ << ". Set it positive." << exit(FatalError);
         }
     }
+    // S37 (research/designs/2026-11-21-S37-continuous-skeleton-lumen-
+    // transition.md rev. 2, section 3): the skeleton row's ramp runs from x0
+    // to 2 x0 on isSkel's own predicate, x0 = residualChi/2, or residualPhiS/2
+    // where residualChi is not positive; x0 divides the ramp weight.
+    if (!(residualChi_ > 0) && !(residualPhiS_ > 0))
+    {
+        FatalErrorInFunction
+            << "residualPhiS is " << residualPhiS_ << " and residualChi is "
+            << residualChi_ << ": the skeleton row's ramp (S37) then runs "
+            << "from residualPhiS/2 to residualPhiS, a width that must be "
+            << "positive. Set residualPhiS > 0 (or residualChi > 0)."
+            << exit(FatalError);
+    }
     // ---- S14: RUPTURE AT THE CRITICAL STRETCH, AND THE ELASTIC BOUND -----
     //
     // research/designs/2026-09-23-S14-network-rupture.md.
@@ -2583,6 +2596,19 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     s261TransientVsOldNorm_ = 0;
     s261TransientUNorm_ = 0;
     s261TransientDt_ = 0;
+    // S37 (design 2026-11-21 rev. 2, section 7): the block's ramp weights
+    // and the DT-line instruments, log-only and not persisted (`none` until
+    // updateTransientRate() has run; transientF7 needs a previous dVs).
+    s37RampS_.clear();
+    dVsPrev_.clear();
+    s37InstrumentsKnown_ = false;
+    s37F2Known_ = false;
+    s37F7Known_ = false;
+    s37TransientF2_ = 0;
+    s37TransientF7_ = 0;
+    s37Num2Ramp_ = 0;
+    s37Num2S1_ = 0;
+    s37NRampCells_ = 0;
     s261DtTransient_ = great;
     s261DtTransport_ = great;
     s261TransportRate_ = 0;
@@ -14140,6 +14166,41 @@ void Foam::solvers::phaseClotAxisymmetricFluid::prePredictor()
                     << " minBoundThetaIRC=" << minThIRCS27
                     << " minBoundRefTheta=" << minRefThS27;
             }
+            // S37 (design 2026-11-21 rev. 2, section 7), appended at the
+            // line's end: updateTransientRate()'s F2, F7 and split of
+            // transientNum^2 by the ramp weight (`none` before it has run
+            // after a block solve; F2 where sum w = 0; F7 on the first step
+            // after a start or restart).
+            if (s37InstrumentsKnown_)
+            {
+                Info<< " transientF2=";
+                if (s37F2Known_)
+                {
+                    Info<< s37TransientF2_;
+                }
+                else
+                {
+                    Info<< "none";
+                }
+                Info<< " transientF7=";
+                if (s37F7Known_)
+                {
+                    Info<< s37TransientF7_;
+                }
+                else
+                {
+                    Info<< "none";
+                }
+                Info<< " transientNum2Ramp=" << s37Num2Ramp_
+                    << " transientNum2S1=" << s37Num2S1_
+                    << " nRampCells=" << s37NRampCells_;
+            }
+            else
+            {
+                Info<< " transientF2=none transientF7=none"
+                    << " transientNum2Ramp=none transientNum2S1=none"
+                    << " nRampCells=none";
+            }
             Info<< endl;
         }
 
@@ -14562,6 +14623,22 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
         coef.loU[f] = UEqnC.lower()[f];
         coef.upVs[f] = VsEqnC.upper()[f];
         coef.loVs[f] = VsEqnC.lower()[f];
+    }
+    // S37 (design 2026-11-21 rev. 2, section 3): the skeleton row's ramp
+    // weight s = min(1, max(0, (x - x0)/x0)) on isSkelB's own predicate,
+    // (x, x0) = (ind, residualChi/2), else (phi_s, residualPhiS/2), so
+    // isSkel = 1 exactly where s >= 0 and s = 1 from 2 x0 = residualChi on.
+    // x0 > 0 (refused in the constructor otherwise).
+    const scalar x0S37 =
+        residualChi_ > 0 ? 0.5*residualChi_ : 0.5*residualPhiS_;
+    const scalarField& xS37 =
+        residualChi_ > 0 ? indBI : phiSB.primitiveField();
+    coef.s.resize(nC);
+    s37RampS_.setSize(nC);
+    for (label i = 0; i < nC; ++i)
+    {
+        coef.s[i] = min(scalar(1), max(scalar(0), (xS37[i] - x0S37)/x0S37));
+        s37RampS_[i] = coef.s[i];
     }
     coef.K.resize(nC); coef.Kres.resize(nC);
     coef.phiF.resize(nC); coef.phiS.resize(nC);
@@ -19818,6 +19895,78 @@ void Foam::solvers::phaseClotAxisymmetricFluid::updateTransientRate()
     s261TransientRate_ = rateT;
     s261TransientInputsKnown_ = true;
     s27TransientCell_ = diffCellS27;
+
+    // S37 (design 2026-11-21 rev. 2, section 7): Num^2 split by the ramp
+    // weight this step's block used (0 < s < 1, s = 1, the rest), F2 =
+    // |sum w dVs|/sqrt(sum w) and F7 = sum w dVs^n . dVs^(n-1), same w and
+    // dVs as Num. `none` where the step had no block solve; F2 where sum w
+    // = 0; F7 without a previous dVs (dVsPrev_ is not persisted).
+    s37InstrumentsKnown_ = s37RampS_.size() == vsNewT.size();
+    if (s37InstrumentsKnown_)
+    {
+        const bool prevS37 = dVsPrev_.size() == vsNewT.size();
+        scalar rampS37 = 0, s1S37 = 0, restS37 = 0, sumWS37 = 0, f7S37 = 0;
+        vector sumWdS37 = Zero;
+        label nRampS37 = 0;
+        forAll(vsNewT, celli)
+        {
+            const scalar wS37 = (thCT[celli] + thHT[celli])*volT[celli];
+            const vector dVsS37 = vsNewT[celli] - vsOldT[celli];
+            const scalar termS37 = wS37*magSqr(dVsS37);
+            if (s37RampS_[celli] == 1)
+            {
+                s1S37 += termS37;
+            }
+            else if (s37RampS_[celli] > 0)
+            {
+                rampS37 += termS37;
+                ++nRampS37;
+            }
+            else
+            {
+                restS37 += termS37;
+            }
+            sumWS37 += wS37;
+            sumWdS37 += wS37*dVsS37;
+            if (prevS37)
+            {
+                f7S37 += wS37*(dVsS37 & dVsPrev_[celli]);
+            }
+        }
+        reduce(rampS37, sumOp<scalar>());
+        reduce(s1S37, sumOp<scalar>());
+        reduce(restS37, sumOp<scalar>());
+        reduce(sumWS37, sumOp<scalar>());
+        reduce(f7S37, sumOp<scalar>());
+        reduce(sumWdS37, sumOp<vector>());
+        reduce(nRampS37, sumOp<label>());
+        const scalar partsS37 = rampS37 + s1S37 + restS37;
+        if
+        (
+            !(rampS37 >= 0 && s1S37 >= 0 && restS37 >= 0)
+         || !(mag(partsS37 - sumDiffT) <= 1e-12*sumDiffT)
+        )
+        {
+            FatalErrorInFunction
+                << "S37 instruments: the parts of |Vs^n - Vs^(n-1)|_w^2 over "
+                << "0 < s < 1 (" << rampS37 << "), s = 1 (" << s1S37
+                << ") and the rest (" << restS37 << ") sum to " << partsS37
+                << ", not to its whole " << sumDiffT << " within 1e-12 "
+                << "relative, at t = " << runTime.name() << ": the split is "
+                << "not over Num's own population, a defect (design "
+                << "2026-11-21-S37 section 7)." << exit(FatalError);
+        }
+        s37Num2Ramp_ = rampS37;
+        s37Num2S1_ = s1S37;
+        s37NRampCells_ = nRampS37;
+        s37F2Known_ = sumWS37 > 0;
+        s37TransientF2_ =
+            s37F2Known_ ? mag(sumWdS37)/std::sqrt(sumWS37) : scalar(0);
+        s37F7Known_ = prevS37;
+        s37TransientF7_ = f7S37;
+    }
+    dVsPrev_ = vsNewT - vsOldT;
+    s37RampS_.clear();
 }
 
 

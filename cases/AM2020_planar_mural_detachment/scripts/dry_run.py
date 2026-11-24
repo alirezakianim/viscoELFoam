@@ -1125,7 +1125,7 @@ S22_REFUSALS = (
      "block_solver_reproducible is read only under momentum_pressure_coupling blockCoupled"),
     ("an unknown solver_library",
      lambda c: _s16(c, "S22v_G40_A0", solver_library="p1"),
-     "solver_library 'p1' is not one of p2prime, s22, baseline, s26 (S22 section 7)."),
+     "solver_library 'p1' is not one of p2prime, s22, baseline, s26, s36 (S22 section 7)."),
     ("solver_library p2prime without block_linear_solver umfpack",
      lambda c: _s16(c, "S22v_G40_A0", block_linear_solver="pardiso"),
      "solver_library p2prime runs the P2-prime solver, which has only UMFPACK"),
@@ -1295,7 +1295,7 @@ S23_REFUSALS = (
      "FSF parent check: S23v_G4_r3_S22 does not differ from S23v_G4_r3 in its named key end_time_s"),
     ("an unknown solver_library on the S23 reference child",
      lambda c: _s16(c, "S23v_G4_r3_S22", solver_library="s21"),
-     "solver_library 's21' is not one of p2prime, s22, baseline, s26 (S22 section 7)."),
+     "solver_library 's21' is not one of p2prime, s22, baseline, s26, s36 (S22 section 7)."),
     # ---- rev. 4.1 (design section 13.2 items 4 and 5): R3 required on the S23 build ----
     # R1 (solver report 24): the marker's only value is tanDelta0.
     ("R1: a marker value other than tanDelta0 (sensitivityLimit tanDelta1)",
@@ -2864,7 +2864,7 @@ def _s25_b76off_section() -> None:
             return m
         units = 'S25_TIME_SCALE_UNIT_LIBRARIES = ("s22", "p2prime", "baseline")'
         unread = 'S25_LT_UNREAD_LIBRARIES = ("s22", "p2prime", "baseline")'
-        build = "S23_BUILD_LIBRARIES = (None, \"baseline\", \"s26\")"   # S26.1: s26 joined (BATCH 85's control library; BATCH 85 is retired, release cc301b39, and the generator's library table is kept)
+        build = "S23_BUILD_LIBRARIES = (None, \"baseline\", \"s26\", \"s36\")"   # S26.1: s26 joined (BATCH 85's control library; BATCH 85 is retired, release cc301b39, and the generator's library table is kept)
         pair_row = '    ("B76_OFF_A", "B76_OFF_B", {"solver_library"}, set()),\n'
         pair_row_b = '    ("B76_OFF_B", "P73_G4_r3_40", set(), {"end_time_s"}),\n'
         lt = {"skeleton_law": "valanisLandelTrilinear", "skeleton_law_coeffs": {"E1_pa": 234.0, "E2_pa": 5820.0, "D1": 0.107, "D2": 0.574, "kappa": 0.98}}
@@ -2879,7 +2879,7 @@ def _s25_b76off_section() -> None:
             ("baseline with time_scale 8.33 (the library never reads timeScale)", edit(time_scale=8.33), A, "that library predates S25", ((units, 'S25_TIME_SCALE_UNIT_LIBRARIES = ("s22", "p2prime")'), (pair_row, ""))),
             ("baseline with the LT law (the library never reads it)", edit(G_pa=None, **lt), A, "that library predates S25 build 2", ((unread, 'S25_LT_UNREAD_LIBRARIES = ("s22", "p2prime")'), (pair_row, ""))),
             ("baseline without R3 (it IS the S23 build: R3 is required)", edit(network_viscosity=None, tau_v_s=None), A, "network_viscosity none (or absent",
-             ((build, "S23_BUILD_LIBRARIES = (None, \"s26\")"), (pair_row, ""))),
+             ((build, "S23_BUILD_LIBRARIES = (None, \"s26\", \"s36\")"), (pair_row, ""))),
             ("an unknown library name", edit(solver_library="baseline2"), A, "is not one of p2prime, s22, baseline", ()),
             ("the pair differing in a second key (k0p_m2)", edit(A, k0p_m2=5e-13), A, "FSF parent check: B76_OFF_A differs from B76_OFF_B in k0p_m2", ((pair_row, ""),)),
             ("the pair not differing in solver_library", edit(A, solver_library=None), A, "does not differ from B76_OFF_B in its named key solver_library", ((pair_row, ""),)),
@@ -5148,7 +5148,7 @@ def _s32_gen_section() -> None:
         k = kids[pid]
         assert (k["restart_source_child"], k["restart_source_index"], k["restart_probe_steps"], k["stop_after_step"], k["wall_budget_h"]) == (src, idx, 75, idx + 75, 1.0), pid
     series = controls["series"]["y_mca"]
-    assert series["children"] == 13 == sum(1 for c in controls["children"] if c["series"] == "y_mca") and "_why_children_13" in series and "_why_children_9" not in series and "_why_children_6" not in series      # 6 + the three children of the flat-fork tip-tear series (BATCH 91) + the four of the fixed-dt probe (BATCH 92)
+    assert series["children"] == 23 == sum(1 for c in controls["children"] if c["series"] == "y_mca") and "_why_children_23" in series and "_why_children_13" not in series and "_why_children_9" not in series and "_why_children_6" not in series      # 6 + the three children of the flat-fork tip-tear series (BATCH 91) + the four of the fixed-dt probe (BATCH 92) + the ten of S37 run 1 (BATCH 95)
 
     def equal_to_source(root: Path) -> None:
         for pid in S32_PROBES:
@@ -5187,7 +5187,7 @@ def _s32_gen_section() -> None:
             ("a NON-probe dry-run child at 1.0 h (the dry-run cap stays 0.5 h)", ["W_DRY_281"], edit("W_DRY_281", wall_budget_h=1.0), "a dry-run wide child needs wall_budget_h in (0, 0.5]"),
             ("probe A's stop step one above index + 75", ["MCA_RS_A"], edit("MCA_RS_A", stop_after_step=1456), "is not restart_source_index 1380 + restart_probe_steps 75"),
             ("a physics key of probe B (n_correctors)", ["MCA_RS_B"], edit("MCA_RS_B", n_correctors=5), "differs from its source MCA_S29 in ['n_correctors']"),
-            ("the source edited, the probe not (n_correctors on MCA_S29, on its gate MCA_GATE and on every other clot child, MCA_NT and the three flat-fork children, which the clot-child rule holds equal to the gate)", ["MCA_RS_A"], edit(("MCA_S29", "MCA_GATE", "MCA_NT", "MCA_TT_S29_R18", "MCA_TT_S36_R155", "MCA_TT_S36_R18"), n_correctors=5), "differs from its source MCA_S29 in ['n_correctors']"),
+            ("the source edited, the probe not (n_correctors on MCA_S29, on its gate MCA_GATE and on every other clot child, MCA_NT, the three flat-fork children and the S37 start-up pair, which the clot-child rule holds equal to the gate)", ["MCA_RS_A"], edit(("MCA_S29", "MCA_GATE", "MCA_NT", "MCA_TT_S29_R18", "MCA_TT_S36_R155", "MCA_TT_S36_R18", "START_S37", "START_B"), n_correctors=5), "differs from its source MCA_S29 in ['n_correctors']"),
             ("a probe that names price_basis (a step-stop child is priced from its steps)", ["MCA_RS_A"], edit("MCA_RS_A", price_basis={"steps_upper": 75, "clock_stop_sets": 0}), "price_basis is not a dry-run key"),
             ("a probe whose child cap differs from MCA_S29's (4.4 GiB)", ["MCA_RS_A"], edit("MCA_RS_A", child_cap_gib=3.5), "differs from its source MCA_S29 in ['child_cap_gib']"),
             ("a SECOND lt child that differs from its gate in a physics key (S33: a second clot child is allowed, but only in the rupture stretches and the toughness)", ["MCA_S29X"],
@@ -5312,7 +5312,8 @@ def s32_probe_checks(only: str | None = None) -> None:
 #   nt      MCA_NT alone generates; its dictionaries carry stretches 100 / 100.25 and Gc 100 times MCA_S29's, and every other generated file equals MCA_S29's but child.json, phaseClotProperties and the controlDict.
 S34TT_CHILDREN = ("MCA_TT_S29_R18", "MCA_TT_S36_R155", "MCA_TT_S36_R18")      # the flat-fork tip-tear series (BATCH 91), y_mca's other clot children: held equal to the gate but for the keys of Y_MM_LT_CLOT_KEYS
 FD_CHILDREN = ("FD_W", "FD_8", "FD_7", "FD_6")      # the fixed-dt probe (BATCH 92 = FD_W, BATCH 94 = the readers), series y_mca: restart_source_child MCA_NT (FD_W) and FD_W (the readers: tarball restarts of its returned write), so each needs MCA_NT in the scratch series: a section that drops MCA_NT drops these too
-S34_OTHER_Y_MCA = S34TT_CHILDREN + FD_CHILDREN      # every y_mca child a scratch series drops beside MCA_NT, MCA_RS_A/B and the clot child under test
+S37_CHILDREN = ("S37_8", "S37_7", "S37_2", "S37_6", "S37_FREE", "B_FREE", "S37_FREE_3373", "B_FREE_3373", "START_S37", "START_B")      # S37 run 1 (BATCH 95), series y_mca: restarts of FD_W's returned writes and the seeded start-up pair, so each needs its source in the scratch series
+S34_OTHER_Y_MCA = S34TT_CHILDREN + FD_CHILDREN + S37_CHILDREN      # every y_mca child a scratch series drops beside MCA_NT, MCA_RS_A/B and the clot child under test
 
 
 def _s33_generate(filt, mutate_controls=None, patch_generator=None, inspect=None, drop=("MCA_NT",) + S34_OTHER_Y_MCA):
@@ -5867,7 +5868,7 @@ def _s34tt_preempt_section() -> None:
     rc, _b, last = filtered_generation(["MCA_RS_A"], mutate_controls=_s34tt_edit(old3, n_correctors=5))
     assert rc != 0 and "differs from its gate MCA_GATE in ['n_correctors']" in last and "differs from its source" not in last and last.split()[1] in S34TT_CHILDREN, (rc, last[:300])
     print(f"   s34tt preempt: with the three ids ABSENT from the s32 negative's tuple the pairs rule pre-empts it ('differs from its gate'; the first child named is {last.split()[1]}): ...{last[-90:]}")
-    rc, _b, last = filtered_generation(["MCA_RS_A"], mutate_controls=_s34tt_edit(old3 + S34TT_CHILDREN, n_correctors=5))
+    rc, _b, last = filtered_generation(["MCA_RS_A"], mutate_controls=_s34tt_edit(old3 + S34TT_CHILDREN + ("START_S37", "START_B"), n_correctors=5))      # the S37 start-up pair are clot children of the same gate
     assert rc != 0 and "differs from its source MCA_S29 in ['n_correctors']" in last, (rc, last[:300])
     print(f"   s34tt preempt: with the three ids in the tuple the negative fails for its own reason: ...{last[-90:]}")
 
@@ -5938,7 +5939,7 @@ def s34tt_checks(only: str | None = None) -> None:
 #   batches   the notebook's BATCH 92 (FD_W alone) and BATCH 94 (FD_8 FD_7 FD_6, tarball restarts of FD_W's returned write): BATCHES / LAUNCHES / PROBE_LAUNCHES / PROBE_RUNS / ONE_CORE_BATCHES / LAUNCH_CONCURRENCY, each launch's filter
 #             generates by itself (0.40 GiB; 5.95 GiB under the 8 GiB cap; the filters of BATCH 91 and 93 generate too), the exact runner argv (restart-from, no seed-from, --mkl-threads 1), launch_plan's refusals and the selector's check_fd_probe
 #             refusing a reordered or merged launch.
-FD_PROBE_DROP = ("MCA_S29", "MCA_RS_A", "MCA_RS_B") + S34TT_CHILDREN       # MCA_NT stays: FD_W restarts its state (restart_source_child); every other y_mca child is dropped so that the rule under test is the only one that can fire
+FD_PROBE_DROP = ("MCA_S29", "MCA_RS_A", "MCA_RS_B") + S34TT_CHILDREN + S37_CHILDREN       # (the S37 children repeat the readers, so a reader mutated alone would be refused by THEIR rule first) MCA_NT stays: FD_W restarts its state (restart_source_child); every other y_mca child is dropped so that the rule under test is the only one that can fire
 FD_READERS = ("FD_8", "FD_7", "FD_6")
 
 
@@ -5996,10 +5997,10 @@ def _s34fd_refusals_section() -> None:
     # gate": that shows the rule, not this guard) and not a restart probe (MCA_RS_A is refused by the probe's source-diff rule, xu5_g250 by the FSF parent check, each with the guard removed too): in the s262_wideclot
     # series nothing but the guard under test refuses the key, so the same child generates without it.
     rc, _built, last = _s33_generate(["W_GATE_35"], mutate_controls=edit("W_GATE_35", restart_state_release="s34"), drop=())
-    assert rc != 0 and "restart_state_release is read only by a fixed_dt child" in last and "W_GATE_35" in last, (rc, last[:300])
+    assert rc != 0 and "restart_state_release is read only by a fixed_dt or adaptive_dt child" in last and "W_GATE_35" in last, (rc, last[:300])
     print(f"   s34fd refusals: refused restart_state_release on a child that is not fixed_dt (W_GATE_35): ...{last[-110:]}")
     rc, built, last = _s33_generate(["W_GATE_35"], mutate_controls=edit("W_GATE_35", restart_state_release="s34"), drop=(),
-                                    patch_generator=('    if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) != "fixed_dt":\n', "    if False:\n"))
+                                    patch_generator=('    if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) not in ("fixed_dt", "adaptive_dt"):\n', "    if False:\n"))
     assert rc == 0 and built == ["W_GATE_35"], ("can fail: without the guard the same child must be ACCEPTED (silently inert)", rc, last[:300])
     print("   s34fd refusals: can fail: without the restart_state_release guard W_GATE_35 with the key generates (nothing would read the key)")
     # the kind on a child outside the wide series (xu5_g250, a Xu-2017 channel child): refused, alone in its own scratch series
@@ -6035,7 +6036,7 @@ def _s34fd_batches_section() -> None:
     names = nbsel.notebook_names(nbsel.launch_cell(nbp))
     fn = nbsel.launch_functions(nbsel.launch_cell(nbp))
     batch, batches = nbsel.parse(nbsel.source_of(nbp))
-    assert batch == max(batches) == 94 and 92 in batches, (batch, max(batches))
+    assert batch == max(batches) == 95 and 92 in batches and 94 in batches, (batch, max(batches))      # BATCH 95 (S37 run 1) is the newest; 92 and 94 stay launchable
     assert batches[92].split() == ["FD_W"] and batches[94].split() == list(FD_READERS), (batches[92], batches[94])
     assert names["LAUNCHES"][92] == {1: ("FD_W", 2.5)} and names["LAUNCHES"][94] == {1: (" ".join(FD_READERS), 3.5)}, (names["LAUNCHES"][92], names["LAUNCHES"][94])      # 2.5 h; 0.75 + 0.75 + 2.0 h, the wall backstops
     for b in (92, 94):
@@ -6768,14 +6769,17 @@ def ymcu_checks(only: str | None = None) -> None:
 
 # ---- S27 (research/designs/2026-10-20-S27-ghost-network.md rev. 2 + 2.1 + the CE's E ruling R-E1..R-E3, APPROVED by Alireza 2026-10-20;
 # docket research/investigations/20261020-0606-20261019-b86-l23-session1/, solver-engineer 06 and 07) ----
-# Run alone: python3 -B -c "import dry_run; dry_run.s27_checks('<section>')"   (sections: kernel, keys, refuse)
+# Run alone: python3 -B -c "import dry_run; dry_run.s27_checks('<section>')"   (sections: kernel, keys, refuse, s37ctor)
 #   kernel   scripts/s27_kernel_tests.py (K1-D, K1-B, K2-C against UMFPACK, E under FE traps, every planted negative FAILS), exit 0 with
 #            "S27 KERNEL TESTS: N of N".
-#   keys     the solver prints E's five keys LAST on PHASE_CLOT_DT (after transientDt); on a real eefa7263 line (W_281 step 2000) with
-#            the five keys appended, every PHASE_CLOT_DT reader returns what it returns on the line without them (the keys are
-#            appended, never positional), the key=value readers carry the five keys verbatim, and G3's reader
+#   keys     the solver prints E's five keys after transientDt and S37's five (transientF2, transientF7, transientNum2Ramp, transientNum2S1,
+#            nRampCells) LAST on PHASE_CLOT_DT; on a real eefa7263 line (W_281 step 2000) with the five keys appended, and with S37's five
+#            appended after them (numeric, `none`, mixed), every PHASE_CLOT_DT reader returns what it returns on the line without them (the keys
+#            are appended, never positional), the key=value readers carry the keys verbatim, and G3's reader
 #            (s27_continuation_gates.is_ghost, R-E3) reads a ghost, a theta <= 0 cell (-1) and a cell-less binder (-1) as designed.
 #   refuse   each of the four keys G3 reads, removed from the line, is REFUSED by is_ghost with the key named.
+#   s37ctor  the solver's constructor refuses a skeleton ramp that has no positive x0 (residualChi and residualPhiS both not positive), naming both keys;
+#            the same check on the source with the refusal planted away FAILS.
 S27_E_KEYS = ("carrierCell", "minBoundCell", "minBoundQ", "minBoundThetaIRC", "minBoundRefTheta")
 # verbatim: preflight/20261019-210948-am2020-main-case/case-after-run-AM2020_planar_mural_detachment/runs/W_281/log.phaseClotAxisymmetricFluid,
 # the PHASE_CLOT_DT record of step 2000 (release eefa7263: no E keys)
@@ -6793,6 +6797,11 @@ S27_EEFA_LINE = (
     "transientNum=1.6786992114899376e-14 transientD=1.6281983265652477e-11 transientVsNorm=1.4815082176729039e-11 "
     "transientVsOldNorm=1.4827857385272356e-11 transientUNorm=1.6281983265652477e-11 transientDt=7.0104626404936254e-06")
 # the S27 form of that record: writeAlign has no cell (R-E1), so minBoundCell and its three values are -1; carrierCell is the carrier's argmax
+S37_KEYS = ("transientF2", "transientF7", "transientNum2Ramp", "transientNum2S1", "nRampCells")
+# S37's five keys as the solver prints them (updateTransientRate's F2, F7 and the split of transientNum^2 by the ramp weight; `none` before a block solve has run, F2 where sum w = 0, F7 on the first step after a start)
+S37_TAILS = (" transientF2=1.2345678901234567e-05 transientF7=3.4567890123456789e-07 transientNum2Ramp=0 transientNum2S1=1.6786992114899376e-28 nRampCells=693",
+             " transientF2=none transientF7=none transientNum2Ramp=none transientNum2S1=none nRampCells=none",
+             " transientF2=none transientF7=3.4567890123456789e-07 transientNum2Ramp=2.5e-30 transientNum2S1=0 nRampCells=0")
 S27_E_TAIL = " carrierCell=36269 minBoundCell=-1 minBoundQ=-1 minBoundThetaIRC=-1 minBoundRefTheta=-1"
 # a ghost-bound record (binder carrier; R-E3: q >= 0.999, thetaI < RC, theta > 0, ref >= 10 theta; 1e+300 is R-E2's cap, a ghost)
 S27_GHOST_TAIL = " carrierCell=36269 minBoundCell=36269 minBoundQ=0.99987 minBoundThetaIRC=0.00080000000000000004 minBoundRefTheta=1e+300"
@@ -6820,8 +6829,14 @@ def _s27_keys_section(src: str) -> None:
           '<< " minBoundThetaIRC=" << minThIRCS27 << " minBoundRefTheta=" << minRefThS27;')
     assert sq.count(pr) == 1, "the solver no longer prints S27 E's five keys in this order: the S27 readers are stale"
     i = sq.find(pr)
-    assert sq.rfind('" transientDt="', 0, i) >= 0 and sq.find('Info<<', i + len(pr)) == sq.find('Info<< endl;', i + len(pr)), \
-        "S27 E's keys are not the LAST keys of PHASE_CLOT_DT (after transientDt, before endl)"
+    # S37 appends its five keys after E's: nothing is printed between E's five and S37's block, and S37's block (both branches: the numbers, and `none`) is the whole of what follows before endl
+    j = sq.find('Info<< endl;', i + len(pr))
+    seg = sq[i + len(pr):j]
+    s37_keys = re.findall(r"(\w+)=", " ".join(re.findall(r'"([^"]*)"', seg)))
+    assert sq.rfind('" transientDt="', 0, i) >= 0 and j > 0 and sq.find('Info<<', i + len(pr)) == sq.find('Info<< " transientF2="', i + len(pr)) > 0, \
+        "S27 E's keys are not followed directly by S37's keys (after transientDt, E's five, then S37's block)"
+    assert tuple(s37_keys[:len(S37_KEYS)]) == S37_KEYS and set(s37_keys) == set(S37_KEYS), \
+        f"S37's keys are not the LAST keys of PHASE_CLOT_DT, in the order {S37_KEYS}: the solver prints {s37_keys}"
     ac = _s26b_load("assess_case_s27", Path(__file__).resolve().parent / "assess_case.py")
     s26sc = _s26b_load("s26_smoke_compare_s27", ROOT_SCRIPTS_S26 / "s26_smoke_compare.py")
     s261 = _s26b_load("s261_smoke_compare_s27", ROOT_SCRIPTS_S26 / "s261_smoke_compare.py")
@@ -6847,15 +6862,23 @@ def _s27_keys_section(src: str) -> None:
     )
 
     def strip_e(x):
-        """A reader's output with the five E keys taken out of every key=value row it carries."""
+        """A reader's output with the five E keys and the five S37 keys taken out of every key=value row it carries."""
         if isinstance(x, dict):
-            return {k: strip_e(v) for k, v in x.items() if k not in S27_E_KEYS}
+            return {k: strip_e(v) for k, v in x.items() if k not in S27_E_KEYS and k not in S37_KEYS}
         if isinstance(x, (list, tuple)):
             return type(x)(strip_e(v) for v in x)
         return x
     for name, fn in readers:
         a, b = fn(old), fn(new)
         assert a == strip_e(b), f"{name}: the S27 E keys change what it reads from PHASE_CLOT_DT"
+    for s37_tail in S37_TAILS:      # S37: the five keys after E's, numeric, none and mixed
+        new37 = head + S27_EEFA_LINE + S27_E_TAIL + s37_tail + "\n"
+        for name, fn in readers:
+            assert fn(old) == strip_e(fn(new37)), f"{name}: the S37 keys ({s37_tail.split()[0]}...) change what it reads from PHASE_CLOT_DT"
+        s37_vals = dict(kv.split("=") for kv in s37_tail.split())
+        for name, rows in (("s262_wideclot_compare.parse_log", s262.parse_log(new37)["dt"]), ("s26_do_nothing_check.dt_lines", dn.dt_lines(new37)),
+                           ("s261_smoke_compare.parse_log", s261.parse_log(new37)["dt"]), ("s26_smoke_compare._pairs", [s26sc._pairs(S27_EEFA_LINE + S27_E_TAIL + s37_tail)])):
+            assert len(rows) == 1 and {k: rows[0].get(k) for k in S37_KEYS} == s37_vals, (name, rows)
     e_tail = dict(kv.split("=") for kv in S27_E_TAIL.split())
     for name, rows in (("s262_wideclot_compare.parse_log", s262.parse_log(new)["dt"]), ("s26_do_nothing_check.dt_lines", dn.dt_lines(new)),
                        ("s261_smoke_compare.parse_log", s261.parse_log(new)["dt"]), ("s26_smoke_compare._pairs", [s26sc._pairs(S27_EEFA_LINE + S27_E_TAIL)])):
@@ -6865,7 +6888,7 @@ def _s27_keys_section(src: str) -> None:
     assert g.is_ghost(row(S27_GHOST_TAIL)) is True, "R-E3: a lumen cell with thetaI < RC and ref/theta 1e+300 (the cap) is a ghost"
     assert g.is_ghost(row(S27_THETA0_TAIL)) is False, "R-E3: minBoundRefTheta -1 (theta <= 0) is NOT a ghost"
     assert g.is_ghost(row(S27_E_TAIL)) is False, "R-E1: minBoundCell -1 (writeAlign: no cell) is NOT a ghost"
-    print(f"   s27 keys: the five E keys print last; {len(readers)} PHASE_CLOT_DT readers read the eefa7263 line the same with them appended, "
+    print(f"   s27 keys: the five E keys print before S37's five, which print last; {len(readers)} PHASE_CLOT_DT readers read the eefa7263 line the same with E's and S37's ({len(S37_TAILS)} tails) appended, "
           "the key=value readers carry them verbatim; is_ghost: ghost True, theta <= 0 False, no cell False")
 
 
@@ -6885,10 +6908,33 @@ def _s27_refuse_section() -> None:
     print(f"   s27 refuse: each of {', '.join(g.E_KEYS)} missing -> is_ghost REFUSES, naming the key")
 
 
+def _s37_ctor_refusal_present(src: str) -> None:
+    """The solver constructor refuses a skeleton ramp with no positive x0 (S37: x0 = residualChi/2, or residualPhiS/2 where residualChi is not positive; x0 divides the ramp weight): both keys not positive is FatalError, naming both."""
+    sq = _squash(src)
+    guard = "if (!(residualChi_ > 0) && !(residualPhiS_ > 0)) { FatalErrorInFunction"
+    assert sq.count(guard) == 1, "the solver no longer refuses residualChi and residualPhiS both not positive (the S37 ramp's x0 would be 0 and divide the weight)"
+    k = sq.find(guard)
+    body = sq[k:sq.find("exit(FatalError);", k)]
+    assert "residualPhiS is" in body and "residualChi is" in body and "Set residualPhiS > 0" in body, "the S37 ramp refusal no longer names residualPhiS and residualChi"
+
+
+def _s37_ctor_section(src: str) -> None:
+    _s37_ctor_refusal_present(src)
+    for what, old, new in (("the refusal planted away", "if (!(residualChi_ > 0) && !(residualPhiS_ > 0))", "if (false)"),
+                           ("the refusal weakened to `or`", "if (!(residualChi_ > 0) && !(residualPhiS_ > 0))", "if (!(residualChi_ > 0) || !(residualPhiS_ > 0))")):
+        assert src.count(old) == 1, f"the S37 ctor guard text moved: {old!r}"
+        try:
+            _s37_ctor_refusal_present(src.replace(old, new))
+        except AssertionError:
+            continue
+        raise AssertionError(f"the S37 ctor refusal check still passed with {what}")
+    print("   s37ctor: the constructor refuses residualChi and residualPhiS both not positive, naming both; planted away FAILS the check")
+
+
 def s27_checks(only: str | None = None) -> None:
     assert S23_SOLVER_C.is_file(), f"the solver source is absent: {S23_SOLVER_C}"
     src = S23_SOLVER_C.read_text()
-    sections = (("kernel", _s27_kernel_section), ("keys", lambda: _s27_keys_section(src)), ("refuse", _s27_refuse_section))
+    sections = (("kernel", _s27_kernel_section), ("keys", lambda: _s27_keys_section(src)), ("refuse", _s27_refuse_section), ("s37ctor", lambda: _s37_ctor_section(src)))
     ran = 0
     for name, fn in sections:
         if only is not None and only != name:
@@ -6986,16 +7032,17 @@ def s23_generator_negatives(only: str | None = None) -> None:
         # (the 6 BATCH 86 wide-clot children, series s262_wideclot, are likewise the 5a dictionary at S_t = 25/3 on the f = 1 YS794 mesh; they sort between "S26_..." and "Y80_..." ('W' < 'Y'). S28's 2 restart probes
         # W_RS_281 is the same series and sorts after W_GATE_35 ('R' > 'G'); W_281_SOFT sorts after W_281 ('_' > end of string). W_35 and W_RS_35 were removed 2026-10-21. BATCH 85's 7 S261_* children,
         # series s261_smoke, were retired from this list with the controls, release cc301b39)
-        non_legacy = ["AX_STEADY", "B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "FD_6", "FD_7", "FD_8", "FD_W", "MCA_GATE", "MCA_NT", "MCA_RS_A", "MCA_RS_B", "MCA_S29", "MCA_STEADY", "MCA_TT_S29_R18", "MCA_TT_S36_R155", "MCA_TT_S36_R18", "MCU_GATE", "MCU_S29", "MCU_STEADY", "MM_GATE", "MM_LT", "MM_STEADY", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
+        non_legacy = ["AX_STEADY", "B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "B_FREE", "B_FREE_3373", "FD_6", "FD_7", "FD_8", "FD_W", "MCA_GATE", "MCA_NT", "MCA_RS_A", "MCA_RS_B", "MCA_S29", "MCA_STEADY", "MCA_TT_S29_R18", "MCA_TT_S36_R155", "MCA_TT_S36_R18", "MCU_GATE", "MCU_S29", "MCU_STEADY", "MM_GATE", "MM_LT", "MM_STEADY", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
                       "S26_5a_B", "S26_5a_C", "S26_DN_B79", "S26_RT_5a_A", "S26_RT_5a_B", "S26_RT_5a_INJ", "S26_Y81_FULL", "S26_Y81_HALF",
+                      "S37_2", "S37_6", "S37_7", "S37_8", "S37_FREE", "S37_FREE_3373", "START_B", "START_S37",      # S37 run 1 (BATCH 95), series y_mca
                       "W_281", "W_281_SOFT", "W_DRY_281", "W_DRY_35", "W_GATE_281", "W_GATE_35", "W_RS_281",
                       "Y80_RT86_B", "Y80_RT_A", "Y80_RT_B", "Y80_YS794_FLOW", "Y80_YS850_FLOW", "Y81_YS794_PLUG", "Y81_YS850_PLUG"]
         assert len(legacy) == KEPT_CHILDREN - len(non_legacy), (len(legacy), KEPT_CHILDREN, len(non_legacy))
         assert all("\ntimeScale 1.0;\n" in props(c) for c in legacy), "a child's dictionary lacks timeScale 1.0"
         assert all(json.loads((root / "runs" / c / "child.json").read_text())["time_scale"] == 1.0 for c in legacy)
         assert [c for c in every if c not in legacy] == non_legacy
-        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy if c not in YMM_CHILDREN + YMCA_CHILDREN + YMCU_CHILDREN + S32_PROBES + ["MCA_NT"] + list(S34TT_CHILDREN) + list(FD_CHILDREN) + [AX_CHILD])      # S33: MCA_NT (the second clot child of y_mca), the three flat-fork children (BATCH 91) and the four fixed-dt children (BATCH 92) are the same 0.6662239929 dictionary as MCA_S29
-        assert all("\ntimeScale 0.6662239929172198;\n" in props(c) for c in ("MM_GATE", "MM_LT", "MCA_GATE", "MCA_S29", "MCA_NT", "MCU_GATE", "MCU_S29") + tuple(S32_PROBES) + S34TT_CHILDREN + FD_CHILDREN) and not any((root / "runs" / c / "constant" / "phaseClotProperties").exists() for c in YMM_STOCK_CHILDREN), "the y_mm / y_mca children's time_scale / the steady children's missing dictionary"
+        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy if c not in YMM_CHILDREN + YMCA_CHILDREN + YMCU_CHILDREN + S32_PROBES + ["MCA_NT"] + list(S34TT_CHILDREN) + list(FD_CHILDREN) + list(S37_CHILDREN) + [AX_CHILD])      # S33: MCA_NT (the second clot child of y_mca), the three flat-fork children (BATCH 91) and the four fixed-dt children (BATCH 92) are the same 0.6662239929 dictionary as MCA_S29
+        assert all("\ntimeScale 0.6662239929172198;\n" in props(c) for c in ("MM_GATE", "MM_LT", "MCA_GATE", "MCA_S29", "MCA_NT", "MCU_GATE", "MCU_S29") + tuple(S32_PROBES) + S34TT_CHILDREN + FD_CHILDREN + S37_CHILDREN) and not any((root / "runs" / c / "constant" / "phaseClotProperties").exists() for c in YMM_STOCK_CHILDREN), "the y_mm / y_mca children's time_scale / the steady children's missing dictionary"
         # THE SYMMETRIC Y (design 2026-10-14-case-symmetric-y-plug.md rev. 2.1; case-engineer 27 and 27b): the schedule and the shared dictionaries, read off the generated files
         _ys = lambda cid, f: (root / "runs" / cid / f).read_text()
         _top = lambda cid: re.sub(r"(?s)functions.*", "", _ys(cid, "system/controlDict"))
@@ -7091,7 +7138,9 @@ def s23_generator_negatives(only: str | None = None) -> None:
         # the batch (release cc301b39): no child names the s26 library now, and none of the six BATCH 86 W children carries a child.env or a solver_library (asserted below).
         pinned = sorted(S23_PINNED_S22)
         s26_controls = []
-        assert sorted(c for c in every if (root / "runs" / c / "child.env").exists()) == sorted(["S22v_G40_A0", "S23v_G4_r3_S22", "B76_OFF_A", "B78_OFF_A"] + pinned + s26_controls)
+        s36_arms = ["B_FREE", "B_FREE_3373", "START_B"]      # S37 run 1 (BATCH 95): the shipped arms, on the s36 library (release ee3551ab); their S37 partners carry no pin
+        assert sorted(c for c in every if (root / "runs" / c / "child.env").exists()) == sorted(["S22v_G40_A0", "S23v_G4_r3_S22", "B76_OFF_A", "B78_OFF_A"] + pinned + s26_controls + s36_arms)
+        assert [c for c in every if json.loads((root / "runs" / c / "child.json").read_text()).get("solver_library") == "s36"] == s36_arms
         for c in S262_CHILDREN + S262_SOFT:          # REDIRECTED from the S26 controls: the BATCH 86 children run this package's own build, so none carries a library pin or a child.env
             assert not (root / "runs" / c / "child.env").exists() and "solver_library" not in json.loads((root / "runs" / c / "child.json").read_text()), c
         assert [c for c in every if json.loads((root / "runs" / c / "child.json").read_text()).get("solver_library") == "s26"] == s26_controls == []
@@ -7108,7 +7157,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
         for c in [x for x in every if x not in YMM_STOCK_CHILDREN]:      # MM_STEADY / MCA_STEADY are the stock solver's: it reads no phaseClotProperties, so the clot solver's predicate has nothing to apply to
             lib = json.loads((root / "runs" / c / "child.json").read_text()).get("solver_library")
             why = s23_solver_would_refuse(props(c))
-            if lib in (None, "baseline"):   # the baseline IS the S23 build (release-e2a57db1): its dictionary is accepted by the S23 predicate
+            if lib in (None, "baseline", "s36"):   # s36 (release ee3551ab) reads the same dictionary as its S37 partner; the baseline IS the S23 build (release-e2a57db1): its dictionary is accepted by the S23 predicate
                 assert why is None, (c, why)
             elif c in pinned:
                 assert why in ("R2", "R3"), (c, why)
@@ -7130,7 +7179,8 @@ def s23_generator_negatives(only: str | None = None) -> None:
         # child.env, SOURCED the way Allrun does (bash, `.`), each refusal seen to fire
         envs = {"s22": (root / "runs" / "S23v_G4_r3_S22" / "child.env", "PHASE_CLOT_S22_LIBBIN", "PHASE_CLOT_P2PRIME_LIBBIN"),
                 "p2prime": (root / "runs" / "S22v_G40_A0" / "child.env", "PHASE_CLOT_P2PRIME_LIBBIN", "PHASE_CLOT_S22_LIBBIN"),
-                "baseline": (root / "runs" / "B76_OFF_A" / "child.env", "PHASE_CLOT_BASELINE_LIBBIN", "PHASE_CLOT_S22_LIBBIN")}
+                "baseline": (root / "runs" / "B76_OFF_A" / "child.env", "PHASE_CLOT_BASELINE_LIBBIN", "PHASE_CLOT_S22_LIBBIN"),
+                "s36": (root / "runs" / "B_FREE" / "child.env", "PHASE_CLOT_S36_LIBBIN", "PHASE_CLOT_BASELINE_LIBBIN")}
         good = Path(tmp) / "libbin_good"
         good.mkdir()
         (good / "libphaseClotAxisymmetricFluid.so").write_bytes(b"x")
@@ -7138,7 +7188,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
         bare.mkdir()
 
         def source(envfile, setting, ld="/opt/foam/lib"):
-            cmd = f'unset PHASE_CLOT_S22_LIBBIN PHASE_CLOT_P2PRIME_LIBBIN PHASE_CLOT_BASELINE_LIBBIN; {setting} LD_LIBRARY_PATH={ld}; ' \
+            cmd = f'unset PHASE_CLOT_S22_LIBBIN PHASE_CLOT_P2PRIME_LIBBIN PHASE_CLOT_BASELINE_LIBBIN PHASE_CLOT_S36_LIBBIN; {setting} LD_LIBRARY_PATH={ld}; ' \
                   f'. {envfile}; rc=$?; echo "rc=$rc"; echo "LD=$LD_LIBRARY_PATH"'
             r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
             out = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
@@ -7150,7 +7200,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
             assert rc == 97 and ld == "/opt/foam/lib", (name, "empty", rc, ld)
             rc, ld, err = source(envfile, f"export {other}='{good}';")
             assert rc == 97 and ld == "/opt/foam/lib", (name, "the OTHER library's variable must not satisfy it", rc, ld)
-            if name in ("s22", "baseline"):
+            if name in ("s22", "baseline", "s36"):
                 rc, ld, err = source(envfile, f"export {var}='{Path(tmp) / 'nonexistent'}';")
                 assert rc == 98 and ld == "/opt/foam/lib", (name, "nonexistent dir", rc, ld)
                 rc, ld, err = source(envfile, f"export {var}='{bare}';")
@@ -7158,7 +7208,7 @@ def s23_generator_negatives(only: str | None = None) -> None:
             rc, ld, err = source(envfile, f"export {var}='{good}';")
             assert rc == 0 and ld == f"{good}:/opt/foam/lib", (name, "valid", rc, ld)
             print(f"child.env ({name}): unset -> 97, empty -> 97, the other library's variable -> 97"
-                  + (", missing dir -> 98, library-less dir -> 98" if name in ("s22", "baseline") else "") + ", valid -> 0 with LD_LIBRARY_PATH prefixed")
+                  + (", missing dir -> 98, library-less dir -> 98" if name in ("s22", "baseline", "s36") else "") + ", valid -> 0 with LD_LIBRARY_PATH prefixed")
         shutil.rmtree(root / "runs", ignore_errors=True)
     assert ran > 0, f"no S23 negative matches {only!r}"
     print(f"   {ran} S23 generator negatives refused; the key is written only when named; "
@@ -8146,9 +8196,9 @@ def reference_library_wiring() -> None:
     # the build script re-pins by exactly these two patterns; a second match would break the release
     assert len(re.findall(r"EXPECTED_REPO_DIGEST = '[0-9a-f]{64}'", text)) == 1
     assert len(re.findall(r"EXPECTED_TAG = 'digest-[0-9a-f]{12}'", text)) == 1
-    pins = dict(re.findall(r"^(P2PRIME_TAG|P2PRIME_REPO_DIGEST|S22REF_TAG|S22REF_REPO_DIGEST|BASELINE_TAG|BASELINE_REPO_DIGEST|S26REF_TAG|S26REF_REPO_DIGEST) = '([^']+)'", text, re.M))
-    assert set(pins) == {"P2PRIME_TAG", "P2PRIME_REPO_DIGEST", "S22REF_TAG", "S22REF_REPO_DIGEST", "BASELINE_TAG", "BASELINE_REPO_DIGEST", "S26REF_TAG", "S26REF_REPO_DIGEST"}, pins
-    for t, d in (("P2PRIME_TAG", "P2PRIME_REPO_DIGEST"), ("S22REF_TAG", "S22REF_REPO_DIGEST"), ("BASELINE_TAG", "BASELINE_REPO_DIGEST"), ("S26REF_TAG", "S26REF_REPO_DIGEST")):
+    pins = dict(re.findall(r"^(P2PRIME_TAG|P2PRIME_REPO_DIGEST|S22REF_TAG|S22REF_REPO_DIGEST|BASELINE_TAG|BASELINE_REPO_DIGEST|S26REF_TAG|S26REF_REPO_DIGEST|S36REF_TAG|S36REF_REPO_DIGEST) = '([^']+)'", text, re.M))
+    assert set(pins) == {"P2PRIME_TAG", "P2PRIME_REPO_DIGEST", "S22REF_TAG", "S22REF_REPO_DIGEST", "BASELINE_TAG", "BASELINE_REPO_DIGEST", "S26REF_TAG", "S26REF_REPO_DIGEST", "S36REF_TAG", "S36REF_REPO_DIGEST"}, pins
+    for t, d in (("P2PRIME_TAG", "P2PRIME_REPO_DIGEST"), ("S22REF_TAG", "S22REF_REPO_DIGEST"), ("BASELINE_TAG", "BASELINE_REPO_DIGEST"), ("S26REF_TAG", "S26REF_REPO_DIGEST"), ("S36REF_TAG", "S36REF_REPO_DIGEST")):
         assert re.fullmatch(r"[0-9a-f]{64}", pins[d]) and pins[t] == "digest-" + pins[d][:12], (t, pins[t], pins[d])
     assert pins["S22REF_TAG"] == "digest-442b95afaec8", "BATCH 72's reference is the S22 release (design section 7)"
     # BATCH 76 launch 1's reference is the release BEFORE S25, release-e2a57db1 (RESEARCH_STATE: tags digest-6758ccf99eb4 and release-e2a57db1); the release build re-pins EXPECTED_* only
@@ -8156,11 +8206,13 @@ def reference_library_wiring() -> None:
     # the S26 release pin (release-126d7e91, tag digest-63ebce1105e6; BATCH 85's S3 control, design 2026-10-18-S26.1 rev. 2.2) stays in the notebook as an INERT constant after BATCH 85's retirement
     # (release cc301b39; case-engineer C1 choice 2): no live batch names it (REFERENCE_LIBRARY_BY_BATCH below has no 85), the release build re-pins EXPECTED_* only
     assert pins["S26REF_TAG"] == "digest-63ebce1105e6" and pins["S26REF_REPO_DIGEST"] == "63ebce1105e65344d1cb586c9e494678c14776916bb10e2368795449ebe30271", "the s26 library pin is release-126d7e91"
+    # BATCH 95 (S37 run 1): the shipped arms run release ee3551ab (the S36 release, tag digest-432d150d213f), design 2026-11-21-S37 rev. 2 section 7; the release build re-pins EXPECTED_* only
+    assert pins["S36REF_TAG"] == "digest-432d150d213f" and pins["S36REF_REPO_DIGEST"] == "432d150d213ff5f7d1deb4cca922353a4b5461eb0d2463ba6191815bd5a33e44", "the s36 library pin is release ee3551ab"
     table = re.search(r"(?s)REFERENCE_LIBRARY_BY_BATCH = (\{.*?\n\})", text).group(1)
-    assert "P2PRIME_TAG" in table and "S22REF_TAG" in table and "BASELINE_TAG" in table and "S26REF_TAG" not in table, "the s26 library is named by no live batch (BATCH 85 is retired)"
+    assert "P2PRIME_TAG" in table and "S22REF_TAG" in table and "BASELINE_TAG" in table and "S36REF_TAG" in table and "S26REF_TAG" not in table, "the s26 library is named by no live batch (BATCH 85 is retired)"
     flags = dict(re.findall(r"(\d+): \('(\w+)', \w+, \w+, '(--[\w-]+)'", table) and
                  [(b, f"{n}|{fl}") for b, n, fl in re.findall(r"(\d+): \('(\w+)', \w+, \w+, '(--[\w-]+)'", table)])
-    assert flags == {"71": "p2prime|--p2prime-solver", "72": "s22|--s22-solver", "76": "baseline|--baseline-solver", "78": "baseline|--baseline-solver"}, flags
+    assert flags == {"71": "p2prime|--p2prime-solver", "72": "s22|--s22-solver", "76": "baseline|--baseline-solver", "78": "baseline|--baseline-solver", "95": "s36|--s36-solver"}, flags
     # the runner's functions, executed from source
     runner_src = (CASE / "scripts" / "run_main_case_colab.py").read_text()
     ns = {"json": json, "Path": Path}
@@ -8940,7 +8992,7 @@ S21_GENERATOR_NEGATIVES = (
 # Y_MCA (case-engineer 05/07, design 2026-11-12-case-y-mca-stiff-clot.md): + MCA_STEADY, MCA_GATE, MCA_S29 (series y_mca): 74 + 3 = 77 ("generated 77 main-case children").
 # Y_MCU (docket 20261112-1500 case-engineer 05): + MCU_STEADY, MCU_GATE, MCU_S29 (series y_mcu): 77 + 3 = 80.
 # S32 restart probes (docket 20261116-2150-case-s32-restart-probes): + MCA_RS_A, MCA_RS_B (series y_mca): 80 + 2 = 82.
-KEPT_CHILDREN = 91      # the round vessel geometry gate (BATCH 93, series ax_ret, release 1): + AX_STEADY (the stock foamRun child; 90 before it); the fixed-dt probe (BATCH 92, series y_mca): + FD_W, FD_8, FD_7, FD_6 (86 before them); S33: + MCA_NT (the no-tearing clot, series y_mca; 82 before it); the flat-fork tip-tear series (BATCH 91): + MCA_TT_S29_R18, MCA_TT_S36_R155, MCA_TT_S36_R18 (83 before them)
+KEPT_CHILDREN = 101      # S37 run 1 (BATCH 95, series y_mca): + the ten children S37_8, S37_7, S37_2, S37_6, S37_FREE, B_FREE, S37_FREE_3373, B_FREE_3373, START_S37, START_B (91 before them); the round vessel geometry gate (BATCH 93, series ax_ret, release 1): + AX_STEADY (the stock foamRun child; 90 before it); the fixed-dt probe (BATCH 92, series y_mca): + FD_W, FD_8, FD_7, FD_6 (86 before them); S33: + MCA_NT (the no-tearing clot, series y_mca; 82 before it); the flat-fork tip-tear series (BATCH 91): + MCA_TT_S29_R18, MCA_TT_S36_R155, MCA_TT_S36_R18 (83 before them)
 
 
 def s21_generator_negatives() -> None:
@@ -10114,7 +10166,7 @@ def main() -> int:
         # carries --mkl-threads 1 and NO --mkl-cbwr, design section 12.1), and that filter generates by itself, as the cell hands it to Allrun.
         argvs = nbsel.check_one_core(nbsel.launch_cell(
             Path(__file__).resolve().parents[3] / "notebooks" / "AM2020_main_case_colab.ipynb"), nbsel.CONTROLS)
-        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 90, 91, 92, 93, 94], sorted(argvs)   # 94: the fixed-dt probe's readers (probe rev. 3); 93: the round vessel's geometry gate AX_STEADY (ax_ret, release 1); 92: the fixed-dt probe; 91: the flat-fork tip-tear series; 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot; 90: the S32 restart probes; 87: the mm-scale Y
+        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95], sorted(argvs)   # 95: S37 run 1 (three launches, launch 2 with the s36 reference library); 94: the fixed-dt probe's readers (probe rev. 3); 93: the round vessel's geometry gate AX_STEADY (ax_ret, release 1); 92: the fixed-dt probe; 91: the flat-fork tip-tear series; 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot; 90: the S32 restart probes; 87: the mm-scale Y
         filt = ["P73_G4_r3_40"]
         rc, built, last = _filtered_generation(filt)
         assert rc == 0, f"the 1-core stand-in filter was refused: {last}"

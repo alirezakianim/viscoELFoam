@@ -13,7 +13,8 @@ S27 call site from the code (anchored on the code, never on a line number) and a
       the loop's own cell index; exactly one call.
   B   the last beRelax_ writer's noMemory and beRelaxRateNow() both carry min(thetaIntact_, thetaNetRef_*intactShare()),
       the same gate expression operator for operator.
-  C   the kernel predicate skeletonFaceCorrected is isSkel[o] && isSkel[n], called at exactly four sites: assemble's
+  C   the kernel predicate skeletonFaceCorrected is isSkel[o] && isSkel[n] (S37, design 2026-11-21 rev. 2 section 3:
+      and neither side at ramp weight s = 0), called at exactly four sites: assemble's
       interior (o, n) and boundary (P, P) face terms (the fSigE / bFSigE term inside the guard) and solveStep's interior
       and boundary El / bEl, zeroed right after their formation and before the flux uses them. In the .C, FelB is
       fvc::reconstruct of the const fSigmaEB = skeletonElasticForceFlux() (UNMASKED); coef.fSigE / coef.bFSigE copy that
@@ -330,7 +331,7 @@ def p_C(S) -> list[str]:
     f = []
     k, c = S["BK"], S["C"]
     pa, pb = kernel_fn(k, "skeletonFaceCorrected")
-    if k.ns(pa, pb) != "{returnc.isSkel[o]&&c.isSkel[n];}":
+    if k.ns(pa, pb) != "{if(!(rampWeight(c,o)>0&&rampWeight(c,n)>0)){returnfalse;}returnc.isSkel[o]&&c.isSkel[n];}":
         f.append(f"C: skeletonFaceCorrected body is {k.ns(pa, pb)}")
     sites = [m for m in re.finditer(r"skeletonFaceCorrected\s*\(", k.code) if not (pa - 200 < m.start() < pa)]
     if len(sites) != 4:

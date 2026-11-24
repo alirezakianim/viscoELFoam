@@ -148,6 +148,11 @@ struct Coeffs
     // unit volume, the units of H).
     std::vector<double> FelX, FelY;
     std::vector<char> isSkel;
+    // S37 (research/designs/2026-11-21-S37-continuous-skeleton-lumen-
+    // transition.md rev. 2, section 3): per cell, the ramp weight of the
+    // skeleton row, s in [0, 1] (0 below isSkel's threshold, 1 at and above
+    // residualChi). Empty: 1 in every cell.
+    std::vector<double> s;
 
     // Internal faces: phase fractions, the face-assembled 2x2 inverse's
     // pressure coefficient rA_f and its elastic coefficient
@@ -186,9 +191,36 @@ struct Coeffs
 //  UNMASKED face force (an edge cell keeps its own network and elastic
 //  force); only the face correction is masked. isSkel is the solve's own
 //  predicate (the field eliminateLumen uses), so no threshold is added.
+//  S37 (design 2026-11-21 rev. 2, section 3): a side at s = 0 carries the
+//  band row, so it is not corrected either; inside the guard El_f is
+//  weighted by skeletonFaceWeight.
+inline double rampWeight(const Coeffs& c, const int P)
+{
+    return c.s.empty() ? 1.0 : c.s[P];
+}
+
 inline bool skeletonFaceCorrected(const Coeffs& c, const int o, const int n)
 {
+    if (!(rampWeight(c, o) > 0 && rampWeight(c, n) > 0))
+    {
+        return false;
+    }
     return c.isSkel[o] && c.isSkel[n];
+}
+
+//- S37: El_f's weight, s_o s_n on an internal face and s_P on a boundary face
+//  (o == n): 1 where both sides are at s = 1, so the shipped El is unchanged.
+inline double skeletonFaceWeight(const Coeffs& c, const int o, const int n)
+{
+    return o == n ? rampWeight(c, o) : rampWeight(c, o)*rampWeight(c, n);
+}
+
+//- S37: the weight of cell P's skeleton row in the block: 1 the shipped
+//  skeleton row, 0 < s < 1 the blend s (skeleton row) + (1 - s) (band row),
+//  0 (off isSkel, or s = 0) the band or lumen row as shipped.
+inline double skeletonRowWeight(const Coeffs& c, const int P)
+{
+    return c.isSkel[P] ? rampWeight(c, P) : 0.0;
 }
 
 
@@ -755,6 +787,12 @@ inline int assemble
         // Kres read as given, the same values in both rows.
         const double KV = c.K[P]*m.V[P];
         const double KsV = (c.K[P] + c.Kres[P])*m.V[P];
+        // S37 (design 2026-11-21 rev. 2, section 3): s = 1 takes the shipped
+        // skeleton branches (not a multiply, so the bytes are unchanged), 0 <
+        // s < 1 the blend, s = 0 on an isSkel cell the band branches.
+        const double sP = skeletonRowWeight(c, P);
+        const bool skelRow = sP == 1.0;
+        const bool rampRow = sP > 0 && sP < 1.0;
         for (int k = 0; k < 2; ++k)
         {
             const int rU = idx(P, k);
@@ -763,11 +801,21 @@ inline int assemble
             b[rU] += c.sU[k][P];
 
             const int rS = idx(P, 2 + k);
-            if (c.isSkel[P])
+            if (skelRow)
             {
                 T.add(rS, rS, c.dVs[k][P] + KsV);
                 T.add(rS, idx(P, k), -KsV);
                 b[rS] += c.sVs[k][P] + m.V[P]*(k == 0 ? c.FelX[P] : c.FelY[P]);
+            }
+            else if (rampRow)
+            {
+                // S37: s (the skeleton row) + (1 - s) (the band row below,
+                // D (Vs - U) with D = dVs + KsV, scale 1 if D <= 0).
+                const double dRamp = c.dVs[k][P] + KsV;
+                const double scRamp = dRamp > 0 ? dRamp : 1.0;
+                T.add(rS, rS, sP*dRamp + (1 - sP)*scRamp);
+                T.add(rS, idx(P, k), sP*(-KsV) - (1 - sP)*scRamp);
+                b[rS] += sP*(c.sVs[k][P] + m.V[P]*(k == 0 ? c.FelX[P] : c.FelY[P]));
             }
             else if (S[P])
             {
@@ -809,9 +857,13 @@ inline int assemble
             {
                 const double g = k == 0 ? G[P].gx[j] : G[P].gy[j];
                 T.add(idx(P, k), idx(G[P].cell[j], 4), cU*g);
-                if (c.isSkel[P])
+                if (skelRow)
                 {
                     T.add(idx(P, 2 + k), idx(G[P].cell[j], 4), cS*g);
+                }
+                else if (rampRow)
+                {
+                    T.add(idx(P, 2 + k), idx(G[P].cell[j], 4), sP*(cS*g));
                 }
                 else if (S[P])
                 {
@@ -820,9 +872,13 @@ inline int assemble
             }
             const double gc = k == 0 ? G[P].cx : G[P].cy;
             b[idx(P, k)] -= cU*gc;
-            if (c.isSkel[P])
+            if (skelRow)
             {
                 b[idx(P, 2 + k)] -= cS*gc;
+            }
+            else if (rampRow)
+            {
+                b[idx(P, 2 + k)] -= sP*(cS*gc);
             }
         }
     }
@@ -831,21 +887,31 @@ inline int assemble
     for (std::size_t f = 0; f < m.own.size(); ++f)
     {
         const int o = m.own[f], n = m.nei[f];
+        // S37: each row scaled by its own cell's weight.
+        const double sO = skeletonRowWeight(c, o), sN = skeletonRowWeight(c, n);
         for (int k = 0; k < 2; ++k)
         {
             T.add(idx(o, k), idx(n, k), c.upU[f]);
             T.add(idx(n, k), idx(o, k), c.loU[f]);
-            if (c.isSkel[o])
+            if (sO == 1.0)
             {
                 T.add(idx(o, 2 + k), idx(n, 2 + k), c.upVs[f]);
+            }
+            else if (sO > 0)
+            {
+                T.add(idx(o, 2 + k), idx(n, 2 + k), sO*c.upVs[f]);
             }
             else if (S[o])
             {
                 T.add(idx(o, 2 + k), idx(n, 2 + k), 0.0);
             }
-            if (c.isSkel[n])
+            if (sN == 1.0)
             {
                 T.add(idx(n, 2 + k), idx(o, 2 + k), c.loVs[f]);
+            }
+            else if (sN > 0)
+            {
+                T.add(idx(n, 2 + k), idx(o, 2 + k), sN*c.loVs[f]);
             }
             else if (S[n])
             {
@@ -869,23 +935,35 @@ inline int assemble
                 continue;
             }
             r3FaceForm(m, L, f, c.nu3w[f], F);
+            // S37: each row scaled by its own cell's weight.
+            const double sO = skeletonRowWeight(c, o), sN = skeletonRowWeight(c, n);
             for (std::size_t t = 0; t < F.cell.size(); ++t)
             {
                 const int col = idx(F.cell[t], 2 + F.comp[t]);
-                if (c.isSkel[o])
+                if (sO == 1.0)
                 {
                     T.add(idx(o, 2), col, -F.c0[t]);
                     T.add(idx(o, 3), col, -F.c1[t]);
+                }
+                else if (sO > 0)
+                {
+                    T.add(idx(o, 2), col, sO*(-F.c0[t]));
+                    T.add(idx(o, 3), col, sO*(-F.c1[t]));
                 }
                 else if (S[o])
                 {
                     T.add(idx(o, 2), col, 0.0);
                     T.add(idx(o, 3), col, 0.0);
                 }
-                if (c.isSkel[n])
+                if (sN == 1.0)
                 {
                     T.add(idx(n, 2), col, F.c0[t]);
                     T.add(idx(n, 3), col, F.c1[t]);
+                }
+                else if (sN > 0)
+                {
+                    T.add(idx(n, 2), col, sN*F.c0[t]);
+                    T.add(idx(n, 3), col, sN*F.c1[t]);
                 }
                 else if (S[n])
                 {
@@ -927,13 +1005,17 @@ inline int assemble
         }
         // The explicit elastic face term, cE_f (fSigmaE - S.interp(Fel)).
         // S27 C: 0 on a face with an isSkel = 0 side (skeletonFaceCorrected).
+        // S37: weighted by s_o s_n (1 where both sides are at s = 1).
         if (skeletonFaceCorrected(c, o, n))
         {
             cst += c.cEf[f]*
             (
-                c.fSigE[f]
-              - m.Sx[f]*(wf*c.FelX[o] + (1 - wf)*c.FelX[n])
-              - m.Sy[f]*(wf*c.FelY[o] + (1 - wf)*c.FelY[n])
+                skeletonFaceWeight(c, o, n)*
+                (
+                    c.fSigE[f]
+                  - m.Sx[f]*(wf*c.FelX[o] + (1 - wf)*c.FelX[n])
+                  - m.Sy[f]*(wf*c.FelY[o] + (1 - wf)*c.FelY[n])
+                )
             );
         }
         b[idx(o, 4)] -= cst;
@@ -958,10 +1040,10 @@ inline int assemble
         T.add(row, idx(P, 4), -c.bRAf[bf]*m.bMagS[bf]*c.pgIC[bf]);
         cst -= c.bRAf[bf]*m.bMagS[bf]*c.pgBC[bf];
         addRhieChow(T, row, 1.0, c.bRAf[bf], m.bSx[bf], m.bSy[bf], G[P], 1.0, nullptr, 0.0, cst);
-        // S27 C: a boundary face takes its cell's isSkel.
+        // S27 C: a boundary face takes its cell's isSkel. S37: weighted by s_P.
         if (skeletonFaceCorrected(c, P, P))
         {
-            cst += c.bCE[bf]*(c.bFSigE[bf] - m.bSx[bf]*c.FelX[P] - m.bSy[bf]*c.FelY[P]);
+            cst += c.bCE[bf]*(skeletonFaceWeight(c, P, P)*(c.bFSigE[bf] - m.bSx[bf]*c.FelX[P] - m.bSy[bf]*c.FelY[P]));
         }
         b[row] -= cst;
     }
@@ -2261,9 +2343,10 @@ inline void solveStep
         s.x[i] = xc[lay.col[i]];
     }
     // S30 section 2.2: a band cell's Vs is its U, as the eliminated cells'.
+    // S37: and an isSkel cell at s = 0, which carries the band row.
     for (int P = 0; P < N; ++P)
     {
-        if (pat.S[P] && !c.isSkel[P])
+        if (pat.S[P] && !(skeletonRowWeight(c, P) > 0))
         {
             s.x[idx(P, 2)] = s.x[idx(P, 0)];
             s.x[idx(P, 3)] = s.x[idx(P, 1)];
@@ -2316,6 +2399,8 @@ inline void solveStep
         {
             s.El[f] = 0;
         }
+        // S37: weighted as in assemble (1 where both sides are at s = 1).
+        s.El[f] *= skeletonFaceWeight(c, o, n);
         s.F[f] =
             c.phiFf[f]*s.Fu[f] + c.phiSf[f]*s.Fv[f]
           - c.rAf[f]*s.Xp[f] + c.cEf[f]*s.El[f];
@@ -2343,6 +2428,8 @@ inline void solveStep
         {
             s.bEl[bf] = 0;
         }
+        // S37: weighted as in assemble.
+        s.bEl[bf] *= skeletonFaceWeight(c, P, P);
         s.bF[bf] =
             c.bPhiF[bf]*s.bFu[bf] + c.bPhiS[bf]*s.bFv[bf]
           - c.bRAf[bf]*s.bXp[bf] + c.bCE[bf]*s.bEl[bf];

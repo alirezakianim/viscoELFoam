@@ -217,6 +217,20 @@ def main() -> int:
                 assert words in str(error), (words, error)
         nbsel.runner_accepts(base + ["--only", "B76_OFF_B"], CONTROLS)
         print("  B76_OFF_A with --baseline-solver parses (and carries no --mkl-cbwr); without it the session is refused at its start; B76_OFF_B with it is refused as built for nothing")
+        print("the S36 reference library (solver_library s36, the shipped arms of S37 run 1; release-ee3551ab, not the baseline of release-e2a57db1):")
+        assert ns["REFERENCE_LIBRARIES"]["s36"][0] == "PHASE_CLOT_S36_LIBBIN" and ns["REFERENCE_LIBRARIES"]["s36"][4] == "s36_solver"
+        args = nbsel.runner_accepts(base + ["--only", "B_FREE", "--s36-solver", nbsel.FAKE_SOLVER], CONTROLS)
+        assert args.s36_solver == nbsel.FAKE_SOLVER and args.baseline_solver == "" and args.mkl_threads == 1 and args.mkl_cbwr == "", args
+        for argv_, words in ((base + ["--only", "B_FREE"], "--s36-solver was not passed"),
+                             (base + ["--only", "B_FREE", "--baseline-solver", nbsel.FAKE_SOLVER], "--s36-solver was not passed"),
+                             (base + ["--only", "S37_FREE", "--s36-solver", nbsel.FAKE_SOLVER], "built for nothing")):
+            try:
+                nbsel.runner_accepts(argv_, CONTROLS)
+                raise AssertionError(f"accepted: {argv_[-4:]}")
+            except nbsel.LaunchError as error:
+                assert words in str(error), (words, error)
+        nbsel.runner_accepts(base + ["--only", "S37_FREE"], CONTROLS)
+        print("  B_FREE with --s36-solver parses; without it (or with --baseline-solver instead) the session is refused at its start; S37_FREE with it is refused as built for nothing")
     print("ONE-CORE RUNNER OK")
     return 0
 

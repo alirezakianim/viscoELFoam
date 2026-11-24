@@ -3,6 +3,42 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 5803ee59 (2026-11-24): the skeleton/lumen row switch made continuous; its test batch (BATCH 95)
+
+### Solver
+
+- In the block-coupled step a cell's skeleton row used to switch to the lumen
+  row (clot velocity set equal to the fluid velocity) at a fixed content
+  threshold. As the content of a skeleton cell tends to zero, its row tends to
+  a finite creep velocity and not to the fluid velocity, so the switch jumped
+  by an amount that does not depend on the time step. A few dozen nearly empty
+  cells beside a held clot flipped between the two rows every step; the
+  transient time-step bound read this as a fast change and stalled the run.
+- The switch is now a ramp (stage S37). Between half the residual threshold
+  and the threshold itself the row is a blend of the skeleton row and a row
+  that ties the clot velocity to the fluid velocity through the cell's own
+  diagonal. Elastic face terms are weighted by the product of the two cells'
+  ramp values. Cells above the threshold are unchanged bit for bit. There is
+  no dictionary entry, and the solver refuses a non-positive residual
+  threshold.
+- The time-step log line gains five keys at its end: `transientF2`,
+  `transientF7`, `transientNum2Ramp`, `transientNum2S1` and `nRampCells`.
+- Kernel tests K22a to K22e compare the new kernel with a frozen copy of the
+  earlier one (`scripts/s37_block_kernel_reference.H`).
+
+### Cases and tools
+
+- BATCH 95 tests the ramp: four fixed-time-step readers (5e-8, 5e-7, 2e-6 and
+  5e-6 s, 50 steps each), four free-step arms of 300 steps (two on this
+  release and two on the previous one as controls, from two saved states) and
+  a start-up pair. The control arms run a pinned build of the previous
+  release (`solver_library` `s36`).
+- A new restart kind, `adaptive_dt`, restarts a saved state with the
+  time-step controller free. A state written before release 17a93676 is
+  admitted for it only with a recorded proof (`s33_state_proof`).
+- The assessor scores the batch (`s37_run1`) and reports a case-relative path
+  when a child cannot be read.
+
 ## Release ee3551ab (2026-11-21): the damage Laplacian without the lagged non-orthogonal correction; the fixed-time-step probe re-defined (BATCH 94); the round vessel's taper fixed (BATCH 93)
 
 ### Solver

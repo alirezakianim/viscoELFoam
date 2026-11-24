@@ -320,6 +320,34 @@ MUTATIONS = [
        "    s.nIdentity = assemble(m, c, G, L, A, b0, lay, pat.S);\n"
        "    for (LsqRow& r : const_cast<std::vector<LsqRow>&>(L)) { for (double& v : r.gx) { v *= 1.0 + 1e-9; } }\n")],
      "FAIL K21 the cached stencil gives x and F bit-identical to a stencil computed each step"),
+    # S37 (research/designs/2026-11-21-S37-continuous-skeleton-lumen-transition.md rev. 2, sections 3 and 7): the
+    # s == 0 branch, the post-solve overwrite and El_f's weight at every site, each killed by its K22 check.
+    ("S37: an isSkel cell at s = 0 blended (s x coef) instead of taking the band branch",
+     [("        const bool rampRow = sP > 0 && sP < 1.0;\n",
+       "        const bool rampRow = c.isSkel[P] && sP < 1.0;\n")],
+     "FAIL K22b s = 0 rows and b memcmp-equal to the shipped band rows (the cells flagged band in the same S)"),
+    ("S37: the post-solve Vs := U overwrite misses the s = 0 cells",
+     [("        if (pat.S[P] && !(skeletonRowWeight(c, P) > 0))\n", "        if (pat.S[P] && !c.isSkel[P])\n")],
+     "FAIL K22b Vs == U bitwise in every s = 0 cell"),
+    ("S37: El_f unweighted in the p row",
+     [("                skeletonFaceWeight(c, o, n)*\n", "                1.0*\n")],
+     "FAIL K22c |x(2^-40) - x(0)|inf <= 1e-9 |x(0)|inf"),
+    ("S37: El_f unweighted in the final fluxes",
+     [("        s.El[f] *= skeletonFaceWeight(c, o, n);\n", "")],
+     "FAIL K22d El_f = s_o s_n El_f(s = 1) on internal faces and s_P El_f(s = 1) on open boundary faces (rel. 1e-15) "
+     "on every s set"),
+    ("S37: the boundary El weight s_P^2 instead of s_P",
+     [("    return o == n ? rampWeight(c, o) : rampWeight(c, o)*rampWeight(c, n);\n",
+       "    return rampWeight(c, o)*rampWeight(c, n);\n")],
+     "FAIL K22d El_f = s_o s_n El_f(s = 1) on internal faces and s_P El_f(s = 1) on open boundary faces (rel. 1e-15) "
+     "on every s set"),
+    ("S37: the boundary El unweighted in the final fluxes (p row weighted)",
+     [("        s.bEl[bf] *= skeletonFaceWeight(c, P, P);\n", "")],
+     "FAIL K22d the final cell sums of F vanish (<= 1e-12 of the flux scale; El weighted alike in the p row and the "
+     "fluxes) on every s set"),
+    ("S37: a side at s = 0 still corrected (El_f's guard reads isSkel only)",
+     [("    if (!(rampWeight(c, o) > 0 && rampWeight(c, n) > 0))\n", "    if (false)\n")],
+     "FAIL K22b El_f == +0 bitwise on every face with an s = 0 side"),
 ]
 
 # Mutations of the SOLVER text: (name, [(anchor, replacement)], the pin that
@@ -1009,6 +1037,8 @@ def main() -> int:
                 (d / KERNEL_TEST.name).write_text(text)
                 # the test's sibling header, found beside the test file
                 shutil.copy(KERNEL_TEST.parent / "s19a_block_kernel_reference.H", d)
+                # S37: K22's shipped-kernel reference, beside it
+                shutil.copy(KERNEL_TEST.parent / "s37_block_kernel_reference.H", d)
                 mcode, mout = compile_and_run(SOLVER_DIR, inc, lib, d / KERNEL_TEST.name)
                 ok = mcode != 0 and must in mout
                 print(f"{'OK  ' if ok else 'FAIL'} test mutation '{name}' -> exit {mcode}, "
