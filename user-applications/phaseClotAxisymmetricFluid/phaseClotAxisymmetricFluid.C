@@ -3189,6 +3189,28 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
             << "5e-2 is the largest value priced (design 2026-10-17-S26 "
             << "rev. 2.1 D7; physics 06)." << exit(FatalError);
     }
+    // Late-slide probe (design 2026-11-24-probe-late-slide rev. 1a, D2): the
+    // key tearIndicatorMin is a LABELLED MEASURING INSTRUMENT for that probe,
+    // NOT a model option. Absent: nothing is read, set or printed.
+    tearGate_ = phaseClotProperties_.found("tearIndicatorMin");
+    if (tearGate_)
+    {
+        tearIndicatorMin_ =
+            phaseClotProperties_.lookup<scalar>("tearIndicatorMin");
+        if (!(tearIndicatorMin_ == 0.5))
+        {
+            FatalErrorInFunction
+                << "phaseClotProperties key `tearIndicatorMin` = "
+                << tearIndicatorMin_ << " is refused: it is a measuring "
+                << "instrument of the late-slide probe, not a model option, "
+                << "and its only admissible value is 0.5, the solver's own "
+                << "fringe/bulk split (design 2026-11-24-probe-late-slide "
+                << "rev. 1a, DECISIONS D2)." << exit(FatalError);
+        }
+        Info<< "PHASE_CLOT_MEASURING_KEY tearIndicatorMin="
+            << tearIndicatorMin_
+            << " (measuring instrument, not a model option)" << endl;
+    }
     // S26 (CE ruling 2026-10-17 on solver-engineer 08 point 5; docket
     // 20261017-0525 DECISIONS): the elastic stability bound is priced ONLY in
     // the blockCoupled step (solveBlockCoupledStep), and dtWave and dtKV no
@@ -4273,6 +4295,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
     const scalarField& vol = mesh.V();
 
     label nNew = 0, nNewBulk = 0;
+    // Late-slide probe: raises blocked by tearIndicatorMin (0 when absent).
+    label nBlocked = 0;
     scalar b1IntactMax = 1;
     // The largest b1 among cells rupturing NOW: how far past lambda_c the
     // stretch got before the criterion acted. maxIntactStretch is NOT
@@ -4417,7 +4441,13 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
             const scalar sC = pI[celli] + (pP[celli] + pB[celli]);
             const scalar ds = sC > 0 ? (pP[celli] + pB[celli])/sC : 0.0;
             const scalar d = sC > 0 ? pB[celli]/sC : 0.0;
-            const scalar dsNew = max(ds, dsLaw);
+            // Late-slide probe MEASURING INSTRUMENT (not a model option;
+            // design 2026-11-24-probe-late-slide rev. 1a): a gated cell takes
+            // today's path of a cell whose law target is <= ds (no new raise;
+            // its pending share still releases on the old ds).
+            const bool tearGated =
+                tearGate_ && indI[celli] < tearIndicatorMin_;
+            const scalar dsNew = tearGated ? ds : max(ds, dsLaw);
             // S23 section 2.5: ONE LINE PER EVENT (printed after the
             // partition rewrite, BEFORE the reference reset writes ref: the
             // C3 test and OI-55's metric read R before it). An event is a
@@ -4444,6 +4474,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
             scalar dAfter = d;
             if (sC > 0)
             {
+                // the raise the gate blocked (would have been nNew's event)
+                if (tearGated && dsLaw > ds) { ++nBlocked; }
                 if (dsNew > ds)
                 {
                     b1RupturedMax = max(b1RupturedMax, b1);
@@ -4975,6 +5007,13 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
         // at most ~0.02; a stretch jump like em58's 2.6 -> 5 would be ~0.5.
         << " damageStepMax=" << damageStepMax
         << endl;
+    // Late-slide probe measuring instrument: only when the key is present.
+    if (tearGate_)
+    {
+        reduce(nBlocked, sumOp<label>());
+        Info<< "PHASE_CLOT_TEARGATE time=" << runTime.userTimeValue()
+            << " blocked=" << nBlocked << endl;
+    }
 }
 
 

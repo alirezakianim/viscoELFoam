@@ -1160,6 +1160,17 @@ class phaseClotAxisymmetricFluid
         //  2026-10-07). Refused at or below 1 and when not finite.
         scalar volumetricTearRatio_;
 
+        //- Late-slide probe (research/designs/2026-11-24-probe-late-slide.md
+        //  rev. 1a, DECISIONS D2): phaseClotProperties tearIndicatorMin, a
+        //  LABELLED MEASURING INSTRUMENT for that probe, NOT a model option;
+        //  0.5 is its only admissible value. Present: no NEW tear raise in a
+        //  cell whose indicator is below it (ruptureOverstretchedNetwork()).
+        //  Absent: tearGate_ false and today's path; tearIndicatorMin_ is
+        //  then never set and never read. Assigned in the constructor body
+        //  (not the initialiser list).
+        bool tearGate_;
+        scalar tearIndicatorMin_;
+
         //- S16: the progressive part (Eq. 6 below lc) is built in (S21), so
         //  lc must exceed lf; no setting accepts lc <= lf.
 

@@ -338,7 +338,13 @@ RESTART_KINDS = {"step_halved": {"system/controlDict": ("maxCo", "maxDeltaT"), "
                  "fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT")},
                  # adaptive_dt (S37 run 1, design 2026-11-21-S37-continuous-skeleton-lumen-transition.md rev. 2 section 7): a restart of a fixed_dt warm-up's write at the series' OWN adaptive step. The same two controlDict
                  # entries differ from the warm-up's (`adjustTimeStep yes` against its `no`); adaptive_dt_declaration checks that the case says yes.
-                 "adaptive_dt": {"system/controlDict": ("adjustTimeStep", "deltaT")}}
+                 "adaptive_dt": {"system/controlDict": ("adjustTimeStep", "deltaT")},
+                 # probe_arm (BATCH 96, design 2026-11-24-probe-late-slide.md rev. 1a items 1-2): the declared differences are NESTED or ADDED entries a flat top-level mask cannot hold, so _mask_probe_arm
+                 # declares them (PROBE_ARM_DECLARED), each tied to a key of child.json: movieSet0 objects = the source's list + child.json movie_extra_fields EXACTLY; tearIndicatorMin present in the case
+                 # only, 0.5, with child.json tear_indicator_min; networkViscosityTau = child.json tau_v_s x time_scale, with child.json tau_v_s (written by the generator only for the arm whose tau differs).
+                 "probe_arm": {}}
+PROBE_ARM_DECLARED = ("functions/movieSet0/objects", "networkViscosityTau", "tearIndicatorMin")
+PROBE_ARM_TEAR_VALUE = 0.5
 # a READING child of fixed_dt (a tarball restart of the warm-up's returned write, child.json write_every_step true) differs from the warm-up in its write schedule too: a full write every step, purgeWrite 10.
 KIND_READER_KEYS = {"fixed_dt": {"system/controlDict": ("writeControl", "writeInterval", "purgeWrite")}}
 LOWER_ONLY = ("step_halved",)      # (fixed_dt and adaptive_dt: no numeric ordering, the values are the case's own declaration)
@@ -401,7 +407,78 @@ def _top_level_entry(text: str, key: str):
     return None if m is None else (cand[0][0] + m.start(2), cand[0][0] + m.end(2), m.group(2).strip())
 
 
-def mask_declared(rel: str, ta: str, tb: str, kind: str, reading: bool = False) -> tuple[str, str, dict]:
+def _movie_objects(text: str):
+    """(start, end, names) of the `objects ( ... );` list of the depth-1 block movieSet0 of the top-level `functions` dictionary, or None (absent, repeated, or not one list)."""
+    blocks = _blocks(text)
+    funcs = [b for b in blocks if b["depth"] == 0 and b["name"] == "functions"]
+    if len(funcs) != 1:
+        return None
+    mine = [b for b in blocks if b["depth"] == 1 and b["name"] == "movieSet0" and funcs[0]["open"] < b["open"] < funcs[0]["close"]]
+    if len(mine) != 1:
+        return None
+    body = text[mine[0]["open"] + 1:mine[0]["close"]]
+    hits = list(re.finditer(r"(?m)^\s*objects\s*\(([^)]*)\)\s*;", body))
+    if len(hits) != 1:
+        return None
+    base = mine[0]["open"] + 1
+    return base + hits[0].start(1), base + hits[0].end(1), hits[0].group(1).split()
+
+
+def _drop_line(text: str, entry) -> str:
+    """`text` without the line that holds a _top_level_entry, and without the one blank line after it (else before it): the dictionary the entry was added to."""
+    a = text.rfind("\n", 0, entry[0]) + 1
+    b = text.find("\n", entry[1]) + 1 or len(text)
+    if text[b:b + 1] == "\n":
+        return text[:a] + text[b + 1:]
+    return text[:a].rstrip("\n") + "\n" + text[b:] if text[:a].endswith("\n\n") else text[:a] + text[b:]
+
+
+def _free_value(text: str, start: int, end: int) -> str:
+    """`text` with the value at [start, end) replaced by KIND_FREE_VALUE (a declared difference is compared as that placeholder on both sides)."""
+    return text[:start] + KIND_FREE_VALUE + text[end:]
+
+
+def _mask_probe_arm(rel: str, ta: str, tb: str, probe: dict) -> tuple[str, str, dict]:
+    """The declared differences of restart_kind probe_arm (PROBE_ARM_DECLARED), each tied to its child.json key (`probe`): a declaration whose dictionary does not bear it out is exit 3 (a child that names the
+    key and a case that lacks it would be silently inert), and a difference with no declaration is left in place, so compare_dictionaries reports the file. -> (case text, source text, {key: (case value, source value)})."""
+    seen = {}
+    if rel == "system/controlDict":
+        extras = probe.get("movie_extra_fields")
+        if extras is not None:
+            if not (isinstance(extras, list) and extras and all(isinstance(f, str) and re.fullmatch(r"[A-Za-z]\w*", f) for f in extras)):
+                raise RestartError(3, f"child.json movie_extra_fields {extras!r} must be a non-empty list of field names")
+            ea, eb = _movie_objects(ta), _movie_objects(tb)
+            if ea is None or eb is None or ea[2] != eb[2] + extras:
+                raise RestartError(3, f"{rel}: the movieSet0 objects of the restarted case {None if ea is None else ea[2]} are not the source's {None if eb is None else eb[2]} followed by child.json movie_extra_fields {extras}: "
+                                      f"a missing source field or an undeclared extra would change what the probe writes")
+            seen["functions/movieSet0/objects"] = (" ".join(ea[2]), " ".join(eb[2]))
+            ta = _free_value(ta, ea[0], ea[1])
+            tb = _free_value(tb, eb[0], eb[1])
+    elif rel == "constant/phaseClotProperties":
+        tear, tau, scale = probe.get("tear_indicator_min"), probe.get("tau_v_s"), probe.get("time_scale")
+        if tear is not None:
+            ea, eb = _top_level_entry(ta, "tearIndicatorMin"), _top_level_entry(tb, "tearIndicatorMin")
+            if isinstance(tear, bool) or tear != PROBE_ARM_TEAR_VALUE or ea is None or eb is not None or ea[2] != repr(PROBE_ARM_TEAR_VALUE):
+                raise RestartError(3, f"{rel}: child.json tear_indicator_min {tear!r} needs exactly one `tearIndicatorMin {PROBE_ARM_TEAR_VALUE!r};` in the restarted case and none in the source's "
+                                      f"(case {None if ea is None else ea[2]}, source {None if eb is None else eb[2]}): the measuring key is the case's alone")
+            seen["tearIndicatorMin"] = (ea[2], "<absent>")
+            ta = _drop_line(ta, ea)
+        if tau is not None:
+            ea, eb = _top_level_entry(ta, "networkViscosityTau"), _top_level_entry(tb, "networkViscosityTau")
+            try:
+                want, got, was = float(tau) * float(scale), float(ea[2]), float(eb[2])
+            except (TypeError, ValueError, IndexError) as error:
+                raise RestartError(3, f"{rel}: child.json tau_v_s {tau!r} and time_scale {scale!r} need one networkViscosityTau in the case and in the source ({error!r})") from error
+            if isinstance(tau, bool) or not all(math.isfinite(x) for x in (want, got, was)) or abs(got - want) > 1e-12 * abs(want) or got == was:
+                raise RestartError(3, f"{rel}: child.json tau_v_s {tau!r} x time_scale {scale!r} = {want!r}: the restarted case holds networkViscosityTau {ea[2]} and the source {eb[2]}; "
+                                      f"the declared arm must be the case's value and must differ from the source's")
+            seen["networkViscosityTau"] = (ea[2], eb[2])
+            ta = _free_value(ta, ea[0], ea[1])
+            tb = _free_value(tb, eb[0], eb[1])
+    return ta, tb, seen
+
+
+def mask_declared(rel: str, ta: str, tb: str, kind: str, reading: bool = False, probe: dict | None = None) -> tuple[str, str, dict]:
     """Mask the kind's entries of dictionary `rel` in both texts (case ta, source tb) -> (ta', tb', {key: (case value, source value)}); RestartError(3) when a case value exceeds the source's (the kinds
     in LOWER_ONLY). `reading`: a fixed_dt reading child, whose write schedule is masked too (KIND_READER_KEYS)."""
     seen = {}
@@ -419,10 +496,13 @@ def mask_declared(rel: str, ta: str, tb: str, kind: str, reading: bool = False) 
         seen[key] = (ea[2], eb[2])
         ta = ta[:ea[0]] + KIND_FREE_VALUE + ta[ea[1]:]
         tb = tb[:eb[0]] + KIND_FREE_VALUE + tb[eb[1]:]
+    if kind == "probe_arm":
+        ta, tb, more = _mask_probe_arm(rel, ta, tb, probe or {})
+        seen.update(more)
     return ta, tb, seen
 
 
-def compare_dictionaries(case: Path, source: Path, kind: str | None = None, declared: dict | None = None, reading: bool = False) -> list[str]:
+def compare_dictionaries(case: Path, source: Path, kind: str | None = None, declared: dict | None = None, reading: bool = False, probe: dict | None = None) -> list[str]:
     """The dictionaries in both trees that differ. Only those the source holds are compared. `kind` (RESTART_KINDS) masks that kind's declared entries (each recorded in `declared`, if given)."""
     differing = []
     for rel in DICTIONARIES:
@@ -434,7 +514,7 @@ def compare_dictionaries(case: Path, source: Path, kind: str | None = None, decl
             continue
         ta, tb = a.read_text(), b.read_text()
         if kind is not None:
-            ta, tb, seen = mask_declared(rel, ta, tb, kind, reading)
+            ta, tb, seen = mask_declared(rel, ta, tb, kind, reading, probe)
             if declared is not None and seen:
                 declared[rel] = seen
         if rel == "system/controlDict":
@@ -628,6 +708,7 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     fixed_dt = None
     reading_child = False
     declared_release = None
+    probe = None
     if spec_path.is_file():
         try:
             _spec = json.loads(spec_path.read_text())
@@ -636,6 +717,7 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
             fixed_dt = _spec.get("fixed_delta_t_s")
             reading_child = _spec.get("write_every_step") is True
             declared_release = _spec.get(STATE_RELEASE_KEY)
+            probe = _spec if kind == "probe_arm" else None      # the declarations _mask_probe_arm ties the dictionary differences to
         except (OSError, ValueError, AttributeError) as error:
             raise RestartError(4, f"{spec_path} cannot be read ({error!r})") from error
     # a fixed_dt READING child is told by child.json `write_every_step` (the generator refuses it on a warm-up and demands it on a reader), NOT by a sibling source: the sibling-reader role is deleted, every
@@ -673,11 +755,11 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
         # a SIBLING (RT-1's B) is the same session's own run, written by the package that is restarting from it: its release is this one. Every other source is a state from outside and is
         # refused unless its release is decided (s34_state_refusal).
         release = s34_state_refusal(src, kind, declared_release, want_index) if sibling is None else None
-        differing = compare_dictionaries(case, src, kind, declared, reading) if kind is not None else compare_dictionaries(case, src)
+        differing = compare_dictionaries(case, src, kind, declared, reading, probe) if kind is not None else compare_dictionaries(case, src)
         # "the kind would be silently inert": at least one masked key must differ. A fixed_dt READER at the warm-up's own dt (FD_8, 5e-8 = FD_W's) differs from it in the WRITE keys only (writeControl,
         # writeInterval, purgeWrite), not in deltaT: the check is passed by the schedule keys, and it still fails for a reader whose child.json lost write_every_step (then nothing is masked, exit 3).
         if kind is not None and not any(any(a != b for a, b in v.values()) for v in declared.values()):
-            raise RestartError(3, f"restart_kind {kind}: none of {sorted(k for v in RESTART_KINDS[kind].values() for k in v)} differs from the source's: the kind would be silently inert")
+            raise RestartError(3, f"restart_kind {kind}: none of {sorted([k for v in RESTART_KINDS[kind].values() for k in v] + (list(PROBE_ARM_DECLARED) if kind == 'probe_arm' else []))} differs from the source's: the kind would be silently inert")
         if differing and not accept_differences:
             raise RestartError(3, f"the regenerated case differs from the session that wrote {chosen.name} in "
                                   f"{', '.join(differing)}; a restart under other dictionaries is another experiment")

@@ -3,6 +3,35 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 93bfa33a (2026-11-25): a restart probe of the late slide of a held clot (BATCH 96) and one measuring key
+
+### Solver
+
+- One measuring key, `tearIndicatorMin`. When it is absent the solver is
+  unchanged. When it is present, the tear state is not raised in cells whose
+  phase indicator is below it, so tearing in the dilute fringe of the clot is
+  switched off without touching the clot body. It is a probe setting for one
+  arm of BATCH 96, not a model choice: the only admitted value is 0.5, the
+  solver refuses any other, and it logs `PHASE_CLOT_MEASURING_KEY` when the
+  key is in use.
+- The torn-network guard (`check_s23_torn_network.py`) pins the gated form of
+  the tear law, and a new check, `check_probe_tear_gate_wiring.py`, confirms
+  the key reaches the law and fails on a planted mis-wiring.
+
+### Cases and tools
+
+- BATCH 96 restarts one fork run (36.5 kPa, rupture stretch 1.80) from its
+  24.2 ms state, where the clot starts to slide faster again at constant inlet
+  pressure, and compares four arms: an unchanged control (`CTRL37`), fringe
+  tearing switched off (`A_FT0`), the network viscosity time doubled
+  (`B_TV2`), and the previous release's solver (`CTRL36`, a pinned build).
+  The control must reproduce the slide, otherwise the comparison is void.
+- Two short gate children (`CTRL37_G`, `A_FT0_G`) run first. A new script,
+  `slide_probe_gate.py`, reads their logs and writes an exit code: both long
+  arms may run, only the control may run, or the launch is refused. The
+  notebook's second launch reads that code, so it must follow the first in the
+  same runtime.
+
 ## Release 5803ee59 (2026-11-24): the skeleton/lumen row switch made continuous; its test batch (BATCH 95)
 
 ### Solver

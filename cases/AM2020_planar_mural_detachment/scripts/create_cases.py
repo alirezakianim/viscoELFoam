@@ -1960,7 +1960,21 @@ ADAPTIVE_DT_WALL_MAX_H = 2.0               # 300 steps: 1.31 h at the brief's 15
 ADAPTIVE_DT_LIBRARIES = ("s36",)           # the one library an adaptive_dt (or S37 start) child may name
 RESTART_KINDS = {"step_halved": {"keys": ("max_co", "max_delta_t_s", "be_accuracy_epsilon"), "wall_budget_max_h": 1.5},
                  "fixed_dt": {"keys": (FIXED_DT_KEY, "restart_price", "child_cap_gib"), "wall_budget_max_h": FIXED_DT_WARMUP_WALL_MAX_H},
-                 "adaptive_dt": {"keys": (FIXED_DT_KEY, "restart_price", "child_cap_gib", "solver_library"), "wall_budget_max_h": ADAPTIVE_DT_WALL_MAX_H}}      # the last two are output-pricing keys, not physics: the series' 3.0 GiB child cap applies
+                 "adaptive_dt": {"keys": (FIXED_DT_KEY, "restart_price", "child_cap_gib", "solver_library"), "wall_budget_max_h": ADAPTIVE_DT_WALL_MAX_H},      # the last two are output-pricing keys, not physics: the series' 3.0 GiB child cap applies
+                 # probe_arm (BATCH 96, design research/designs/2026-11-24-probe-late-slide.md rev. 1 + rev. 1a section 1-2, 7, 8): a tarball restart of the production child MCA_TT_S36_R18's write 1370 (D, run 20261120-205849) that differs from it in AT MOST ONE
+                 # arm key (tau_v_s x2.00, tear_indicator_min 0.5, solver_library s36) and in the extra movie fields it writes (movie_extra_fields); restart_state_release "s34" is REQUIRED (D's log carries the S34 markers). One measuring child at a time: the keys are read by
+                 # y_wide_function_objects (movie_extra_fields), by the phaseClotProperties writer (tear_indicator_min -> tearIndicatorMin; tau_v_s -> networkViscosityTau) and by restart_driver.py (the declared differences); probe_arm_refusal holds every rule.
+                 "probe_arm": {"keys": ("tau_v_s", "tear_indicator_min", "solver_library", "movie_extra_fields", STATE_RELEASE_KEY), "wall_budget_max_h": 3.5}}
+PROBE_ARM_KIND = "probe_arm"
+PROBE_ARM_SOURCE = ("MCA_TT_S36_R18", 1370)          # the child and the uniform/time index of its write at t 0.0242 s (D's log; design section 1)
+PROBE_ARM_RELEASE = STATE_RELEASE_VALUES[0]           # "s34": rev. 1a item 1 requires exactly this
+PROBE_ARM_TEAR_VALUE = 0.5                            # the solver's own fringe/bulk split (.C L4455); the one admissible value (design section 2)
+PROBE_ARM_TAU_FACTOR = 2.0                            # B_TV2: tau_v_s x2.00 of D's (design section 1, the KV rate control)
+PROBE_ARM_ONLY_KEYS = ("tear_indicator_min", "movie_extra_fields")     # read by no other child: refused anywhere but a probe_arm child (restart_probe_refusal)
+# the extra movie fields a probe_arm child may name -> (components, bytes of one write MEASURED on D's late write 0.0464 of run 20261120-205849, MCA_TT_S36_R18, tar member sizes; design 13 F8 3.23 / 2.98 / 12.28 MB). The upper price is
+# 24 B per component per cell as the series' (WIDE_OUTPUT_BOUND_RATIO note, verification 14 A2). A field not listed cannot be priced and is refused.
+PROBE_ARM_EXTRA_FIELDS = {"Dg": (1, 3230529), "ruptured": (1, 2984079), "be": (6, 12269658)}
+PROBE_ARM_UPPER_BYTES_PER_COMPONENT_CELL = 24
 
 
 def is_fixed_dt_reader(child: dict) -> bool:
@@ -1989,6 +2003,8 @@ def restart_kind_refusal(child: dict, series: dict, src: dict) -> None:
         raise ValueError(f"{cid}: restart_kind {kind!r} must be one of {sorted(RESTART_KINDS)}")
     if kind in ("fixed_dt", "adaptive_dt"):
         return          # its key and its roles are fixed_dt_refusal's / adaptive_dt_refusal's (rt1_refusal calls it first, on every child); the diff against the source is restart_probe_refusal's, with only the kind's key freed
+    if kind == PROBE_ARM_KIND:
+        return probe_arm_refusal(child, series, src)      # the diff against the source is restart_probe_refusal's, with only the kind's keys freed
     lower = []
     for key in RESTART_KINDS[kind]["keys"]:
         mine, theirs = _effective_step_key(child, series, key), _effective_step_key(src, series, key)
@@ -2006,13 +2022,76 @@ def restart_kind_refusal(child: dict, series: dict, src: dict) -> None:
         raise ValueError(f"{cid}: restart_kind {kind} names no step key below its source's (max_co, max_delta_t_s, be_accuracy_epsilon): the kind would be silently inert")
 
 
+def probe_arm_refusal(child: dict, series: dict, src: dict) -> None:
+    """The probe_arm kind (design 2026-11-24-probe-late-slide.md rev. 1a; BATCH 96), refusals 1-7 of section 8: a restart of MCA_TT_S36_R18's write 1370 (PROBE_ARM_SOURCE) that declares restart_state_release "s34";
+    at most ONE arm key differs from the source (tau_v_s exactly PROBE_ARM_TAU_FACTOR x the source's, tear_indicator_min exactly PROBE_ARM_TEAR_VALUE, solver_library s36 and never with the tear key); movie_extra_fields a
+    non-empty list of distinct priced solver fields that the series' movie set does not already write; every other physics key equal to the source's is restart_probe_refusal's own diff, and the wall backstop cap is the kind's."""
+    cid = child["child_id"]
+    if (child["restart_source_child"], child["restart_source_index"]) != PROBE_ARM_SOURCE:
+        raise ValueError(f"{cid}: a probe_arm child restarts {PROBE_ARM_SOURCE[0]}'s write at uniform/time index {PROBE_ARM_SOURCE[1]} (D's t 0.0242 s); got {child['restart_source_child']!r} / {child['restart_source_index']!r}")
+    if child.get(STATE_RELEASE_KEY) != PROBE_ARM_RELEASE:
+        raise ValueError(f"{cid}: a probe_arm child must declare {STATE_RELEASE_KEY} {PROBE_ARM_RELEASE!r} (D's log carries the S34 markers; restart_driver.py then requires them), got {child.get(STATE_RELEASE_KEY)!r}")
+    if "end_time_s" not in child or child.get("stop_after_step") is None:
+        raise ValueError(f"{cid}: a probe_arm child names its own end_time_s and stop_after_step (the run control of its launch)")
+    if child.get("tear_indicator_min", _MISSING) is not _MISSING:
+        v = child["tear_indicator_min"]
+        if isinstance(v, bool) or not _is_number(v) or not math.isfinite(v) or v != PROBE_ARM_TEAR_VALUE:
+            raise ValueError(f"{cid}: tear_indicator_min {v!r} must be exactly {PROBE_ARM_TEAR_VALUE!r} (the solver's own fringe/bulk split; the solver refuses any other value, and so does this generator)")
+    # solver_library other than ADAPTIVE_DT_LIBRARIES ("s36", BATCH 95's pinned reference library) is refused earlier, by y_wide_child_refusal (a wide child's solver_library): nothing is repeated here.
+    if "solver_library" in child and "tear_indicator_min" in child:
+        raise ValueError(f"{cid}: solver_library s36 together with tear_indicator_min: the s36 library (ee3551ab) has no reader for the key, so it would be a silent no-op")
+    tau_arm = "tau_v_s" in child and child["tau_v_s"] != src.get("tau_v_s")
+    if tau_arm and not (_is_number(child["tau_v_s"]) and _is_number(src.get("tau_v_s")) and math.isclose(child["tau_v_s"], PROBE_ARM_TAU_FACTOR * src["tau_v_s"], rel_tol=1e-12)):
+        raise ValueError(f"{cid}: tau_v_s {child['tau_v_s']!r} must be exactly {PROBE_ARM_TAU_FACTOR:g} x its source's {src.get('tau_v_s')!r} (the KV rate control B_TV2, design section 1)")
+    arms = [k for k, on in (("tau_v_s", tau_arm), ("tear_indicator_min", "tear_indicator_min" in child), ("solver_library", "solver_library" in child)) if on]
+    if len(arms) > 1:
+        raise ValueError(f"{cid}: names more than one arm key ({', '.join(arms)}); a probe_arm child differs from its source in ONE (the probe has one variable per child)")
+    extra = child.get("movie_extra_fields", _MISSING)
+    movie = series["y_gate"]["wide"]["write_sets"]["movie"]
+    if (not isinstance(extra, list) or not extra or len(set(map(str, extra))) != len(extra) or any(not isinstance(f, str) for f in extra)
+            or any(f not in WIDE_SOLVER_FIELDS or f in movie or f not in PROBE_ARM_EXTRA_FIELDS for f in extra)):
+        raise ValueError(f"{cid}: movie_extra_fields {None if extra is _MISSING else extra!r} must be a non-empty list of distinct field names the solver writes (WIDE_SOLVER_FIELDS), not in the series' movie set {movie} and priced "
+                         f"({sorted(PROBE_ARM_EXTRA_FIELDS)}: only those have a measured size)")
+
+
+def probe_arm_extra_bytes(child: dict, cells: int, o: dict) -> tuple:
+    """(upper, measured) bytes of the extra movie fields of ONE movie write, scaled to the mesh like the series' own movie sizes (cells / ref_cells); (0.0, 0.0) for a child without movie_extra_fields."""
+    s = cells / o["ref_cells"]
+    fields = child.get("movie_extra_fields", ())
+    priced = lambda f: PROBE_ARM_EXTRA_FIELDS.get(f, (1, 0))       # an unpriced name is probe_arm_refusal's to refuse (it runs after the wide pricing); a placeholder prices it here
+    return (sum(priced(f)[0] * PROBE_ARM_UPPER_BYTES_PER_COMPONENT_CELL * o["ref_cells"] for f in fields) * s, sum(priced(f)[1] for f in fields) * s)
+
+
+def y_wide_write_set(ext: dict, child: dict, sname: str) -> list:
+    """The fields of write set `sname` as THIS child writes them: the series' list, and for the movie set the child's movie_extra_fields (probe_arm) appended in order."""
+    return list(ext["wide"]["write_sets"][sname]) + (list(child.get("movie_extra_fields", ())) if sname == "movie" else [])
+
+
+def probe_arm_write_tear(props: Path, child: dict) -> None:
+    """Write tearIndicatorMin ONLY for a child that names tear_indicator_min (every other dictionary is byte-identical)."""
+    if "tear_indicator_min" in child:
+        add_or_replace_entry(props, "tearIndicatorMin", repr(float(child["tear_indicator_min"])))
+
+
+def probe_arm_tear_readback(props: Path, child: dict) -> None:
+    """On the WRITTEN dictionary: tearIndicatorMin appears exactly once with the child's value when it names tear_indicator_min, and not at all otherwise."""
+    text = re.sub(r"//[^\n]*", "", props.read_text())
+    got = re.findall(r"(?m)^\s*tearIndicatorMin\s+([^;\s]+)\s*;", text)
+    want = [float(child["tear_indicator_min"])] if "tear_indicator_min" in child else []
+    if [float(g) for g in got] != want or len(re.findall(r"\btearIndicatorMin\b", text)) != len(want):
+        raise ValueError(f"{child['child_id']}: tearIndicatorMin written as {got!r}, expected {want!r} (design 2026-11-24-probe-late-slide.md section 2).")
+
+
 def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
     """Every way a restart probe's keys could be inert, partial, or not a probe of the child they name. Applied to EVERY child: the keys are refused where nothing would read them."""
     named = [k for k in RESTART_PROBE_KEYS if k in child]
+    stray = [k for k in PROBE_ARM_ONLY_KEYS if k in child and child.get(RESTART_KIND_KEY) != PROBE_ARM_KIND]
+    if stray:
+        raise ValueError(f"{child['child_id']}: {', '.join(stray)} is read only by a restart_kind {PROBE_ARM_KIND} child (the measuring key and the extra movie fields of design 2026-11-24-probe-late-slide.md); here it would be silently inert")
     if REPEATS_KEY in child and not is_fixed_dt_reader(child):
         raise ValueError(f"{child['child_id']}: {REPEATS_KEY} is read only by a fixed_dt reading child (fixed_dt_refusal's twin rule and the scorer's pinned reference); here it would be silently inert")
-    if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) not in ("fixed_dt", "adaptive_dt"):
-        raise ValueError(f"{child['child_id']}: {STATE_RELEASE_KEY} is read only by a fixed_dt or adaptive_dt child that restarts from a fixed_dt warm-up's write (restart_driver.py s34_state_refusal); here it would be silently inert")
+    if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) not in ("fixed_dt", "adaptive_dt", PROBE_ARM_KIND):
+        raise ValueError(f"{child['child_id']}: {STATE_RELEASE_KEY} is read only by a fixed_dt or adaptive_dt child that restarts from a fixed_dt warm-up's write, or by a probe_arm child (restart_driver.py s34_state_refusal); here it would be silently inert")
     if not named:
         if RESTART_KIND_KEY in child:
             raise ValueError(f"{child['child_id']}: {RESTART_KIND_KEY} is read only by a restart probe ({', '.join(RESTART_PROBE_KEYS)}); here it would be silently inert")
@@ -3546,13 +3625,13 @@ def _wide_child_cap(child: dict, o: dict) -> float:
     return child.get(WIDE_CHILD_CAP_KEY, o["child_cap_gib"])
 
 
-def _wide_bytes(o: dict, s: float, n_be: int, n_full: int, n_movie: int, fixed: float) -> tuple:
+def _wide_bytes(o: dict, s: float, n_be: int, n_full: int, n_movie: int, fixed: float, extra_up: float = 0.0, extra_me: float = 0.0) -> tuple:
     """(upper, measured) bytes of a wide child. The upper price takes the movie at movie_upper_bytes and, where the series carries output.full_bytes_bound_ratio, every full write (main writes and
     clock-stop restart sets) at full_bytes x that ratio; the measured price is the returned run's own sizes."""
     r = o.get(WIDE_OUTPUT_BOUND_KEY, 1.0)
     base = n_be * o["be_bytes"] * s + fixed
-    return (base + n_full * o["full_bytes"] * r * s + n_movie * o["movie_upper_bytes"] * s,
-            base + n_full * o["full_bytes"] * s + n_movie * o["movie_bytes"] * s)
+    return (base + n_full * o["full_bytes"] * r * s + n_movie * (o["movie_upper_bytes"] * s + extra_up),
+            base + n_full * o["full_bytes"] * s + n_movie * (o["movie_bytes"] * s + extra_me))
 
 
 def y_wide_price(child: dict, series: dict, cells: int) -> dict:
@@ -3577,9 +3656,11 @@ def y_wide_price(child: dict, series: dict, cells: int) -> dict:
         n_mv, n_bw = marks(min(w[2] for w in win["movie"])), marks(min(w[2] for w in win["be"])) if "be" in win else 0
         n_full, sets = marks(wi), 1
         fixed = steps * (o["log_bytes_per_step"] + o["fo_dat_bytes_per_step"])
-        b_up, b_me = _wide_bytes(o, s, n_bw, n_full + sets, n_mv, fixed)
+        ex_up, ex_me = probe_arm_extra_bytes(child, cells, o)      # probe_arm: the extra movie fields of every movie write (0 for any other probe)
+        b_up, b_me = _wide_bytes(o, s, n_bw, n_full + sets, n_mv, fixed, ex_up, ex_me)
         return {"cells": cells, "steps": steps, "n_movie_writes": n_mv, "n_be_writes": n_bw, "n_full_writes": n_full, "clock_stop_sets": sets,
-                "log_and_dat_bytes": fixed, "bytes": b_up, "gib": b_up / GIB, "bytes_measured": b_me, "gib_measured": b_me / GIB, "child_cap_gib": _wide_child_cap(child, o)}
+                "log_and_dat_bytes": fixed, "bytes": b_up, "gib": b_up / GIB, "bytes_measured": b_me, "gib_measured": b_me / GIB, "child_cap_gib": _wide_child_cap(child, o),
+                **({"movie_extra_bytes_upper_per_write": ex_up, "movie_extra_bytes_measured_per_write": ex_me} if ex_up else {})}
     if dry:
         steps, end_eff, sets = int(child["stop_after_step"]), int(child["stop_after_step"]) * dtm, 0
     else:
@@ -3851,7 +3932,7 @@ def y_wide_function_objects(ext: dict, child: dict, series: dict) -> str:
     for sname, wins in y_wide_windows(child).items():
         for k, (a, b, iv) in enumerate(wins):
             s += (f"    {sname}Set{k}\n    {{\n        type            writeObjects;\n        libs            (\"libutilityFunctionObjects.so\");\n"
-                  f"        objects         ({' '.join(wb['write_sets'][sname])});\n        writeOption     autoWrite;\n        writeControl    adjustableRunTime;\n"
+                  f"        objects         ({' '.join(y_wide_write_set(ext, child, sname))});\n        writeOption     autoWrite;\n        writeControl    adjustableRunTime;\n"
                   f"        writeInterval   {float(iv):.16g};\n        startTime       {float(a):.16g};\n        endTime         {_win_end(b):.16g};\n    }}\n")
     return s
 
@@ -3893,11 +3974,11 @@ def y_wide_controldict_readback(control_text: str, child_id: str, ext: dict, chi
                 raise ValueError(f"{child_id}: wide controlDict lacks the write object {name}")
             got_objects = re.search(r"\bobjects\s*\(([^)]*)\)\s*;", b)
             got = {kk: re.search(rf"\b{kk}\s+([^;\s]+)\s*;", b) for kk in ("type", "writeOption", "writeControl", "writeInterval", "startTime", "endTime")}
-            if (not got_objects or got_objects.group(1).split() != list(wb["write_sets"][sname]) or got["type"] is None or got["type"].group(1) != "writeObjects"
+            if (not got_objects or got_objects.group(1).split() != y_wide_write_set(ext, child, sname) or got["type"] is None or got["type"].group(1) != "writeObjects"
                     or got["writeOption"] is None or got["writeOption"].group(1) != "autoWrite" or got["writeControl"] is None or got["writeControl"].group(1) != "adjustableRunTime"
                     or got["writeInterval"] is None or float(got["writeInterval"].group(1)) != float(iv) or got["startTime"] is None or float(got["startTime"].group(1)) != float(a)
                     or got["endTime"] is None or float(got["endTime"].group(1)) != float(_win_end(bnd))):
-                raise ValueError(f"{child_id}: wide controlDict {name} reads back as {b.strip()!r}, not the write set {sname} {wb['write_sets'][sname]} / interval {iv} / start {a} / end {_win_end(bnd)}")
+                raise ValueError(f"{child_id}: wide controlDict {name} reads back as {b.strip()!r}, not the write set {sname} {y_wide_write_set(ext, child, sname)} / interval {iv} / start {a} / end {_win_end(bnd)}")
     extra = sorted(set(blocks) - want_names)
     if extra:
         raise ValueError(f"{child_id}: wide controlDict carries the function objects {extra}, which the schedule does not declare (the BATCH 85 lock objects gateFine*/gateCoarse/fullFineLate are removed)")
@@ -4293,6 +4374,11 @@ def y_mm_pairs_refusal(controls: dict) -> None:
                 raise ValueError(f"{a['child_id']} differs from its gate {g['child_id']} in {diff}: the clot child is the gate with a clot (every physics key equal but the two rupture stretches, the toughness and the stiffness G0_phys_pa with its coefficients, so that the state it starts from was made by the same dictionaries)")
 
 
+def y_mm_tau_factor(child: dict, series: dict) -> float:
+    """1.0 for every child but a probe_arm child whose tau_v_s differs from the series' derivation (B_TV2, the KV rate control): PROBE_ARM_TAU_FACTOR, which probe_arm_refusal holds against its source's tau."""
+    return PROBE_ARM_TAU_FACTOR if child.get(RESTART_KIND_KEY) == PROBE_ARM_KIND and child.get("tau_v_s") != series["y_mm"]["material_phys"]["tau_v_phys_s"] else 1.0
+
+
 def y_mm_child_refusal(child: dict, series: dict) -> None:
     """A clot-solver child of the series (the gate and the lt), on the CONTROLS entry: its role and seed, no per-child inlet pressure (the inlet is the series' fanPressure), the clot as the role says,
     and every material number against the units module's derivation."""
@@ -4324,7 +4410,7 @@ def y_mm_child_refusal(child: dict, series: dict) -> None:
     for ck, dk in Y_MM_MATERIAL_MAP:
         _y_mm_close(child.get(ck), d[dk], f"{cid}: {ck}")
     _y_mm_close(child.get("Gc_j_m2"), y_mm_child_gc(child, series, d), f"{cid}: Gc_j_m2 (the child's own derivation: the series' Gc_phys_j_m2, or the child's, times the series' stress and length ratios)")
-    _y_mm_close(child.get("tau_v_s"), series["y_mm"]["material_phys"]["tau_v_phys_s"], f"{cid}: tau_v_s (physical seconds; the dictionary carries tau x time_scale)")
+    _y_mm_close(child.get("tau_v_s"), series["y_mm"]["material_phys"]["tau_v_phys_s"] * y_mm_tau_factor(child, series), f"{cid}: tau_v_s (physical seconds; the dictionary carries tau x time_scale)")
     _y_mm_close(child.get("network_release_time_s"), series["y_mm"]["material_phys"]["network_release_phys_s"], f"{cid}: network_release_time_s (physical seconds)")
     c = child.get("skeleton_law_coeffs", {})
     _y_mm_close(c.get("E1_pa"), dm["E1_sim_pa"], f"{cid}: skeleton_law_coeffs.E1_pa ({own})")
@@ -4465,7 +4551,7 @@ def y_mm_props_readback(props: Path, child: dict, series: dict) -> None:
         if len(w) != 1:
             raise ValueError(f"{cid}: phaseClotProperties writes {key} {len(w)} times, not once")
         return float(w[0])
-    for key, want in (("timeScale", d["time_ratio"]), ("networkViscosityTau", d["tau_v_written_s"]), ("networkReleaseTime", d["network_release_written_s"]),
+    for key, want in (("timeScale", d["time_ratio"]), ("networkViscosityTau", d["tau_v_written_s"] * y_mm_tau_factor(child, series)), ("networkReleaseTime", d["network_release_written_s"]),
                       ("permeabilityFloor", float(series["y_mm"]["permeability_floor_m2"])), ("G", d["G0_sim_pa"]), ("Gc", d["Gc_sim_j_m2"]), ("k0p", d["k_sim_m2"]), ("nuPore", d["nu_pore_sim_m2_s"])):
         _y_mm_close(one(key), want, f"{cid}: phaseClotProperties {key}", 1e-12)
 
@@ -6361,6 +6447,9 @@ def main() -> int:
         # S26 D7: the be accuracy tolerance, only for a child that names it, then read back.
         s26_write_epsilon(props, child)
         s26_epsilon_readback(props, child)
+        # BATCH 96 (probe_arm): tearIndicatorMin 0.5, only for a child that names tear_indicator_min, then read back.
+        probe_arm_write_tear(props, child)
+        probe_arm_tear_readback(props, child)
         s25_5a_write(case, props, child, series)
         s25_5a_readback(case, props, child, series)
         # OI-76 (S25 section 12.8): the series' plasma into physicalProperties as well, then both files read back.
@@ -7144,9 +7233,11 @@ def main() -> int:
                 json.dumps(_sd, indent=1) + "\n")
             spec["seed_theta_peak"] = _sd
         # S25 B76-RT: what Allrun, restart_driver.py and step_stop_watcher.py read from child.json (only a child that names them).
-        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY):       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
+        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY) + PROBE_ARM_ONLY_KEYS:       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
             if _k in child:
                 spec[_k] = child[_k]
+        if child.get(RESTART_KIND_KEY) == PROBE_ARM_KIND and child.get("tau_v_s") != spec_by_id[child["restart_source_child"]].get("tau_v_s"):
+            spec["tau_v_s"] = child["tau_v_s"]      # probe_arm: the declaration that restart_driver.py reads to let networkViscosityTau differ (only the arm whose tau_v_s differs from the source's)
         s26_check_json(spec, child)
         if ext is not None:
             spec["y_gate"] = json.loads(json.dumps(ext))
@@ -7285,6 +7376,13 @@ def main() -> int:
     'B_FREE_3373': 15,
     'START_S37': 16,
     'START_B': 17,
+    # late-slide probe (BATCH 96): launch 1 = the two gates, launch 2 = the two ctrl/A arms, launch 3 = B_TV2, launch 4 = CTRL36; the matrix order must equal the notebook's session order (dry_run ONE_CORE assert).
+    'CTRL37_G': 18,
+    'A_FT0_G': 19,
+    'CTRL37': 20,
+    'A_FT0': 21,
+    'B_TV2': 22,
+    'CTRL36': 23,
     'MCU_STEADY': 1,
     'MCU_GATE': 2,
     'MCU_S29': 3}

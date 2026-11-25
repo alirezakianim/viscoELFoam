@@ -231,6 +231,21 @@ def main() -> int:
                 assert words in str(error), (words, error)
         nbsel.runner_accepts(base + ["--only", "S37_FREE"], CONTROLS)
         print("  B_FREE with --s36-solver parses; without it (or with --baseline-solver instead) the session is refused at its start; S37_FREE with it is refused as built for nothing")
+        # BATCH 96 (the late-slide probe): CTRL36 is the one child of launch 4 that names solver_library s36 (the pinned library of BATCH 95's _B arms); CTRL37, A_FT0 and B_TV2 run the S37 build and clone none.
+        args = nbsel.runner_accepts(base + ["--only", "CTRL36", "--s36-solver", nbsel.FAKE_SOLVER], CONTROLS)
+        assert args.s36_solver == nbsel.FAKE_SOLVER and args.baseline_solver == "" and args.mkl_threads == 1 and args.mkl_cbwr == "", args
+        for argv_, words in ((base + ["--only", "CTRL36"], "--s36-solver was not passed"),
+                             (base + ["--only", "CTRL36", "--baseline-solver", nbsel.FAKE_SOLVER], "--s36-solver was not passed"),
+                             (base + ["--only", "CTRL37 A_FT0", "--s36-solver", nbsel.FAKE_SOLVER], "built for nothing"),
+                             (base + ["--only", "B_TV2", "--s36-solver", nbsel.FAKE_SOLVER], "built for nothing")):
+            try:
+                nbsel.runner_accepts(argv_, CONTROLS)
+                raise AssertionError(f"accepted: {argv_[-4:]}")
+            except nbsel.LaunchError as error:
+                assert words in str(error), (words, error)
+        for only in ("CTRL37_G A_FT0_G", "CTRL37 A_FT0", "CTRL37", "B_TV2"):
+            nbsel.runner_accepts(base + ["--only", only], CONTROLS)
+        print("  BATCH 96: CTRL36 with --s36-solver parses; without it (or with --baseline-solver instead) it is refused at the start; the S37-build children (gate pair, CTRL37 + A_FT0, CTRL37, B_TV2) parse without a library and are refused as built for nothing with one")
     print("ONE-CORE RUNNER OK")
     return 0
 

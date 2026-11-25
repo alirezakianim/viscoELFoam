@@ -5148,7 +5148,7 @@ def _s32_gen_section() -> None:
         k = kids[pid]
         assert (k["restart_source_child"], k["restart_source_index"], k["restart_probe_steps"], k["stop_after_step"], k["wall_budget_h"]) == (src, idx, 75, idx + 75, 1.0), pid
     series = controls["series"]["y_mca"]
-    assert series["children"] == 23 == sum(1 for c in controls["children"] if c["series"] == "y_mca") and "_why_children_23" in series and "_why_children_13" not in series and "_why_children_9" not in series and "_why_children_6" not in series      # 6 + the three children of the flat-fork tip-tear series (BATCH 91) + the four of the fixed-dt probe (BATCH 92) + the ten of S37 run 1 (BATCH 95)
+    assert series["children"] == 29 == sum(1 for c in controls["children"] if c["series"] == "y_mca") and "_why_children_29" in series and "_why_children_23" not in series and "_why_children_13" not in series and "_why_children_9" not in series and "_why_children_6" not in series      # 6 + the three children of the flat-fork tip-tear series (BATCH 91) + the four of the fixed-dt probe (BATCH 92) + the ten of S37 run 1 (BATCH 95) + the six of the late-slide probe (BATCH 96)
 
     def equal_to_source(root: Path) -> None:
         for pid in S32_PROBES:
@@ -5313,7 +5313,8 @@ def s32_probe_checks(only: str | None = None) -> None:
 S34TT_CHILDREN = ("MCA_TT_S29_R18", "MCA_TT_S36_R155", "MCA_TT_S36_R18")      # the flat-fork tip-tear series (BATCH 91), y_mca's other clot children: held equal to the gate but for the keys of Y_MM_LT_CLOT_KEYS
 FD_CHILDREN = ("FD_W", "FD_8", "FD_7", "FD_6")      # the fixed-dt probe (BATCH 92 = FD_W, BATCH 94 = the readers), series y_mca: restart_source_child MCA_NT (FD_W) and FD_W (the readers: tarball restarts of its returned write), so each needs MCA_NT in the scratch series: a section that drops MCA_NT drops these too
 S37_CHILDREN = ("S37_8", "S37_7", "S37_2", "S37_6", "S37_FREE", "B_FREE", "S37_FREE_3373", "B_FREE_3373", "START_S37", "START_B")      # S37 run 1 (BATCH 95), series y_mca: restarts of FD_W's returned writes and the seeded start-up pair, so each needs its source in the scratch series
-S34_OTHER_Y_MCA = S34TT_CHILDREN + FD_CHILDREN + S37_CHILDREN      # every y_mca child a scratch series drops beside MCA_NT, MCA_RS_A/B and the clot child under test
+PROBE96_CHILDREN = ("CTRL37_G", "A_FT0_G", "CTRL37", "A_FT0", "B_TV2", "CTRL36")      # the late-slide probe (BATCH 96), series y_mca: probe_arm tarball restarts of MCA_TT_S36_R18's write 1370, so each needs that source in the scratch series (design 2026-11-24-probe-late-slide.md)
+S34_OTHER_Y_MCA = S34TT_CHILDREN + FD_CHILDREN + S37_CHILDREN + PROBE96_CHILDREN      # every y_mca child a scratch series drops beside MCA_NT, MCA_RS_A/B and the clot child under test
 
 
 def _s33_generate(filt, mutate_controls=None, patch_generator=None, inspect=None, drop=("MCA_NT",) + S34_OTHER_Y_MCA):
@@ -5939,7 +5940,7 @@ def s34tt_checks(only: str | None = None) -> None:
 #   batches   the notebook's BATCH 92 (FD_W alone) and BATCH 94 (FD_8 FD_7 FD_6, tarball restarts of FD_W's returned write): BATCHES / LAUNCHES / PROBE_LAUNCHES / PROBE_RUNS / ONE_CORE_BATCHES / LAUNCH_CONCURRENCY, each launch's filter
 #             generates by itself (0.40 GiB; 5.95 GiB under the 8 GiB cap; the filters of BATCH 91 and 93 generate too), the exact runner argv (restart-from, no seed-from, --mkl-threads 1), launch_plan's refusals and the selector's check_fd_probe
 #             refusing a reordered or merged launch.
-FD_PROBE_DROP = ("MCA_S29", "MCA_RS_A", "MCA_RS_B") + S34TT_CHILDREN + S37_CHILDREN       # (the S37 children repeat the readers, so a reader mutated alone would be refused by THEIR rule first) MCA_NT stays: FD_W restarts its state (restart_source_child); every other y_mca child is dropped so that the rule under test is the only one that can fire
+FD_PROBE_DROP = ("MCA_S29", "MCA_RS_A", "MCA_RS_B") + S34TT_CHILDREN + S37_CHILDREN + PROBE96_CHILDREN       # (the S37 children repeat the readers, so a reader mutated alone would be refused by THEIR rule first) MCA_NT stays: FD_W restarts its state (restart_source_child); every other y_mca child is dropped so that the rule under test is the only one that can fire
 FD_READERS = ("FD_8", "FD_7", "FD_6")
 
 
@@ -6000,7 +6001,7 @@ def _s34fd_refusals_section() -> None:
     assert rc != 0 and "restart_state_release is read only by a fixed_dt or adaptive_dt child" in last and "W_GATE_35" in last, (rc, last[:300])
     print(f"   s34fd refusals: refused restart_state_release on a child that is not fixed_dt (W_GATE_35): ...{last[-110:]}")
     rc, built, last = _s33_generate(["W_GATE_35"], mutate_controls=edit("W_GATE_35", restart_state_release="s34"), drop=(),
-                                    patch_generator=('    if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) not in ("fixed_dt", "adaptive_dt"):\n', "    if False:\n"))
+                                    patch_generator=('    if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) not in ("fixed_dt", "adaptive_dt", PROBE_ARM_KIND):\n', "    if False:\n"))
     assert rc == 0 and built == ["W_GATE_35"], ("can fail: without the guard the same child must be ACCEPTED (silently inert)", rc, last[:300])
     print("   s34fd refusals: can fail: without the restart_state_release guard W_GATE_35 with the key generates (nothing would read the key)")
     # the kind on a child outside the wide series (xu5_g250, a Xu-2017 channel child): refused, alone in its own scratch series
@@ -6036,7 +6037,7 @@ def _s34fd_batches_section() -> None:
     names = nbsel.notebook_names(nbsel.launch_cell(nbp))
     fn = nbsel.launch_functions(nbsel.launch_cell(nbp))
     batch, batches = nbsel.parse(nbsel.source_of(nbp))
-    assert batch == max(batches) == 95 and 92 in batches and 94 in batches, (batch, max(batches))      # BATCH 95 (S37 run 1) is the newest; 92 and 94 stay launchable
+    assert batch == max(batches) == 96 and 92 in batches and 94 in batches and 95 in batches, (batch, max(batches))      # BATCH 96 (the late-slide probe) is the newest; 92, 94 and 95 stay launchable
     assert batches[92].split() == ["FD_W"] and batches[94].split() == list(FD_READERS), (batches[92], batches[94])
     assert names["LAUNCHES"][92] == {1: ("FD_W", 2.5)} and names["LAUNCHES"][94] == {1: (" ".join(FD_READERS), 3.5)}, (names["LAUNCHES"][92], names["LAUNCHES"][94])      # 2.5 h; 0.75 + 0.75 + 2.0 h, the wall backstops
     for b in (92, 94):
@@ -6100,6 +6101,336 @@ def s34fd_checks(only: str | None = None) -> None:
         fn()
         ran += 1
     assert ran, f"no S34 fixed-dt probe section named {only!r}"
+
+
+# ---- THE LATE-SLIDE PROBE (BATCH 96; design research/designs/2026-11-24-probe-late-slide.md rev. 1 + rev. 1a; DECISIONS D2 of docket research/investigations/20261124-0419-late-slide-common-root/; build report 32a) ----
+# Run alone: python3 -B -c "import dry_run; dry_run.probe96_checks('<section>')"   (sections: refusals, gen, batch, driver, real)
+#   refusals  design section 8 rows 1-6 and rev. 1a item 1, each on a scratch series that holds only the child and its source MCA_TT_S36_R18: a probe_arm child without restart_state_release and one with "s33", the measuring key on a child that is
+#             not probe_arm (and movie_extra_fields likewise), a tear value of 0.3 / 1.0 / 0 / nan / True, a second arm key, the s36 library with the tear key, another library, tau x3, another physics key, another write index or source, a wall
+#             backstop over 3.5 h, an unpriced / duplicate / known / absent movie field, a stop step that is not index + steps; and for each guard the child generates when the guard is disabled in a patched generator copy.
+#   gen       the six children generate and each differs from MCA_TT_S36_R18 in EXACTLY the declared files and lines (controlDict: wall stop, stopAfterStep, movieSet0 objects + Dg ruptured be; A: + one `tearIndicatorMin 0.5;` line; B: networkViscosityTau x2.00; CTRL36: child.env).
+#   batch     BATCH 96's four launches generate by their own filters, in the notebook's order, and the selector's own late-slide checks (records, gate exit file) pass: imported, not transcribed.
+#   driver    restart_driver on a SYNTHETIC source (MCA_TT_S36_R18's generated dictionaries + a full write at index 1370 with the S34 record): the six children's declared differences are exactly G0's, restart without --apply
+#             accepts each, and each driver refusal fires (rev. 1a item 2: a probe_arm child with no movie_extra_fields and no arm key exits 3).
+#   real      the same driver checks on D's REAL tarball (preflight/20261120-205849-am2020-main-case; its absence is a counted SKIP): extract_from_tarball for the six children, choose returns 0.0242 at index 1370, the S34 state check passes on D's
+#             real log, compare_dictionaries(kind="probe_arm") returns exactly the declared set (rev. 1a item 4: G0 on the real dictionaries).
+PROBE96_SOURCE = "MCA_TT_S36_R18"
+PROBE96_RUN = "20261120-205849"
+PROBE96_INDEX, PROBE96_WRITE = 1370, "0.0242"
+# per child: the dictionary entries the driver records as declared differences (G0's declared set, design section 5)
+PROBE96_DECLARED = {"CTRL37_G": {"system/controlDict": ["functions/movieSet0/objects"]}, "CTRL37": {"system/controlDict": ["functions/movieSet0/objects"]}, "CTRL36": {"system/controlDict": ["functions/movieSet0/objects"]},
+                    "A_FT0_G": {"system/controlDict": ["functions/movieSet0/objects"], "constant/phaseClotProperties": ["tearIndicatorMin"]},
+                    "A_FT0": {"system/controlDict": ["functions/movieSet0/objects"], "constant/phaseClotProperties": ["tearIndicatorMin"]},
+                    "B_TV2": {"system/controlDict": ["functions/movieSet0/objects"], "constant/phaseClotProperties": ["networkViscosityTau"]}}
+# per child: the generated files that differ from the source child's (measured on the generated tree 2026-11-24, then pinned)
+PROBE96_FILE_DIFF = {c: ["child.json", "system/controlDict"] + (["constant/phaseClotProperties"] if "constant/phaseClotProperties" in d else []) for c, d in PROBE96_DECLARED.items()}
+PROBE96_FILE_DIFF["CTRL36"] = ["child.env", "child.json", "system/controlDict"]
+PROBE96_FILE_DIFF = {c: sorted(v) for c, v in PROBE96_FILE_DIFF.items()}
+
+
+def _probe96_drop(cid, also_keep=()) -> tuple:
+    """the scratch series for one probe child: every y_mca child dropped but the child under test and its source (a probe_arm child is diffed against it)"""
+    return tuple(k for k in ("MCA_NT", "MCA_RS_A", "MCA_RS_B", "MCA_S29") + S34_OTHER_Y_MCA if k != cid and k != PROBE96_SOURCE and k not in also_keep)
+
+
+def _probe96_copies(dest: Path) -> dict:
+    """{child id: the generated runs/<id> directory copied under dest}, for the six children and their source, each generated alone on its own scratch series"""
+    out = {}
+    for cid in (PROBE96_SOURCE,) + PROBE96_CHILDREN:
+        def keep(root, cid=cid):
+            shutil.copytree(root / "runs" / cid, dest / cid)
+        rc, built, last = _s33_generate([cid], inspect=keep, drop=_probe96_drop(cid) if cid != PROBE96_SOURCE else ("MCA_NT", "MCA_RS_A", "MCA_RS_B", "MCA_S29") + tuple(k for k in S34_OTHER_Y_MCA if k != PROBE96_SOURCE))
+        assert rc == 0 and built == [cid], (cid, rc, last[:300])
+        out[cid] = dest / cid
+    return out
+
+
+def _probe96_refusals_section() -> None:
+    edit = _s34tt_edit
+    nan = float("nan")
+    stray_off = ("    stray = [k for k in PROBE_ARM_ONLY_KEYS if k in child and child.get(RESTART_KIND_KEY) != PROBE_ARM_KIND]\n", "    stray = []\n")
+    off = lambda line: (line, "    if False:\n")
+    drop = _probe96_drop
+    def row(label, cid, fn, want, also_keep=()):
+        return (label, [cid], drop(cid, also_keep), fn, want)
+    rows = (
+        row("a probe_arm child without restart_state_release (rev. 1a item 1)", "CTRL37", edit("CTRL37", restart_state_release=KeyError), "must declare restart_state_release 's34'"),
+        row("a probe_arm child with restart_state_release s33 (rev. 1a item 1)", "CTRL37", edit("CTRL37", restart_state_release="s33"), "got 's33'"),
+        ("tear_indicator_min on a child that is not probe_arm (W_GATE_35, a production wide child)", ["W_GATE_35"], (), edit("W_GATE_35", tear_indicator_min=0.5), "tear_indicator_min is read only by a restart_kind probe_arm child"),
+        ("movie_extra_fields on a child that is not probe_arm (W_GATE_35)", ["W_GATE_35"], (), edit("W_GATE_35", movie_extra_fields=["Dg"]), "movie_extra_fields is read only by a restart_kind probe_arm child"),
+        row("tear_indicator_min 0.3", "A_FT0", edit("A_FT0", tear_indicator_min=0.3), "tear_indicator_min 0.3 must be exactly 0.5"),
+        row("tear_indicator_min 1.0", "A_FT0", edit("A_FT0", tear_indicator_min=1.0), "tear_indicator_min 1.0 must be exactly 0.5"),
+        row("tear_indicator_min 0", "A_FT0", edit("A_FT0", tear_indicator_min=0), "tear_indicator_min 0 must be exactly 0.5"),
+        row("tear_indicator_min nan", "A_FT0", edit("A_FT0", tear_indicator_min=nan), "tear_indicator_min nan must be exactly 0.5"),
+        row("tear_indicator_min True", "A_FT0", edit("A_FT0", tear_indicator_min=True), "tear_indicator_min True must be exactly 0.5"),
+        row("B_TV2 with the tear key (two arm keys)", "B_TV2", edit("B_TV2", tear_indicator_min=0.5), "names more than one arm key (tau_v_s, tear_indicator_min)"),
+        row("CTRL36 with the tear key (ee3551ab has no reader)", "CTRL36", edit("CTRL36", tear_indicator_min=0.5), "has no reader for the key"),
+        row("CTRL36 on another library (s22)", "CTRL36", edit("CTRL36", solver_library="s22"), "solver_library is not a wide-series key"),
+        row("B_TV2 at tau x3", "B_TV2", edit("B_TV2", tau_v_s=0.004422), "the derivation says 0.002948"),
+        row("another physics key (be_div_scheme Gauss limitedLinear 1)", "CTRL37", edit("CTRL37", be_div_scheme="Gauss limitedLinear 1"), "differs from its source MCA_TT_S36_R18 in ['be_div_scheme']"),
+        row("restart_source_index 1371", "CTRL37", edit("CTRL37", restart_source_index=1371, stop_after_step=1991), "write at uniform/time index 1370"),
+        row("another source child (MCA_TT_S36_R155)", "CTRL37", edit("CTRL37", restart_source_child="MCA_TT_S36_R155"), "a probe_arm child restarts MCA_TT_S36_R18's write", also_keep=("MCA_TT_S36_R155",)),
+        row("wall_budget_h 3.6", "CTRL37", edit("CTRL37", wall_budget_h=3.6), "needs wall_budget_h in (0, 3.5]"),
+        row("stop_after_step 1991 (index 1370 + 620 = 1990)", "CTRL37", edit("CTRL37", stop_after_step=1991), "is not restart_source_index 1370 + restart_probe_steps 620 = 1990"),
+        row("movie_extra_fields ['Dgg'] (a field the solver never writes)", "CTRL37", edit("CTRL37", movie_extra_fields=["Dgg"]), "movie_extra_fields ['Dgg'] must be a non-empty list"),
+        row("movie_extra_fields ['U'] (already in the series' movie set)", "CTRL37", edit("CTRL37", movie_extra_fields=["U"]), "movie_extra_fields ['U'] must be a non-empty list"),
+        row("movie_extra_fields ['Dg', 'Dg'] (a duplicate)", "CTRL37", edit("CTRL37", movie_extra_fields=["Dg", "Dg"]), "must be a non-empty list of distinct"),
+        row("movie_extra_fields []", "CTRL37", edit("CTRL37", movie_extra_fields=[]), "must be a non-empty list"),
+        row("movie_extra_fields absent", "CTRL37", edit("CTRL37", movie_extra_fields=KeyError), "must be a non-empty list"),
+    )
+    for label, filt, dropped, fn, want in rows:
+        rc, _built, last = _s33_generate(filt, mutate_controls=fn, drop=dropped)
+        assert rc != 0 and want in last and filt[0] in last, (label, rc, want, last[:400])
+        print(f"   probe96 refusals: refused {label}: ...{last[-100:]}")
+    # each guard shown to be what refuses: the same child generates with the guard disabled in a patched generator copy (a pair of guards for the two that overlap)
+    release_off = off("    if child.get(STATE_RELEASE_KEY) != PROBE_ARM_RELEASE:\n")
+    cans = (
+        ("the release guard (CTRL37 without restart_state_release)", ["CTRL37"], drop("CTRL37"), edit("CTRL37", restart_state_release=KeyError), release_off),
+        ("the release guard (CTRL37 with s33)", ["CTRL37"], drop("CTRL37"), edit("CTRL37", restart_state_release="s33"), release_off),
+        ("the stray-key guard (tear_indicator_min on W_GATE_35)", ["W_GATE_35"], (), edit("W_GATE_35", tear_indicator_min=0.5), stray_off),
+        ("the stray-key guard (movie_extra_fields on W_GATE_35)", ["W_GATE_35"], (), edit("W_GATE_35", movie_extra_fields=["Dg"]), stray_off),
+        ("the tear value guard (0.3)", ["A_FT0"], drop("A_FT0"), edit("A_FT0", tear_indicator_min=0.3), ("        if isinstance(v, bool) or not _is_number(v) or not math.isfinite(v) or v != PROBE_ARM_TEAR_VALUE:\n", "        if False:\n")),
+        ("the one-arm-key guard (B_TV2 with the tear key)", ["B_TV2"], drop("B_TV2"), edit("B_TV2", tear_indicator_min=0.5), off("    if len(arms) > 1:\n")),
+        ("the s36-with-tear guard and the one-arm-key guard, which both refuse it (CTRL36 with the tear key)", ["CTRL36"], drop("CTRL36"), edit("CTRL36", tear_indicator_min=0.5),
+         [off('    if "solver_library" in child and "tear_indicator_min" in child:\n'), off("    if len(arms) > 1:\n")]),
+        ("the source and index guard (index 1371)", ["CTRL37"], drop("CTRL37"), edit("CTRL37", restart_source_index=1371, stop_after_step=1991), off('    if (child["restart_source_child"], child["restart_source_index"]) != PROBE_ARM_SOURCE:\n')),
+    )
+    for label, filt, dropped, fn, patch in cans:
+        rc, built, last = _s33_generate(filt, mutate_controls=fn, drop=dropped, patch_generator=patch)
+        assert rc == 0 and built == filt, (f"can fail: without {label} the child must be ACCEPTED", rc, last[:300])
+        print(f"   probe96 refusals: can fail: without {label} the same controls generate")
+
+
+def _probe96_gen_section() -> None:
+    import collections
+    import difflib
+    ctl = CASE / "constant" / "mainCaseControls.json"
+    controls = json.loads(ctl.read_text())
+    kids = {c["child_id"]: c for c in controls["children"]}
+    with tempfile.TemporaryDirectory(prefix="am2020-probe96-gen-") as tmp_:
+        copies = _probe96_copies(Path(tmp_))
+        a = copies[PROBE96_SOURCE]
+        movie = re.search(r"(?s)movieSet0\s*\{.*?\n\s*objects\s+\(([^)]*)\);", (a / "system/controlDict").read_text()).group(1).split()      # the series' movie set, as the source child writes it
+        assert movie[:3] == ["q", "thetaC", "thetaH"] and "Dg" not in movie, movie
+        wall_src = round(kids[PROBE96_SOURCE]["wall_budget_h"] * 3600)
+        for cid in PROBE96_CHILDREN:
+            b = copies[cid]
+            k = kids[cid]
+            fa = sorted(p.relative_to(a).as_posix() for p in a.rglob("*") if p.is_file())
+            fb = sorted(p.relative_to(b).as_posix() for p in b.rglob("*") if p.is_file())
+            assert set(fb) - set(fa) == ({"child.env"} if cid == "CTRL36" else set()) and set(fa) <= set(fb), (cid, set(fa) ^ set(fb))
+            diff = sorted(f for f in fb if not (a / f).exists() or (a / f).read_bytes() != (b / f).read_bytes())
+            assert diff == PROBE96_FILE_DIFF[cid], (cid, diff, PROBE96_FILE_DIFF[cid])
+            changes = lambda f: [l for l in difflib.unified_diff((a / f).read_text().splitlines(), (b / f).read_text().splitlines(), n=0, lineterm="") if l[:1] in "+-" and l[:3] not in ("+++", "---")]
+            objs = lambda names: "        objects         (" + " ".join(names) + ");"
+            want = [f"-        stopTime        {wall_src};", f"+        stopTime        {round(k['wall_budget_h'] * 3600)};", "+        action          writeNow;", "+    }", "+    stopAfterStep", "+    {", "+        type            stopAtFile;",
+                    '+        libs            ("libutilityFunctionObjects.so");', "-" + objs(movie), "+" + objs(movie + k["movie_extra_fields"])]
+            got = changes("system/controlDict")
+            assert collections.Counter(got) == collections.Counter(want) and len(got) == len(want), (cid, got)
+            if "constant/phaseClotProperties" in diff:
+                pc = [l for l in changes("constant/phaseClotProperties") if l[1:].strip()]
+                if "tear_indicator_min" in k:
+                    assert pc == ["+tearIndicatorMin 0.5;"], (cid, pc)
+                else:
+                    num = lambda l: float(l.split()[1].rstrip(";"))
+                    assert len(pc) == 2 and pc[0].startswith("-networkViscosityTau ") and pc[1].startswith("+networkViscosityTau ") and math.isclose(num(pc[1]), 2.0 * num(pc[0]), rel_tol=1e-12), (cid, pc)
+            else:
+                assert "tear_indicator_min" not in k and k["tau_v_s"] == kids[PROBE96_SOURCE]["tau_v_s"], cid
+            assert len(re.findall(r"(?m)^tearIndicatorMin\b", (b / "constant/phaseClotProperties").read_text())) == (1 if "tear_indicator_min" in k else 0), (cid, "tearIndicatorMin")
+            print(f"   probe96 gen: {cid} differs from {PROBE96_SOURCE} in exactly {diff}: wall stop {wall_src} -> {round(k['wall_budget_h'] * 3600)} s, stopAfterStep, movieSet0 objects + {k['movie_extra_fields']}"
+                  + (", tearIndicatorMin 0.5 (one line)" if "tear_indicator_min" in k else "") + (", networkViscosityTau x2.00" if k["tau_v_s"] != kids[PROBE96_SOURCE]["tau_v_s"] else "") + (", child.env (s36 library)" if cid == "CTRL36" else ""))
+
+
+def _probe96_batch_section() -> None:
+    import importlib.util
+    root = Path(__file__).resolve().parents[3]
+    sp = importlib.util.spec_from_file_location("nbsel_probe96", root / "scripts" / "check_notebook_batch_selector.py")
+    nbsel = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(nbsel)
+    nbp = root / "notebooks" / "AM2020_main_case_colab.ipynb"
+    cell = nbsel.launch_cell(nbp)
+    names = nbsel.notebook_names(cell)
+    ctl = CASE / "constant" / "mainCaseControls.json"
+    batch, batches = nbsel.parse(nbsel.source_of(nbp))
+    assert batch == max(batches) == 96 and batches[96].split() == list(PROBE96_CHILDREN), (batch, batches[96])
+    assert names["LAUNCHES"][96] == {1: ("CTRL37_G A_FT0_G", 1.0), 2: ("CTRL37 A_FT0", 7.0), 3: ("B_TV2", 3.5), 4: ("CTRL36", 3.5)} and 96 in names["ONE_CORE_BATCHES"] and names["LAUNCH_CONCURRENCY"][96] == 1, names["LAUNCHES"][96]
+    launch_filters_generate(nbsel, 96, filtered_generation)       # each launch's filter generates by itself, exactly its children in the notebook's order (the whole batch is over the 8 GiB cap as one set)
+    records = nbsel.check_launches(cell, ctl, 72)
+    mine = {r["launch"]: r for r in records if r["batch"] == 96}
+    assert sorted(mine) == [1, 2, 3, 4] and all(r["variant"] == "probe" and "--restart-from" in r["argv"] and "--seed-from" not in r["argv"] for r in mine.values()), mine
+    assert [r["library_passed"] for r in (mine[l] for l in (1, 2, 3, 4))] == [[], [], [], ["s36"]], [mine[l]["library_passed"] for l in mine]
+    nbsel.check_late_slide(records, ctl, names["BATCHES"], names["LAUNCHES"])
+    lines = nbsel.check_late_slide_gate(cell)
+    print(f"   probe96 batch: BATCH 96 is the newest and names the six children in order; launches 1-4 = {[names['LAUNCHES'][96][l][0] for l in (1, 2, 3, 4)]} ({[names['LAUNCHES'][96][l][1] for l in (1, 2, 3, 4)]} h), the s36 library on launch 4 only; the selector's late-slide checks pass ({len(lines)} gate-file lines)")
+
+
+def _probe96_light_source(src: Path, dest: Path, constant_edit=None, release=None) -> Path:
+    """a copy of the source child directory that is cheap: constant/ and system/ copied (constant_edit(path of phaseClotProperties) may change it), the time directories symlinked, state_release.json copied (release: replacement record)"""
+    dest.mkdir(parents=True)
+    for d in ("constant", "system"):
+        shutil.copytree(src / d, dest / d)
+    for t in src.iterdir():
+        if t.is_dir() and t.name not in ("constant", "system"):
+            (dest / t.name).symlink_to(t.resolve(), target_is_directory=True)
+    rel = src / "state_release.json"
+    (dest / "state_release.json").write_text(json.dumps(release) + "\n" if release is not None else rel.read_text())
+    if constant_edit is not None:
+        constant_edit(dest / "constant" / "phaseClotProperties")
+    return dest
+
+
+def _probe96_driver_checks(rd, tag: str, srcs: dict, copies: dict, tmp: Path) -> None:
+    """G0 and the driver's refusals on `srcs` (child id -> its extracted/synthetic source directory) and `copies` (child id -> its generated case): the same body for the synthetic source and for D's real tarball."""
+    counter = [0]
+
+    def fresh(cid) -> Path:
+        counter[0] += 1
+        c = tmp / f"case_{tag}_{cid}_{counter[0]}"
+        shutil.copytree(copies[cid], c)
+        return c
+
+    def spec_edit(case: Path, **kw) -> None:
+        cj = json.loads((case / "child.json").read_text())
+        for k, v in kw.items():
+            if v is KeyError:
+                cj.pop(k, None)
+            else:
+                cj[k] = v
+        (case / "child.json").write_text(json.dumps(cj))
+    for cid in PROBE96_CHILDREN:
+        case = fresh(cid)
+        spec = json.loads((case / "child.json").read_text())
+        declared = {}
+        differing = rd.compare_dictionaries(case, srcs[cid], "probe_arm", declared, probe=spec)
+        assert differing == [] and {rel: sorted(v) for rel, v in declared.items()} == PROBE96_DECLARED[cid], (cid, differing, declared)
+        assert sorted(rd.compare_dictionaries(case, srcs[cid])) == sorted(PROBE96_DECLARED[cid]), (cid, "unmasked", rd.compare_dictionaries(case, srcs[cid]))
+        objs = declared["system/controlDict"]["functions/movieSet0/objects"]
+        assert objs[0].split() == objs[1].split() + spec["movie_extra_fields"], (cid, objs)
+        rec = rd.restart(case, srcs[cid], apply=False)
+        assert rec["chosen"] == PROBE96_WRITE and rec["chosen_index"] == PROBE96_INDEX and rec["in_place"] is False and rec["dictionaries_differ_and_were_accepted"] == [], (cid, rec["chosen"], rec["chosen_index"])
+        print(f"   probe96 {tag}: {cid}: restart without --apply accepts write {rec['chosen']} (index {rec['chosen_index']}); declared differences exactly {PROBE96_DECLARED[cid]}; unmasked, the dictionaries differ in exactly {sorted(PROBE96_DECLARED[cid])}")
+
+    def refused(label, cid, code, frag, src=None, case_edit=None, **spec_kw) -> None:
+        case = fresh(cid)
+        if spec_kw:
+            spec_edit(case, **spec_kw)
+        if case_edit is not None:
+            case_edit(case)
+        try:
+            rd.restart(case, src or srcs[cid], apply=False)
+        except rd.RestartError as error:
+            assert error.code == code and frag in str(error), (label, error.code, code, frag, str(error)[:400])
+            print(f"   probe96 {tag}: refused (exit {error.code}) {label}: ...{str(error)[-130:].replace(chr(10), ' ')}")
+        else:
+            raise AssertionError(f"accepted: {cid} {label}")
+
+    def props_edit(fn):
+        return lambda case: (case / "constant/phaseClotProperties").write_text(fn((case / "constant/phaseClotProperties").read_text()))
+
+    def ctl_edit(fn):
+        return lambda case: (case / "system/controlDict").write_text(fn((case / "system/controlDict").read_text()))
+    # rev. 1a item 2: nothing declared and nothing different (a probe_arm child with no movie_extra_fields and no arm key) is the kind silently inert
+    refused("CTRL37 with no movie_extra_fields in child.json and no arm key", "CTRL37", 3, "the kind would be silently inert", movie_extra_fields=KeyError)
+    refused("CTRL37 with no movie_extra_fields in child.json, no arm key and a case that writes the source's movie set (nothing differs at all)", "CTRL37", 3, "the kind would be silently inert", movie_extra_fields=KeyError,
+            case_edit=ctl_edit(lambda t: t.replace(" Gfield Dg ruptured be);", " Gfield);")))
+    refused("CTRL36 with no movie_extra_fields in child.json and no arm key", "CTRL36", 3, "the kind would be silently inert", movie_extra_fields=KeyError)
+    refused("CTRL37_G with no movie_extra_fields in child.json and no arm key", "CTRL37_G", 3, "the kind would be silently inert", movie_extra_fields=KeyError)
+    refused("A_FT0 with the arm key but no movie_extra_fields (the objects differ undeclared)", "A_FT0", 3, "the regenerated case differs from the session that wrote 0.0242 in system/controlDict", movie_extra_fields=KeyError)
+    refused("movie_extra_fields ['Dg'] while the case writes Dg ruptured be (an undeclared extra)", "CTRL37", 3, "are not the source's", movie_extra_fields=["Dg"])
+    refused("a source field missing from the case's movieSet0 objects (Gfield)", "CTRL37", 3, "are not the source's", case_edit=ctl_edit(lambda t: t.replace(" Gfield Dg ruptured be);", " Dg ruptured be);")))
+    refused("an undeclared extra field in the case's movieSet0 objects (Gfoo)", "CTRL37", 3, "are not the source's", case_edit=ctl_edit(lambda t: t.replace(" Dg ruptured be);", " Dg ruptured be Gfoo);")))
+    refused("CTRL37 whose networkViscosityTau differs from the source's without tau_v_s", "CTRL37", 3, "differs from the session that wrote 0.0242 in constant/phaseClotProperties",
+            case_edit=props_edit(lambda t: re.sub(r"(?m)^(networkViscosityTau\s+)(\S+);", lambda m: f"{m.group(1)}{float(m.group(2)) * 2.0!r};", t)))
+    refused("B_TV2 whose child.json tau_v_s is the source's own (the case holds x2.00)", "B_TV2", 3, "must differ from the source's", tau_v_s=1.474e-3)
+    refused("CTRL37 whose child.json names tear_indicator_min 0.5 but whose case lacks the line", "CTRL37", 3, "the measuring key is the case's alone", tear_indicator_min=0.5)
+    refused("A_FT0 whose child.json says tear_indicator_min 0.3", "A_FT0", 3, "the measuring key is the case's alone", tear_indicator_min=0.3)
+    with_tear = _probe96_light_source(srcs["A_FT0"], tmp / f"src_tear_{tag}", constant_edit=lambda p: p.write_text(p.read_text() + "\ntearIndicatorMin 0.5;\n"))
+    refused("A_FT0 whose SOURCE already holds tearIndicatorMin", "A_FT0", 3, "the measuring key is the case's alone", src=with_tear)
+    refused("restart_source_index 1371 (not D's write)", "CTRL37", 4, "restart_source_index 1371", restart_source_index=1371)
+    stripped = _probe96_light_source(srcs["CTRL37"], tmp / f"src_stripped_{tag}", release={"log": "log.phaseClotAxisymmetricFluid", "s34_marker": False, "markers": [], "bytes_scanned": 0})
+    refused("a state whose log carries no S34 marker, declared s34", "CTRL37", 4, "a release before S34", src=stripped)
+    refused("restart_state_release s33 on a probe_arm child", "CTRL37", 4, "read only under restart_kind adaptive_dt", restart_state_release="s33")
+
+
+def _probe96_driver_section() -> None:
+    import importlib.util
+    rd_path = Path(__file__).resolve().parent / "restart_driver.py"
+    spec_ = importlib.util.spec_from_file_location("restart_driver_probe96", rd_path)
+    rd = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(rd)
+    with tempfile.TemporaryDirectory(prefix="am2020-probe96-drv-") as tmp_:
+        tmp = Path(tmp_)
+        copies = _probe96_copies(tmp / "gen")
+        srcs = {}
+        for cid in PROBE96_CHILDREN:       # a synthetic source: the source child's generated dictionaries, a full write at D's index and the S34 record extract_from_tarball writes
+            s = tmp / "src" / cid
+            s.mkdir(parents=True)
+            for d in ("constant", "system"):
+                shutil.copytree(copies[PROBE96_SOURCE] / d, s / d)
+            _ymca_full_write(s / PROBE96_WRITE, PROBE96_WRITE, PROBE96_INDEX, 4, "[0 1 -1 0 0 0 0]", "[0 2 -2 0 0 0 0]")
+            (s / "state_release.json").write_text(json.dumps({"log": "log.phaseClotAxisymmetricFluid", "s34_marker": True, "markers": ["S34"], "bytes_scanned": 1}) + "\n")
+            srcs[cid] = s
+        _probe96_driver_checks(rd, "driver", srcs, copies, tmp)
+        # can fail: the nothing-differs refusal (rev. 1a item 2) is what exits 3: with that guard disabled in a patched driver copy the same child (no movie_extra_fields, no arm key, the source's movie set) is ACCEPTED
+        anchor = "        if kind is not None and not any(any(a != b for a, b in v.values()) for v in declared.values()):\n"
+        text = rd_path.read_text()
+        assert text.count(anchor) == 1, "restart_driver's silently-inert guard moved"
+        (tmp / "restart_driver_noinert.py").write_text(text.replace(anchor, "        if False:\n"))
+        sp2 = importlib.util.spec_from_file_location("restart_driver_noinert", tmp / "restart_driver_noinert.py")
+        rd2 = importlib.util.module_from_spec(sp2)
+        sp2.loader.exec_module(rd2)
+        case = tmp / "case_noinert"
+        shutil.copytree(copies["CTRL37"], case)
+        cj = json.loads((case / "child.json").read_text())
+        cj.pop("movie_extra_fields")
+        (case / "child.json").write_text(json.dumps(cj))
+        ctl_text = (case / "system/controlDict").read_text()
+        assert " Gfield Dg ruptured be);" in ctl_text
+        (case / "system/controlDict").write_text(ctl_text.replace(" Gfield Dg ruptured be);", " Gfield);"))
+        rec = rd2.restart(case, srcs["CTRL37"], apply=False)
+        assert rec["chosen"] == PROBE96_WRITE and rec["dictionaries_differ_and_were_accepted"] == [], rec["chosen"]
+        print("   probe96 driver: can fail: without the silently-inert guard in a patched driver copy, CTRL37 with no movie_extra_fields and no arm key is ACCEPTED (the real driver exits 3)")
+
+
+def _probe96_real_section() -> None:
+    import importlib.util
+    rd_path = Path(__file__).resolve().parent / "restart_driver.py"
+    spec_ = importlib.util.spec_from_file_location("restart_driver_probe96r", rd_path)
+    rd = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(rd)
+    controls_path = CASE / "constant" / "mainCaseControls.json"
+    tar = PREFLIGHT_ROOT / f"{PROBE96_RUN}-am2020-main-case" / "case-after-run-AM2020_planar_mural_detachment.tar.gz"
+    if returned_run_absent(f"probe96 real: G0, choose, the S34 state check and the driver on the REAL tarball of fork run D ({PROBE96_RUN})", tar):
+        return
+    with tempfile.TemporaryDirectory(prefix="am2020-probe96-real-") as tmp_:
+        tmp = Path(tmp_)
+        dest = tmp / "dest"
+        ex = rd.extract_from_tarball(tar, list(PROBE96_CHILDREN), dest, controls_path)
+        assert ex["restart_sources"] == {c: PROBE96_SOURCE for c in PROBE96_CHILDREN} and not (dest / PROBE96_SOURCE).exists(), ex["restart_sources"]
+        assert ex["state_release"] == {c: True for c in PROBE96_CHILDREN}, ex["state_release"]      # D's log carries the S34 markers (design 13 F1)
+        copies = _probe96_copies(tmp / "gen")
+        srcs = {c: dest / c for c in PROBE96_CHILDREN}
+        for cid in PROBE96_CHILDREN:
+            assert PROBE96_WRITE in ex["children"][cid], (cid, ex["children"][cid])
+            chosen, _v = rd.choose(srcs[cid], PROBE96_INDEX)
+            assert chosen.name == PROBE96_WRITE and int(rd._read_uniform_time(chosen / "uniform" / "time")["index"]) == PROBE96_INDEX, (cid, chosen.name)
+            rel = rd.s34_state_refusal(srcs[cid], "probe_arm", "s34", PROBE96_INDEX)
+            assert rel is not None and rel["s34_marker"] is True, (cid, rel)
+        latest, _v = rd.choose(srcs["CTRL37"])
+        print(f"   probe96 real: extract_from_tarball staged {PROBE96_SOURCE} under the six children ({ex['members_extracted']} members; writes {ex['children']['CTRL37']}); choose(index {PROBE96_INDEX}) returns {PROBE96_WRITE} for each "
+              f"(the latest write is {latest.name}); the S34 state check passes on D's real log (marker True, {rel.get('bytes_scanned')} bytes scanned)")
+        _probe96_driver_checks(rd, "real", srcs, copies, tmp)
+
+
+def probe96_checks(only: str | None = None) -> None:
+    sections = (("refusals", _probe96_refusals_section), ("gen", _probe96_gen_section), ("batch", _probe96_batch_section), ("driver", _probe96_driver_section), ("real", _probe96_real_section))
+    ran = 0
+    for name, fn in sections:
+        if only is not None and only != name:
+            continue
+        fn()
+        ran += 1
+    assert ran, f"no late-slide probe section named {only!r}"
 
 
 # ---- BATCH 87, THE Y_MM SERIES (design research/designs/2026-11-09-case-y-mm-clot.md rev. 2 + Amendments 2.1, 2.2; docket research/investigations/20261109-1436-case-y-mm-clot/; case-engineer 11, 13) ----
@@ -7032,17 +7363,17 @@ def s23_generator_negatives(only: str | None = None) -> None:
         # (the 6 BATCH 86 wide-clot children, series s262_wideclot, are likewise the 5a dictionary at S_t = 25/3 on the f = 1 YS794 mesh; they sort between "S26_..." and "Y80_..." ('W' < 'Y'). S28's 2 restart probes
         # W_RS_281 is the same series and sorts after W_GATE_35 ('R' > 'G'); W_281_SOFT sorts after W_281 ('_' > end of string). W_35 and W_RS_35 were removed 2026-10-21. BATCH 85's 7 S261_* children,
         # series s261_smoke, were retired from this list with the controls, release cc301b39)
-        non_legacy = ["AX_STEADY", "B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "B_FREE", "B_FREE_3373", "FD_6", "FD_7", "FD_8", "FD_W", "MCA_GATE", "MCA_NT", "MCA_RS_A", "MCA_RS_B", "MCA_S29", "MCA_STEADY", "MCA_TT_S29_R18", "MCA_TT_S36_R155", "MCA_TT_S36_R18", "MCU_GATE", "MCU_S29", "MCU_STEADY", "MM_GATE", "MM_LT", "MM_STEADY", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
+        non_legacy = ["AX_STEADY", "A_FT0", "A_FT0_G", "B78_RT_5a_A", "B78_RT_5a_B", "B79_Y_GATE", "B_FREE", "B_FREE_3373", "B_TV2", "CTRL36", "CTRL37", "CTRL37_G", "FD_6", "FD_7", "FD_8", "FD_W", "MCA_GATE", "MCA_NT", "MCA_RS_A", "MCA_RS_B", "MCA_S29", "MCA_STEADY", "MCA_TT_S29_R18", "MCA_TT_S36_R155", "MCA_TT_S36_R18", "MCU_GATE", "MCU_S29", "MCU_STEADY", "MM_GATE", "MM_LT", "MM_STEADY", "RT_5a_A", "RT_5a_B", "S25_5a_tan", "S25_5a_tan_half",
                       "S26_5a_B", "S26_5a_C", "S26_DN_B79", "S26_RT_5a_A", "S26_RT_5a_B", "S26_RT_5a_INJ", "S26_Y81_FULL", "S26_Y81_HALF",
-                      "S37_2", "S37_6", "S37_7", "S37_8", "S37_FREE", "S37_FREE_3373", "START_B", "START_S37",      # S37 run 1 (BATCH 95), series y_mca
+                      "S37_2", "S37_6", "S37_7", "S37_8", "S37_FREE", "S37_FREE_3373", "START_B", "START_S37",      # S37 run 1 (BATCH 95), series y_mca (A_FT0, A_FT0_G, B_TV2, CTRL36, CTRL37, CTRL37_G above: the late-slide probe, BATCH 96)
                       "W_281", "W_281_SOFT", "W_DRY_281", "W_DRY_35", "W_GATE_281", "W_GATE_35", "W_RS_281",
                       "Y80_RT86_B", "Y80_RT_A", "Y80_RT_B", "Y80_YS794_FLOW", "Y80_YS850_FLOW", "Y81_YS794_PLUG", "Y81_YS850_PLUG"]
         assert len(legacy) == KEPT_CHILDREN - len(non_legacy), (len(legacy), KEPT_CHILDREN, len(non_legacy))
         assert all("\ntimeScale 1.0;\n" in props(c) for c in legacy), "a child's dictionary lacks timeScale 1.0"
         assert all(json.loads((root / "runs" / c / "child.json").read_text())["time_scale"] == 1.0 for c in legacy)
         assert [c for c in every if c not in legacy] == non_legacy
-        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy if c not in YMM_CHILDREN + YMCA_CHILDREN + YMCU_CHILDREN + S32_PROBES + ["MCA_NT"] + list(S34TT_CHILDREN) + list(FD_CHILDREN) + list(S37_CHILDREN) + [AX_CHILD])      # S33: MCA_NT (the second clot child of y_mca), the three flat-fork children (BATCH 91) and the four fixed-dt children (BATCH 92) are the same 0.6662239929 dictionary as MCA_S29
-        assert all("\ntimeScale 0.6662239929172198;\n" in props(c) for c in ("MM_GATE", "MM_LT", "MCA_GATE", "MCA_S29", "MCA_NT", "MCU_GATE", "MCU_S29") + tuple(S32_PROBES) + S34TT_CHILDREN + FD_CHILDREN + S37_CHILDREN) and not any((root / "runs" / c / "constant" / "phaseClotProperties").exists() for c in YMM_STOCK_CHILDREN), "the y_mm / y_mca children's time_scale / the steady children's missing dictionary"
+        assert all("\ntimeScale 8.333333333333334;\n" in props(c) for c in non_legacy if c not in YMM_CHILDREN + YMCA_CHILDREN + YMCU_CHILDREN + S32_PROBES + ["MCA_NT"] + list(S34TT_CHILDREN) + list(FD_CHILDREN) + list(S37_CHILDREN) + list(PROBE96_CHILDREN) + [AX_CHILD])      # S33: MCA_NT (the second clot child of y_mca), the three flat-fork children (BATCH 91) and the four fixed-dt children (BATCH 92) are the same 0.6662239929 dictionary as MCA_S29
+        assert all("\ntimeScale 0.6662239929172198;\n" in props(c) for c in ("MM_GATE", "MM_LT", "MCA_GATE", "MCA_S29", "MCA_NT", "MCU_GATE", "MCU_S29") + tuple(S32_PROBES) + S34TT_CHILDREN + FD_CHILDREN + S37_CHILDREN + PROBE96_CHILDREN) and not any((root / "runs" / c / "constant" / "phaseClotProperties").exists() for c in YMM_STOCK_CHILDREN), "the y_mm / y_mca children's time_scale / the steady children's missing dictionary"
         # THE SYMMETRIC Y (design 2026-10-14-case-symmetric-y-plug.md rev. 2.1; case-engineer 27 and 27b): the schedule and the shared dictionaries, read off the generated files
         _ys = lambda cid, f: (root / "runs" / cid / f).read_text()
         _top = lambda cid: re.sub(r"(?s)functions.*", "", _ys(cid, "system/controlDict"))
@@ -7138,9 +7469,10 @@ def s23_generator_negatives(only: str | None = None) -> None:
         # the batch (release cc301b39): no child names the s26 library now, and none of the six BATCH 86 W children carries a child.env or a solver_library (asserted below).
         pinned = sorted(S23_PINNED_S22)
         s26_controls = []
-        s36_arms = ["B_FREE", "B_FREE_3373", "START_B"]      # S37 run 1 (BATCH 95): the shipped arms, on the s36 library (release ee3551ab); their S37 partners carry no pin
+        s36_arms = ["B_FREE", "B_FREE_3373", "CTRL36", "START_B"]      # S37 run 1 (BATCH 95): the shipped arms, on the s36 library (release ee3551ab); their S37 partners carry no pin; CTRL36 (BATCH 96 launch 4) is the probe's attribution control on the same library
         assert sorted(c for c in every if (root / "runs" / c / "child.env").exists()) == sorted(["S22v_G40_A0", "S23v_G4_r3_S22", "B76_OFF_A", "B78_OFF_A"] + pinned + s26_controls + s36_arms)
         assert [c for c in every if json.loads((root / "runs" / c / "child.json").read_text()).get("solver_library") == "s36"] == s36_arms
+        assert len({(root / "runs" / c / "child.env").read_bytes() for c in s36_arms}) == 1, "the s36 children's child.env differ (CTRL36 is sourced exactly as BATCH 95's _B arms)"      # BATCH 96: CTRL36 shares the library, so the sourcing test below (B_FREE's file) is its own
         for c in S262_CHILDREN + S262_SOFT:          # REDIRECTED from the S26 controls: the BATCH 86 children run this package's own build, so none carries a library pin or a child.env
             assert not (root / "runs" / c / "child.env").exists() and "solver_library" not in json.loads((root / "runs" / c / "child.json").read_text()), c
         assert [c for c in every if json.loads((root / "runs" / c / "child.json").read_text()).get("solver_library") == "s26"] == s26_controls == []
@@ -8212,7 +8544,7 @@ def reference_library_wiring() -> None:
     assert "P2PRIME_TAG" in table and "S22REF_TAG" in table and "BASELINE_TAG" in table and "S36REF_TAG" in table and "S26REF_TAG" not in table, "the s26 library is named by no live batch (BATCH 85 is retired)"
     flags = dict(re.findall(r"(\d+): \('(\w+)', \w+, \w+, '(--[\w-]+)'", table) and
                  [(b, f"{n}|{fl}") for b, n, fl in re.findall(r"(\d+): \('(\w+)', \w+, \w+, '(--[\w-]+)'", table)])
-    assert flags == {"71": "p2prime|--p2prime-solver", "72": "s22|--s22-solver", "76": "baseline|--baseline-solver", "78": "baseline|--baseline-solver", "95": "s36|--s36-solver"}, flags
+    assert flags == {"71": "p2prime|--p2prime-solver", "72": "s22|--s22-solver", "76": "baseline|--baseline-solver", "78": "baseline|--baseline-solver", "95": "s36|--s36-solver", "96": "s36|--s36-solver"}, flags
     # the runner's functions, executed from source
     runner_src = (CASE / "scripts" / "run_main_case_colab.py").read_text()
     ns = {"json": json, "Path": Path}
@@ -8992,7 +9324,7 @@ S21_GENERATOR_NEGATIVES = (
 # Y_MCA (case-engineer 05/07, design 2026-11-12-case-y-mca-stiff-clot.md): + MCA_STEADY, MCA_GATE, MCA_S29 (series y_mca): 74 + 3 = 77 ("generated 77 main-case children").
 # Y_MCU (docket 20261112-1500 case-engineer 05): + MCU_STEADY, MCU_GATE, MCU_S29 (series y_mcu): 77 + 3 = 80.
 # S32 restart probes (docket 20261116-2150-case-s32-restart-probes): + MCA_RS_A, MCA_RS_B (series y_mca): 80 + 2 = 82.
-KEPT_CHILDREN = 101      # S37 run 1 (BATCH 95, series y_mca): + the ten children S37_8, S37_7, S37_2, S37_6, S37_FREE, B_FREE, S37_FREE_3373, B_FREE_3373, START_S37, START_B (91 before them); the round vessel geometry gate (BATCH 93, series ax_ret, release 1): + AX_STEADY (the stock foamRun child; 90 before it); the fixed-dt probe (BATCH 92, series y_mca): + FD_W, FD_8, FD_7, FD_6 (86 before them); S33: + MCA_NT (the no-tearing clot, series y_mca; 82 before it); the flat-fork tip-tear series (BATCH 91): + MCA_TT_S29_R18, MCA_TT_S36_R155, MCA_TT_S36_R18 (83 before them)
+KEPT_CHILDREN = 107      # the late-slide probe (BATCH 96, series y_mca): + the six children CTRL37_G, A_FT0_G, CTRL37, A_FT0, B_TV2, CTRL36 (101 before them); S37 run 1 (BATCH 95, series y_mca): + the ten children S37_8, S37_7, S37_2, S37_6, S37_FREE, B_FREE, S37_FREE_3373, B_FREE_3373, START_S37, START_B (91 before them); the round vessel geometry gate (BATCH 93, series ax_ret, release 1): + AX_STEADY (the stock foamRun child; 90 before it); the fixed-dt probe (BATCH 92, series y_mca): + FD_W, FD_8, FD_7, FD_6 (86 before them); S33: + MCA_NT (the no-tearing clot, series y_mca; 82 before it); the flat-fork tip-tear series (BATCH 91): + MCA_TT_S29_R18, MCA_TT_S36_R155, MCA_TT_S36_R18 (83 before them)
 
 
 def s21_generator_negatives() -> None:
@@ -9290,6 +9622,10 @@ def main() -> int:
     run_direct("s33_tooling_a_h_entry_oi123_and_mca_nt", s33_tooling_checks)
     run_direct("s34_flat_fork_tip_tear_children_refusals_and_batch_91", s34tt_checks)
     run_direct("s34fd_fixed_dt_probe_refusals_and_batches_92_and_94", s34fd_checks)
+    run_direct("probe96_late_slide_generator_refusals_and_can_fail", lambda: probe96_checks("refusals"))
+    run_direct("probe96_late_slide_children_files_and_batch_96", lambda: (probe96_checks("gen"), probe96_checks("batch")))
+    run_direct("probe96_late_slide_driver_on_a_synthetic_source", lambda: probe96_checks("driver"))
+    run_direct("probe96_late_slide_g0_and_driver_on_run_d_real_tarball", lambda: probe96_checks("real"))
     run_direct("ax_solver_gate_three_wedge_refusals_marker_and_single_site_fixtures", ax_solver_gate_checks)
     run_direct("ax_checks_units_mesh_generator_caps_expectation_batch_93_runner_and_scoring", ax_checks)
     run_direct("s27_kernel_tests_e_keys_parse_and_g3_refusals", s27_checks)
@@ -10119,6 +10455,9 @@ def main() -> int:
     run_direct("the_notebook_batch_filter_generates", launch_current_batch)
 
     run_direct("the_notebook_launch_filters_generate", lambda: launch_filters_generate(nbsel, _batch, _filtered_generation))
+    if _batch != 95:
+        # BATCH 95's three launches (S37 run 1; launches 2 and 3 on the s36 library) stay exercised while a later batch is the default
+        run_direct("batch_95_launch_filters_generate", lambda: launch_filters_generate(nbsel, 95, _filtered_generation))
     if _batch != 72:
         # BATCH 72's two launches stay exercised while a later batch is the default
         run_direct("batch_72_launch_filters_generate", lambda: launch_filters_generate(nbsel, 72, _filtered_generation))
@@ -10166,7 +10505,7 @@ def main() -> int:
         # carries --mkl-threads 1 and NO --mkl-cbwr, design section 12.1), and that filter generates by itself, as the cell hands it to Allrun.
         argvs = nbsel.check_one_core(nbsel.launch_cell(
             Path(__file__).resolve().parents[3] / "notebooks" / "AM2020_main_case_colab.ipynb"), nbsel.CONTROLS)
-        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95], sorted(argvs)   # 95: S37 run 1 (three launches, launch 2 with the s36 reference library); 94: the fixed-dt probe's readers (probe rev. 3); 93: the round vessel's geometry gate AX_STEADY (ax_ret, release 1); 92: the fixed-dt probe; 91: the flat-fork tip-tear series; 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot; 90: the S32 restart probes; 87: the mm-scale Y
+        assert sorted(argvs) == [76, 77, 78, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96], sorted(argvs)   # 96: the late-slide probe (four launches, launch 4 with the s36 reference library); 95: S37 run 1 (three launches, launch 2 with the s36 reference library); 94: the fixed-dt probe's readers (probe rev. 3); 93: the round vessel's geometry gate AX_STEADY (ax_ret, release 1); 92: the fixed-dt probe; 91: the flat-fork tip-tear series; 84: the S26 smoke (solver-engineer 08 added it to ONE_CORE_BATCHES); 85: the S26.1 smoke, RETIRED (release cc301b39); 86: the wide clot; 90: the S32 restart probes; 87: the mm-scale Y
         filt = ["P73_G4_r3_40"]
         rc, built, last = _filtered_generation(filt)
         assert rc == 0, f"the 1-core stand-in filter was refused: {last}"

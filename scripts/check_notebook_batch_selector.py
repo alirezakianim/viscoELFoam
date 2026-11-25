@@ -145,7 +145,7 @@ RETIRED_LAUNCHES = {86: (2, 5)}
 # S28 R5, PROBE_LAUNCHES: the launches that are a RESTART PROBE (BATCH 86 launch 4). Unlike RESTART_LAUNCHES their children are NEW children of the batch (they partition it) that restart ANOTHER session's tarball (the S27 cold run's) for 50 steps;
 # launch_plan REFUSES them cold (RESTART_FROM empty), and the printed lines must carry the numbers the CONTROLS derive (the source child, the restart index, the stop step) and the order "launches 3 and 6 only after the probe passes".
 # The notebook's own PROBE_LAUNCHES (inside the launch_plan block) must be this dict.
-PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 94: (1,), 95: (1, 2)}
+PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 94: (1,), 95: (1, 2), 96: (1, 2, 3, 4)}
 # STAGED batches (BATCH 81): built into the notebook's BATCHES but NOT selectable as the default. `BATCH` must name the newest entry that is NOT staged, and no staged batch may be the default; a staged batch is packaged
 # only after the batch before it has returned READY (design section 5), so a package built from this notebook cannot start it. The notebook's own STAGED_BATCHES literal must be this tuple (a notebook that empties it
 # would let the newest entry be selected silently, or leave BATCH = 83 refused as stale).
@@ -162,12 +162,13 @@ RETIRED = (85,)
 AX_BATCH = 93          # the round vessel's geometry gate, release 1: ONE cold launch of the controls' ax_ret children (the steady child only), derived from the controls (check_ax_batch)
 FD_WARM_BATCH = 92     # the fixed-dt warm-up of the held MCA_NT clot: ONE launch of FD_W alone, derived from the controls (check_fd_probe)
 FD_PROBE_BATCH = 94    # the fixed-dt probe on FD_W's returned write: ONE launch of the three readers (tarball restarts), derived from the controls (check_fd_probe)
+LATE_SLIDE_BATCH = 96   # the late-slide probe: four launches (gate pair; CTRL37 + A_FT0 after the gate; B_TV2; CTRL36 on s36), derived from the controls (check_late_slide)
 S37_BATCH = 95         # S37 run 1: three launches (fixed-step readers; free-step arms; seeded start-up pair), derived from the controls (check_s37_run1)
 S32_PROBE_BATCH = 90   # the S32 restart probes: two launches, one probe child each, derived from the controls (check_s32_probes)
 WIDE_BATCH = 86      # the wide clot in the Y without friction: its gate / dry-run / chain split is derived from the controls (check_wide_batch)
 WIDE_CHAIN_LAUNCHES = (3, 6)      # the production chains in the controls' order of modulus (W_281, then its 10x softer child W_281_SOFT); the probe is launch 4
 RESTART_ASSEMBLY = "(['--restart-from', RESTART_FROM] if RESTART_FROM else [])"      # how the notebook appends the flag after launch_plan; the restarted builds below mirror it
-FAKE_RESTART = "/content/drive/MyDrive/launch1/case-after-run-FAKE.tar.gz"
+FAKE_RESTART = "/content/drive/MyDrive/launch1/20261120-205849-am2020-main-case/case-after-run-FAKE.tar.gz"      # names fork run D's run id: BATCH 96 refuses a RESTART_FROM that does not
 FAKE_SEED = "/content/drive/MyDrive/launch1/case-after-run-FAKE-GATE.tar.gz"      # Y_MM: the tarball of the session that ran MM_GATE, the seeded start of MM_LT (--seed-from)
 FAKE_SOLVER = "/content/openfoam-blood-ref/user-applications/phaseClotAxisymmetricFluid"
 FAKE_BASE = ["--package", "/content/package.zip", "--repo-digest", "0" * 64]
@@ -308,6 +309,15 @@ def runner_accepts(argv: list, controls: Path = CONTROLS) -> argparse.Namespace:
     return args
 
 
+def gate_file(content: str | None) -> str | None:
+    """A fresh gate exit file holding `content` (None: a path that does not exist) for BATCH 96 launch 2; every other launch ignores it."""
+    import tempfile
+    d = Path(tempfile.mkdtemp(prefix="slide-gate-"))
+    if content is not None:
+        (d / "gate_exit.txt").write_text(content)
+    return str(d / "gate_exit.txt")
+
+
 def check_launches(cell: str, controls: Path = CONTROLS, selected: int | None = None) -> list:
     """Every launch of the selected batch and of every batch that clones a reference library: its
     printed lines and its exact runner argv, accepted by the runner. Returns one record per launch."""
@@ -395,6 +405,7 @@ def check_launches(cell: str, controls: Path = CONTROLS, selected: int | None = 
         if b in batches and batches[b][0].split() != list(pair):
             raise LaunchError(f"BATCH {b} is ONE session of {list(pair)} (its decision); the notebook selects {batches[b][0].split()}")
     records, restarted = [], []
+    gate_ok = gate_file("0\n")      # BATCH 96 launch 2 reads the gate's exit file: the exit-0 plan is the one recorded; check_late_slide_gate holds the other exits
     # structure of every multi-launch batch: the launches partition the batch, in order 1..n
     for b, parts in sorted(launches.items()):
         gaps = set(RETIRED_LAUNCHES.get(b, ()))
@@ -436,7 +447,7 @@ def check_launches(cell: str, controls: Path = CONTROLS, selected: int | None = 
             try:
                 plan = fn["launch_plan"](b, lnum, batches, launches, by_batch, by_launch, concurrency, say=lines.append, one_core=one_core,
                                          restart_from=FAKE_RESTART if lnum in RESTART_LAUNCHES.get(b, ()) or lnum in PROBE_LAUNCHES.get(b, ()) else "",
-                                         seed_from=FAKE_SEED if seeded else "")
+                                         seed_from=FAKE_SEED if seeded else "", gate_exit_file=gate_ok)
             except ValueError as error:
                 raise LaunchError(f"BATCH {b} launch {lnum}: the notebook refuses it: {error}")
             if not plan["only"].split():
@@ -505,6 +516,7 @@ def check_launches(cell: str, controls: Path = CONTROLS, selected: int | None = 
     check_s32_probes(records, controls, batches, launches)
     check_fd_probe(records, controls, batches, launches)
     check_s37_run1(records, controls, batches, launches)
+    check_late_slide(records, controls, batches, launches)
     check_ax_batch(records, controls, batches, launches)
     # S25 BATCH 76: three sessions, their children in the order they run, the baseline library on launch 1 only
     for b, sessions in ONE_CORE_SESSIONS.items():
@@ -642,7 +654,7 @@ def check_s32_probes(records: list, controls: Path, batches: dict, launches: dic
         return
     kids = {c["child_id"]: c for c in json.loads(controls.read_text())["children"] if c.get("child_id")}
     s37 = set(batches[S37_BATCH][0].split()) if S37_BATCH in batches else set()      # BATCH 95's children are checked by check_s37_run1
-    probes = [i for i, c in kids.items() if c.get("series") == "y_mca" and c.get("restart_source_child") is not None and c.get("restart_kind") not in ("fixed_dt", "adaptive_dt") and i not in s37]      # BATCH 92's warm-up is checked by check_fd_probe
+    probes = [i for i, c in kids.items() if c.get("series") == "y_mca" and c.get("restart_source_child") is not None and c.get("restart_kind") not in ("fixed_dt", "adaptive_dt", "probe_arm") and i not in s37]      # BATCH 92's warm-up is checked by check_fd_probe
     mine = {r["launch"]: r for r in records if r["batch"] == b and r.get("variant") == "probe"}
     if sorted(mine) != [1, 2] or len(probes) != 2 or any(r["launch"] in (1, 2) for r in records if r["batch"] == b and r.get("variant", "cold") != "probe"):
         raise LaunchError(f"BATCH {b}: probe launches {sorted(mine)} and probe children {probes}; the decision is launches 1 and 2, one restart probe child each, and no cold or restarted variant of either")
@@ -742,6 +754,82 @@ def check_ax_batch(records: list, controls: Path, batches: dict, launches: dict)
                    "no reference library", "a non-zero run-exit-code.txt with no log.foamRun is the mesh verdict"):
         if needle not in t:
             raise LaunchError(f"BATCH {b} launch 1 does not print {needle!r} (derived from the controls); it prints {r['printed']}")
+
+
+def check_late_slide(records: list, controls: Path, batches: dict, launches: dict) -> None:
+    """BATCH 96 (the late-slide probe; design 2026-11-24-probe-late-slide.md rev. 1 + 1a). FOUR launches on the 1-core runtime, every one a RESTART PROBE (a tarball restart of fork run D's write 1370, restart_kind probe_arm): launch 1 =
+    the 50-step gate pair, launch 2 = the two full children that follow the gate (recorded here for the gate's exit 0), launch 3 = the tau arm, launch 4 = the s36-library arm. The groups are read from the controls (steps, tau_v_s, solver_library),
+    never from the child ids; the hours are the sum of the wall budgets; the library is passed on launch 4 only; every number a launch prints (the run id, the write index and time, the stop step, the gate's words) is derived from the controls."""
+    b = LATE_SLIDE_BATCH
+    if b not in launches:
+        return
+    kids = {c["child_id"]: c for c in json.loads(controls.read_text())["children"] if c.get("child_id")}
+    order = [i for i in kids if i in set(batches[b][0].split())]
+    mine = {r["launch"]: r for r in records if r["batch"] == b}
+    variants = sorted((r["launch"], r.get("variant", "cold")) for r in records if r["batch"] == b)
+    if variants != [(1, "probe"), (2, "probe"), (3, "probe"), (4, "probe")] or len(order) != 6 or any(kids[i].get("restart_kind") != "probe_arm" for i in order):
+        raise LaunchError(f"BATCH {b}: launch variants {variants} and children {order}; the decision is four restart probes and six probe_arm children")
+    src_tau = {kids[kids[i]["restart_source_child"]]["tau_v_s"] for i in order}
+    def group(c: dict) -> int:
+        return 1 if c["restart_probe_steps"] == 50 else 4 if c.get("solver_library") else 3 if c["tau_v_s"] not in src_tau else 2
+    want = {l_: [i for i in order if group(kids[i]) == l_] for l_ in (1, 2, 3, 4)}
+    if sorted(sum(want.values(), [])) != sorted(order) or [len(want[l_]) for l_ in (1, 2, 3, 4)] != [2, 2, 1, 1]:
+        raise LaunchError(f"BATCH {b}: the controls' children by role {want} do not make the launches 2 / 2 / 1 / 1 (gate pair, full pair, tau arm, library arm)")
+    for lnum, grp in want.items():
+        r = mine[lnum]
+        hours = sum(kids[i]["wall_budget_h"] for i in grp)
+        if r["children"] != grp or abs(r["hours"] - hours) > 1e-9:
+            raise LaunchError(f"BATCH {b} launch {lnum} runs {r['children']} for {r['hours']} h; the controls' children of this role, in the controls' order, are {grp} for {hours} h (the sum of their wall budgets)")
+        if r["library_passed"] != (["s36"] if lnum == 4 else []) or [kids[i].get("solver_library") for i in grp] != (["s36"] if lnum == 4 else [None] * len(grp)):
+            raise LaunchError(f"BATCH {b} launch {lnum}: library passed {r['library_passed']}, solver_library {[kids[i].get('solver_library') for i in grp]}; launch 4 (CTRL36) passes s36 and names it, launches 1-3 name none and pass none")
+    src = {kids[i]["restart_source_child"] for i in order}
+    idx = {kids[i]["restart_source_index"] for i in order}
+    if len(src) != 1 or idx != {1370} or {kids[i]["restart_state_release"] for i in order} != {"s34"} or any(kids[i]["stop_after_step"] != kids[i]["restart_source_index"] + kids[i]["restart_probe_steps"] for i in order):
+        raise LaunchError(f"BATCH {b}: the six children must restart ONE source {sorted(src)} at write {sorted(idx)} (s34), each stopping at restart_source_index + restart_probe_steps")
+    run = re.search(r"\brun (\d{8}-\d{6})\b", kids[order[0]]["_every_number_and_its_source"]["restart_source_child, restart_source_index"])
+    src_child = kids[next(iter(src))]
+    ms = format((decimal.Decimal(str(src_child["write_interval_s"])) * 1000).normalize(), "f")      # D's write at t = write_interval_s (0.0242 s) = 24.2 ms
+    if run is None:
+        raise LaunchError(f"BATCH {b}: the children's _every_number_and_its_source must name the returned run id ('run YYYYMMDD-HHMMSS' in restart_source_child, restart_source_index)")
+    for lnum, grp in want.items():
+        t = "\n".join(l for l in mine[lnum]["printed"] if not l.startswith("Batch "))
+        needles = [f"the case-after-run tarball of run {run.group(1)}", f"write at {ms} ms (uniform/time index 1370", f"stop_after_step {kids[grp[0]]['stop_after_step']}", "restart_state_release s34", "IN THIS ORDER at concurrency 1"]
+        needles += {1: ["the GATE step (scripts/slide_probe_gate.py, G1 and G2) runs after this launch"], 2: ["the gate exited 0: both children run", "the SAME Colab runtime as launch 1"], 3: ["no reference library"], 4: ["the s36 reference library is cloned (CTRL36)"]}[lnum]
+        for needle in needles:
+            if needle not in t:
+                raise LaunchError(f"BATCH {b} launch {lnum} does not print {needle!r} (derived from the controls); it prints {mine[lnum]['printed']}")
+
+
+def check_late_slide_gate(cell: str, controls: Path = CONTROLS) -> list:
+    """BATCH 96 launch 2 reads the gate's exit file (slide_probe_gate.py; rev. 1a item 3): exit 0 gives both children, exit 10 CTRL37 alone (and half the hours), exit 2, any other text and a MISSING file are each refused, with their own words.
+    Also: a launch of the batch without RESTART_FROM, with another run's tarball, or at CONCURRENCY 2 is refused. -> the lines printed."""
+    names, fn = notebook_names(cell), launch_functions(cell)
+    if LATE_SLIDE_BATCH not in names["LAUNCHES"]:
+        return []
+    one_core = {"batches": names["ONE_CORE_BATCHES"], "threads": names["ONE_CORE_MKL_THREADS"]}
+    def plan(launch: int, gate, restart=FAKE_RESTART, concurrency: int = 1) -> dict:
+        return fn["launch_plan"](LATE_SLIDE_BATCH, launch, names["BATCHES"], names["LAUNCHES"], names["REFERENCE_LIBRARY_BY_BATCH"], names["REFERENCE_LIBRARY_BY_LAUNCH"], concurrency,
+                                 say=lambda _l: None, one_core=one_core, restart_from=restart, gate_exit_file=gate)
+    both, only = names["LAUNCHES"][LATE_SLIDE_BATCH][2]
+    out = []
+    p0, p10 = plan(2, gate_file("0\n")), plan(2, gate_file("10\n"))
+    if p0["only"] != both or p0["hours"] != only or p10["only"] != both.split()[0] or abs(p10["hours"] - only / 2) > 1e-9:
+        raise LaunchError(f"BATCH {LATE_SLIDE_BATCH} launch 2: gate exit 0 selects {p0['only']!r} ({p0['hours']} h), exit 10 selects {p10['only']!r} ({p10['hours']} h); want {both!r} ({only} h) and the first child alone ({only / 2} h)")
+    out.append(f"gate exit 0 -> {p0['only']!r}; exit 10 -> {p10['only']!r}")
+    for label, thunk, why in (("gate exit 2 (G1 FAIL)", lambda: plan(2, gate_file("2\n")), "the gate exited '2'"), ("gate exit file missing", lambda: plan(2, gate_file(None)), "needs the gate's exit file"),
+                              ("gate exit file holds 1", lambda: plan(2, gate_file("1\n")), "the gate exited '1'"), ("gate exit file empty", lambda: plan(2, gate_file("")), "the gate exited ''"),
+                              ("launch 2 without any gate file argument", lambda: plan(2, None), "needs the gate's exit file"),
+                              ("launch 1 without RESTART_FROM", lambda: plan(1, None, restart=""), "needs RESTART_FROM"), ("launch 3 with another run's tarball", lambda: plan(3, None, restart="/content/drive/x/20261120-205355-am2020-main-case/a.tar.gz"), "does not name it"),
+                              ("launch 3 at CONCURRENCY 2", lambda: plan(3, None, concurrency=2), "CONCURRENCY must be 1")):
+        try:
+            thunk()
+        except ValueError as error:
+            if why not in str(error):
+                raise LaunchError(f"BATCH {LATE_SLIDE_BATCH}: {label} was refused, but not for {why!r}: {error}")
+            out.append(f"{label} refused: {why}")
+        else:
+            raise LaunchError(f"BATCH {LATE_SLIDE_BATCH}: {label} was ACCEPTED by launch_plan")
+    return out
 
 
 def check_fd_probe(records: list, controls: Path, batches: dict, launches: dict) -> None:
@@ -1265,7 +1353,7 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 72) -> list:
         ("launch_plan stops refusing a cold restart probe", lambda: check_launches(
             _replace_all(cell, "            if not restart_from:\n                raise ValueError(f'BATCH 86 launch {launch} is a RESTART PROBE", "            if False:\n                raise ValueError(f'BATCH 86 launch {launch} is a RESTART PROBE", 1), controls, selected), "ACCEPTED it with RESTART_FROM empty"),
         ("the notebook's PROBE_LAUNCHES is emptied (the probes would be run cold or refused their tarball)", lambda: check_launches(
-            _replace_all(cell, "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 94: (1,), 95: (1, 2)}", "PROBE_LAUNCHES = {}", 1), controls, selected), "PROBE_LAUNCHES"),
+            _replace_all(cell, "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 94: (1,), 95: (1, 2), 96: (1, 2, 3, 4)}", "PROBE_LAUNCHES = {}", 1), controls, selected), "PROBE_LAUNCHES"),
         ("the probe of W_281 prints a stop step that is not restart_source_index + 50", lambda: check_launches(
             _replace_all(cell, "2771, 2821)", "2771, 2831)", 1), controls, selected), "stop_after_step 2821"),
         ("the probe of W_281 prints a restart index that is not the controls'", lambda: check_launches(
@@ -1317,7 +1405,7 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 72) -> list:
         ("BATCH 92 with a SEED_FROM (the state is a restart, not a seed)", lambda: fn_launch80(cell, 1, controls, restart_from=FAKE_RESTART, batch=92, seed_from=FAKE_SEED), "would leave it silently inert"),
         ("BATCH 92 launch 2 (there is one)", lambda: fn_launch80(cell, 2, controls, restart_from=FAKE_RESTART, batch=92), "has launches [1]"),
         ("BATCH 92 out of PROBE_LAUNCHES and run with the tarball", lambda: fn_launch80(
-            _replace_all(cell, "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 94: (1,), 95: (1, 2)}", "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 94: (1,), 95: (1, 2)}", 1), 1, controls, restart_from=FAKE_RESTART, batch=92), "has launch 1 only"),
+            _replace_all(cell, "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 94: (1,), 95: (1, 2), 96: (1, 2, 3, 4)}", "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 94: (1,), 95: (1, 2), 96: (1, 2, 3, 4)}", 1), 1, controls, restart_from=FAKE_RESTART, batch=92), "has launch 1 only"),
         ("BATCH 92 lists a reader beside the warm-up (rev. 2's four-child launch)", lambda: check_launches(
             _replace_all(cell, '92: {1: ("FD_W", 2.5)}', '92: {1: ("FD_W FD_8", 2.5)}', 1), controls, selected), "do not partition the batch"),
         ("BATCH 92 prints a stop step that is not restart_source_index + 500", lambda: check_launches(
@@ -1342,7 +1430,7 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 72) -> list:
         ("BATCH 94 with a SEED_FROM (the state is a restart, not a seed)", lambda: fn_launch80(cell, 1, controls, restart_from=FAKE_RESTART, batch=94, seed_from=FAKE_SEED), "would leave it silently inert"),
         ("BATCH 94 launch 2 (there is one)", lambda: fn_launch80(cell, 2, controls, restart_from=FAKE_RESTART, batch=94), "has launches [1]"),
         ("BATCH 94 out of PROBE_LAUNCHES and run with the tarball", lambda: fn_launch80(
-            _replace_all(cell, "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 94: (1,), 95: (1, 2)}", "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 95: (1, 2)}", 1), 1, controls, restart_from=FAKE_RESTART, batch=94), "has launch 1 only"),
+            _replace_all(cell, "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 94: (1,), 95: (1, 2), 96: (1, 2, 3, 4)}", "PROBE_LAUNCHES = {86: (4,), 90: (1, 2), 92: (1,), 95: (1, 2), 96: (1, 2, 3, 4)}", 1), 1, controls, restart_from=FAKE_RESTART, batch=94), "has launch 1 only"),
         ("BATCH 94 lists FD_6 first (the controls' order is FD_8, FD_7, FD_6)", lambda: check_launches(
             _replace_all(cell, '94: {1: ("FD_8 FD_7 FD_6", 3.5)}', '94: {1: ("FD_6 FD_7 FD_8", 3.5)}', 1), controls, selected), "in the controls' order"),
         ("BATCH 94 also runs the warm-up (rev. 2's four-child launch)", lambda: check_launches(
@@ -1442,6 +1530,27 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 72) -> list:
             mutate(cell, r"^    95: \('s36', S36REF_TAG, S36REF_REPO_DIGEST, '--s36-solver', 'openfoam-blood-s36'\),$",
                    "    95: ('s36', BASELINE_TAG, BASELINE_REPO_DIGEST, '--s36-solver', 'openfoam-blood-s36'),"), controls, selected),
          "must be the s36 library at S36REF_TAG"),
+        # BATCH 96 (the late-slide probe; rev. 1a items 3 and 10): the gate's exit file, the restart tarball's run, the s36 library on launch 4 alone, the hours and the printed numbers
+        ("BATCH 96 launch 2 stops reading the gate's exit file", lambda: check_late_slide_gate(
+            _replace_all(cell, "_gate = gate_exit_code(gate_exit_file) if launch == 2 else None", "_gate = 0 if launch == 2 else None", 1), controls), "gate exit 0 selects"),
+        ("BATCH 96 gate_exit_code accepts every text", lambda: check_late_slide_gate(
+            _replace_all(cell, "    if text not in ('0', '10'):", "    if False:", 1), controls), "ACCEPTED by launch_plan"),
+        ("BATCH 96 launch 2 with the gate at 10 still runs both children", lambda: check_late_slide_gate(
+            _replace_all(cell, "        if _gate == 10:\n            hours = hours / len(only.split())", "        if False:\n            hours = hours / len(only.split())", 1), controls), "gate exit 0 selects"),
+        ("BATCH 96 launch 4 clones no library (CTRL36 would run the S37 build)", lambda: check_launches(
+            mutate(cell, r"^    \(96, 4\): True,", "    (96, 4): False,"), controls, selected), "would refuse this argv"),
+        ("BATCH 96 launch 1 clones the s36 library for nothing", lambda: check_launches(
+            mutate(cell, r"^    \(96, 1\): False,", "    (96, 1): True,"), controls, selected), "built for nothing"),
+        ("BATCH 96 prints a stop step that is not the controls'", lambda: check_launches(
+            _replace_all(cell, "(96, 1): ('CTRL37_G', 'MCA_TT_S36_R18', '20261120-205849', '24.2', 1370, 1420)", "(96, 1): ('CTRL37_G', 'MCA_TT_S36_R18', '20261120-205849', '24.2', 1370, 1421)", 1), controls, selected), "stop_after_step 1420"),
+        ("BATCH 96 names another run's tarball", lambda: check_launches(
+            _replace_all(cell, "(96, 3): ('B_TV2', 'MCA_TT_S36_R18', '20261120-205849'", "(96, 3): ('B_TV2', 'MCA_TT_S36_R18', '20261120-205355'", 1), controls, selected), "does not name it"),
+        ("BATCH 96 launch 2 priced at other than its two backstops", lambda: check_launches(
+            _replace_all(cell, '2: ("CTRL37 A_FT0", 7.0)', '2: ("CTRL37 A_FT0", 6.0)', 1), controls, selected), "(the sum of their wall budgets)"),
+        ("BATCH 96 launch 2 in the other order (the control after the arm)", lambda: check_launches(
+            _replace_all(cell, '2: ("CTRL37 A_FT0", 7.0)', '2: ("A_FT0 CTRL37", 7.0)', 1), controls, selected), "in the controls' order"),
+        ("BATCH 96 runs at CONCURRENCY 2 (no LAUNCH_CONCURRENCY entry)", lambda: check_launches(
+            _replace_all(cell, "94: 1, 95: 1, 96: 1}", "94: 1, 95: 1}", 1), controls, selected), "CONCURRENCY must be 1"),
         ("BATCH 84 argv WITH --s26-solver (no child of it names the s26 library)", lambda: runner_accepts(
             next(r["argv"] for r in base if r["batch"] == 84 and r["launch"] == 1) + ["--s26-solver", FAKE_SOLVER], controls), "built for nothing"),
         ("BATCH 75 declared a 1-core batch (its branch needs CONCURRENCY 2)", lambda: check_launches(
@@ -1704,6 +1813,11 @@ def main() -> int:
         print(f"  BATCH {r['batch']} launch {r['launch']}{' (as a restarted session)' if r.get('variant') == 'restart' else ''}: {len(r['children'])} child(ren) {' '.join(r['children'])}; "
               f"runner library flags passed: {r['library_passed'] or 'none'}")
 
+    try:
+        for line in check_late_slide_gate(launch_cell(), CONTROLS):
+            print(f"  BATCH {LATE_SLIDE_BATCH} gate: {line}")
+    except LaunchError as error:
+        fail(str(error))
     try:
         one_core_argv = check_one_core(launch_cell(), CONTROLS)
     except LaunchError as error:

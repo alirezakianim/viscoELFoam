@@ -117,7 +117,8 @@ def p_isskel_rule(t):
 
 
 def p_irreversible(t):
-    return "constscalardsNew=max(ds,dsLaw);" in body(t, RUP)
+    # probe rev. 1a: key absent -> tearGate_ false -> max(ds, dsLaw) (check_probe_tear_gate_wiring.py holds the ctor)
+    return "constbooltearGated=tearGate_&&indI[celli]<tearIndicatorMin_;constscalardsNew=tearGated?ds:max(ds,dsLaw);" in body(t, RUP)
 
 
 def p_r_logged_before_a1(t):
@@ -559,7 +560,7 @@ MUTATIONS = (
     ("N", "    t.volTear = isSkel && ref >= Rc*theta;", "    t.volTear = ref >= Rc*theta;", 1),
     ("C", "              ? indI[celli] - 0.5*residualChi_ >= 0\n              : phiSkelI[celli]",
      "              ? indI[celli] - residualChi_ >= 0\n              : phiSkelI[celli]", 2),
-    ("C", "const scalar dsNew = max(ds, dsLaw);", "const scalar dsNew = dsLaw;", 3),
+    ("C", "const scalar dsNew = tearGated ? ds : max(ds, dsLaw);", "const scalar dsNew = tearGated ? ds : dsLaw;", 3),
     ("C", '<< " R=" << (theta > 0 ? refI[celli]/theta : -1.0)', '<< " R=" << refI[celli]/theta', 4),
     ("C", "                            volTear, pIOldD74, pI[celli], refI[celli], theta\n",
      "                            volTear, 1.0, 0.0, refI[celli], theta\n", 5),

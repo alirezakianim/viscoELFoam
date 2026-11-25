@@ -53,6 +53,7 @@ cases/AM2020_planar_mural_detachment/scripts/run_main_case_colab.py
 cases/AM2020_planar_mural_detachment/scripts/seed_stage2_content.py
 cases/AM2020_planar_mural_detachment/scripts/seed_theta_peak.py
 cases/AM2020_planar_mural_detachment/scripts/shrink_returned_run_colab.py
+cases/AM2020_planar_mural_detachment/scripts/slide_probe_gate.py
 cases/AM2020_planar_mural_detachment/scripts/step_stop_watcher.py
 cases/AM2020_planar_mural_detachment/scripts/y_gate/fixtures/YS794_cellinfo_2d.npy
 cases/AM2020_planar_mural_detachment/scripts/y_gate/fixtures/YS794_cellpts_2d.npy
@@ -144,6 +145,7 @@ scripts/check_phase_weight_basis_split.py
 scripts/check_platelet_bind_localisation.py
 scripts/check_platelet_diagnostic_semantics.py
 scripts/check_platelet_fluid_carrier.py
+scripts/check_probe_tear_gate_wiring.py
 scripts/check_refused_dictionary_values.py
 scripts/check_registry_lookups_resolve.py
 scripts/check_restart_driver.py

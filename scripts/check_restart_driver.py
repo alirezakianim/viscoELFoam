@@ -14,7 +14,9 @@ Exit 0 when every check passes. Run: python3 -B scripts/check_restart_driver.py
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -1393,6 +1395,198 @@ def b_real(driver, tmp: Path) -> None:
     shutil.rmtree(tmp / "b_real")
 
 
+D_DICTIONARIES = ROOT / "scripts" / "fixtures" / "d_returned_dictionaries"      # the seven dictionaries fork run D (MCA_TT_S36_R18, run 20261120-205849) returned (PROVENANCE.txt there)
+D_INDEX, D_WRITE = 1370, "0.0242"                                                # D's write the six probe_arm children restart from (t 0.0242 s, uniform/time index 1370)
+PROBE_KIDS = {"CTRL37_G": set(), "A_FT0_G": {"tearIndicatorMin"}, "CTRL37": set(), "A_FT0": {"tearIndicatorMin"}, "B_TV2": {"networkViscosityTau"}, "CTRL36": set()}      # child -> the declared differences it adds to the movieSet0 objects
+
+
+def probe_real_generate(tmp: Path) -> dict:
+    """The REAL generator writes the six probe_arm children (one fresh case copy per launch of BATCH 96: a set together is over the 8 GiB per-launch cap). -> {child: its runs/<child> directory}."""
+    import subprocess
+    controls = json.loads((CASE_SCRIPTS.parent / "constant" / "mainCaseControls.json").read_text())["children"]
+    kids = [c["child_id"] for c in controls if c.get("restart_kind") == "probe_arm"]
+    assert kids == list(PROBE_KIDS), f"the probe_arm children in the controls are {kids}, the check names {list(PROBE_KIDS)}"
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "runs", "postProcessing", "log.*")
+    out = {}
+    for n_, launch in enumerate((kids[:2], kids[2:4], kids[4:5], kids[5:])):
+        cases = tmp / "probe_real" / f"cases{n_}"
+        cases.mkdir(parents=True)
+        for name in (CASE_SCRIPTS.parent.name, "AM2020_straight_tube_growth_mechanics_smoke", "AM2020_mural_geometry_gate"):
+            shutil.copytree(CASE_SCRIPTS.parent.parent / name, cases / name, ignore=ignore)
+        root = cases / CASE_SCRIPTS.parent.name
+        done = subprocess.run([sys.executable, "-B", str(root / "scripts" / "create_cases.py"), *launch], capture_output=True, text=True, cwd=root)
+        assert done.returncode == 0, f"the generator refused {launch} (exit {done.returncode}): {(done.stdout + done.stderr)[-600:]}"
+        out.update({k_: root / "runs" / k_ for k_ in launch})
+    return out
+
+
+def probe_real_source(tmp: Path, name: str = "D") -> Path:
+    """D's returned dictionaries + a full write 0.0242 at index 1370 whose log carries the S34 markers (D ran under S34)."""
+    src = tmp / "probe_real" / name
+    shutil.copytree(D_DICTIONARIES, src, ignore=shutil.ignore_patterns("PROVENANCE.txt"))
+    make_full(src, D_WRITE, D_INDEX)
+    (src / "log.phaseClotAxisymmetricFluid").write_text(S34_FCT_LOG)
+    return src
+
+
+def probe_real_clone(case: Path, tmp: Path, label: str) -> Path:
+    """A scratch copy of a generated child (its dictionaries, child.json), to be edited by one negative."""
+    dst = tmp / "probe_real" / "neg" / label
+    shutil.copytree(case, dst, ignore=shutil.ignore_patterns("0", "postProcessing"))
+    (dst / "0").mkdir(exist_ok=True)
+    return dst
+
+
+def probe_real_cases(driver, tmp: Path, roots: dict, src: Path, negatives: bool = True) -> None:
+    """G0 (design 2026-11-24-probe-late-slide.md section 5, rev. 1a items 2 and 4): `restart` (no apply) of each of the six children against D's returned dictionaries exits 0, and the declared differences are EXACTLY
+    the movieSet0 objects (the source's list + child.json movie_extra_fields) plus, for A, tearIndicatorMin (case only, 0.5) and, for B, networkViscosityTau (tau_v_s x time_scale); a controls child (CTRL37_G, CTRL37, CTRL36)
+    passes through the objects mask alone. Each negative then fires for its own words, exit 3."""
+    for kid, extra in PROBE_KIDS.items():
+        rec = driver.restart(roots[kid], src, False)
+        assert rec["chosen"] == D_WRITE and rec["chosen_index"] == D_INDEX and rec["restart_kind"] == "probe_arm", (kid, rec)
+        assert rec["dictionaries_differ_and_were_accepted"] == [], (kid, rec["dictionaries_differ_and_were_accepted"])
+        shown = {rel: sorted(d) for rel, d in rec["declared_differences"].items()}
+        want = {"system/controlDict": ["functions/movieSet0/objects"]}
+        if extra:
+            want["constant/phaseClotProperties"] = sorted(extra)
+        assert shown == want, (kid, shown, want)
+        objs = rec["declared_differences"]["system/controlDict"]["functions/movieSet0/objects"]
+        assert objs[0].split()[-3:] == ["Dg", "ruptured", "be"] and objs[1] == "q thetaC thetaH Vs U p clotDrag poroPerm Gfield", (kid, objs)      # case = D's list + the three declared fields; D's list as returned
+        print(f"  {kid}: restart of D's returned write {rec['chosen']} (index {rec['chosen_index']}) accepted; declared differences exactly {shown}")
+    if not negatives:
+        return
+    n = [0]
+
+    def bad(kid: str, label: str, want_text: str, edit, *, source: Path | None = None):
+        n[0] += 1
+        case = probe_real_clone(roots[kid], tmp, f"{n[0]}_{kid}")
+        edit(case)
+        expect(f"{kid}: {label}", driver, 3, want_text, case, source=source or src)
+
+    def sub(rel: str, old: str, new: str, count: int = 1):
+        def f(case: Path):
+            t = (case / rel).read_text()
+            assert t.count(old) == count, (rel, old, t.count(old))
+            (case / rel).write_text(t.replace(old, new))
+        return f
+
+    def child_json(**over):
+        def f(case: Path):
+            spec = json.loads((case / "child.json").read_text())
+            for k_, v_ in over.items():
+                spec.pop(k_, None) if v_ is None else spec.__setitem__(k_, v_)
+            (case / "child.json").write_text(json.dumps(spec))
+        return f
+
+    def both(*fs):
+        return lambda case: [f(case) for f in fs]
+    PCP, CD = "constant/phaseClotProperties", "system/controlDict"
+    tau_line = re.search(r"networkViscosityTau\s+[^;]+;", (src / PCP).read_text()).group(0)
+    tau_src = tau_line.split()[1].rstrip(";")
+    # every child: one extra line in a returned dictionary is another experiment (G0's release-stopping row)
+    for rel in (PCP, "system/fvSchemes"):
+        bad("CTRL37", f"one extra line in the returned {rel}", rel, lambda case, rel=rel: None, source=_extra_line_source(tmp, src, rel))
+        print(f"  can fail: one extra line in D's returned {rel} is refused (exit 3)")
+    # networkViscosityTau (rule): a changed tau without child.json tau_v_s is another experiment; B's own tau must be tau_v_s x time_scale and must differ from the source's
+    bad("CTRL37", "networkViscosityTau changed, child.json names no tau_v_s", PCP, sub(PCP, tau_src, "0.002", 1))
+    bad("A_FT0", "networkViscosityTau changed, child.json names no tau_v_s", PCP, sub(PCP, tau_src, "0.002", 1))
+    bad("B_TV2", "networkViscosityTau x3 instead of x2 of the source", "networkViscosityTau", sub(PCP, re.search(r"networkViscosityTau\s+([^;]+);", (roots["B_TV2"] / PCP).read_text()).group(1), "0.00294604249", 1))
+    bad("B_TV2", "child.json tau_v_s equals the source's (the arm would be inert)", "networkViscosityTau", lambda case: None, source=_tau_source(tmp, src, roots["B_TV2"], PCP))
+    # tearIndicatorMin (added-key rule): only in the case, only 0.5, only with child.json tear_indicator_min
+    bad("CTRL37", "tearIndicatorMin 0.5 in the case without child.json tear_indicator_min", PCP, lambda case: (case / PCP).write_text((case / PCP).read_text().replace("networkViscosityTau", "tearIndicatorMin 0.5;\nnetworkViscosityTau", 1)))
+    bad("A_FT0", "tearIndicatorMin 0.4 (the solver refuses any value but 0.5)", "tearIndicatorMin", sub(PCP, "tearIndicatorMin 0.5;", "tearIndicatorMin 0.4;"))
+    bad("A_FT0", "tearIndicatorMin 0.4 in child.json AND in the case", "tearIndicatorMin", both(child_json(tear_indicator_min=0.4), sub(PCP, "tearIndicatorMin 0.5;", "tearIndicatorMin 0.4;")))
+    bad("A_FT0", "child.json tear_indicator_min but the case holds no tearIndicatorMin (a silently inert key)", "tearIndicatorMin", sub(PCP, "tearIndicatorMin 0.5;", ""))
+    bad("A_FT0", "tearIndicatorMin already in the source's dictionary", "tearIndicatorMin", lambda case: None, source=_tear_source(tmp, src, PCP))
+    # movieSet0 objects (nested mask): case = the source's list + child.json movie_extra_fields, exactly
+    obj_a, obj_b = "(q thetaC thetaH Vs U p clotDrag poroPerm Gfield Dg ruptured be)", "(q thetaC thetaH Vs U p clotDrag poroPerm Gfield"
+    bad("CTRL37", "a source field missing from the case's movieSet0 objects", "movieSet0 objects", sub(CD, " Gfield Dg ruptured be)", " Dg ruptured be)"))
+    bad("CTRL37", "an undeclared extra field in the case's movieSet0 objects", "movieSet0 objects", sub(CD, "Dg ruptured be)", "Dg ruptured be Dgg)"))
+    bad("CTRL37", "the declared fields in another order", "movieSet0 objects", sub(CD, "Dg ruptured be)", "ruptured Dg be)"))
+    bad("CTRL37", "a declared field dropped from the case", "movieSet0 objects", sub(CD, "Dg ruptured be)", "Dg ruptured)"))
+    # rev. 1a item 2: a probe_arm child with no movie_extra_fields and no arm key declares nothing, so the kind would be silently inert
+    bad("CTRL37", "no movie_extra_fields, no arm key (nothing declared)", "silently inert", both(child_json(movie_extra_fields=None), sub(CD, " Dg ruptured be)", ")")))
+    bad("CTRL37", "child.json movie_extra_fields empty", "must be a non-empty list", child_json(movie_extra_fields=[]))
+    # a movie_extra_fields the case does not bear out, and a case that bears fields the child.json does not name
+    bad("CTRL37", "child.json names Dgg, the case holds Dg", "movieSet0 objects", child_json(movie_extra_fields=["Dgg", "ruptured", "be"]))
+    # the kind needs its declaration: no restart_source_index is exit 4 elsewhere; here a wrong state release declaration
+    n[0] += 1
+    case = probe_real_clone(roots["CTRL37"], tmp, f"{n[0]}_s34")
+    child_json(restart_state_release=None)(case)
+    try:
+        driver.restart(case, _pre_s34_source(tmp, src), False)
+        raise AssertionError("a probe_arm child without restart_state_release was accepted from a state with no S34 markers")
+    except driver.RestartError as error:
+        assert error.code == 4 and "release" in str(error), error
+        print("  refuses  CTRL37: no restart_state_release declared, source without S34 markers            exit 4")
+
+
+def _extra_line_source(tmp: Path, src: Path, rel: str) -> Path:
+    dst = tmp / "probe_real" / "extra" / Path(rel).name
+    shutil.copytree(src, dst)
+    (dst / rel).write_text((dst / rel).read_text() + "\nextraLine 1;\n")
+    return dst
+
+
+def _tear_source(tmp: Path, src: Path, rel: str) -> Path:
+    dst = tmp / "probe_real" / "tear_in_source"
+    shutil.copytree(src, dst)
+    (dst / rel).write_text((dst / rel).read_text().replace("networkViscosityTau", "tearIndicatorMin 0.5;\nnetworkViscosityTau", 1))
+    return dst
+
+
+def _tau_source(tmp: Path, src: Path, case_b: Path, rel: str) -> Path:
+    """a source whose networkViscosityTau equals B's own (the child names tau_v_s, yet the arm differs from nothing)."""
+    dst = tmp / "probe_real" / "tau_equal"
+    shutil.copytree(src, dst)
+    mine = re.search(r"networkViscosityTau\s+([^;]+);", (case_b / rel).read_text()).group(1)
+    (dst / rel).write_text(re.sub(r"(networkViscosityTau\s+)[^;]+;", lambda m: f"{m.group(1)}{mine};", (dst / rel).read_text(), count=1))
+    return dst
+
+
+def _pre_s34_source(tmp: Path, src: Path) -> Path:
+    dst = tmp / "probe_real" / "pre_s34"
+    shutil.copytree(src, dst)
+    (dst / "log.phaseClotAxisymmetricFluid").write_text(PRE_S34_LOG)
+    return dst
+
+
+def probe_real_mutants(tmp: Path, roots: dict, src: Path) -> None:
+    """Each probe_arm rule of the driver deleted in a scratch copy (the anchors are unique): probe_real_cases must then FAIL (the controls pass alone, so each negative that lost its guard is the one that trips)."""
+    text = DRIVER.read_text()
+    edits = (("the probe_arm dispatch of mask_declared", '    if kind == "probe_arm":\n        ta, tb, more', '    if False:\n        ta, tb, more'),
+             ("the exactness of the movieSet0 objects", "if ea is None or eb is None or ea[2] != eb[2] + extras:", "if ea is None or eb is None:"),
+             ("the tearIndicatorMin value (child.json's and the case's, two readers of one rule)", "tear != PROBE_ARM_TEAR_VALUE or ea is None or eb is not None or ea[2] != repr(PROBE_ARM_TEAR_VALUE):", "ea is None or eb is not None:"),
+             ("the tearIndicatorMin absent-from-source rule", "or ea is None or eb is not None or ea[2]", "or ea is None or ea[2]"),
+             ("the tearIndicatorMin tie to child.json", "        if tear is not None:\n            ea, eb = _top_level_entry(ta, \"tearIndicatorMin\")", "        if True:\n            ea, eb = _top_level_entry(ta, \"tearIndicatorMin\")"),
+             ("the networkViscosityTau value", "abs(got - want) > 1e-12 * abs(want) or got == was", "got == was"),
+             ("the networkViscosityTau must-differ rule", "abs(got - want) > 1e-12 * abs(want) or got == was", "abs(got - want) > 1e-12 * abs(want)"),
+             ("the silently-inert refusal", "if kind is not None and not any(any(a != b", "if False and not any(any(a != b"))
+    for what, old, new in edits:
+        assert text.count(old) == 1, f"the probe_arm rule text for {what} moved ({text.count(old)} hits): {old!r}"
+        name = re.sub(r"\W+", "_", what)
+        scratch = tmp / f"driver_pa_no_{name}.py"
+        scratch.write_text(text.replace(old, new))
+        mod = load(scratch, f"restart_driver_pa_no_{name}")
+        scratch_root = tmp / "probe_real" / f"m_{name}"
+        scratch_root.mkdir(parents=True)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                probe_real_cases(mod, scratch_root, roots, src)
+        except (AssertionError, mod.RestartError) as failure:
+            print(f"  can fail: without {what}, the probe_arm cases fail: {str(failure)[:110]!r}")
+        else:
+            raise AssertionError(f"the probe_arm cases still passed without {what}")
+
+
+def probe_real(driver, tmp: Path) -> None:
+    roots = probe_real_generate(tmp)
+    src = probe_real_source(tmp)
+    probe_real_cases(driver, tmp, roots, src)
+    probe_real_mutants(tmp, roots, src)
+    shutil.rmtree(tmp / "probe_real")
+
+
 def main() -> int:
     driver = load(DRIVER, "restart_driver")
     with tempfile.TemporaryDirectory(prefix="restart-driver-check-") as t:
@@ -1426,6 +1620,8 @@ def main() -> int:
         stage_restart_s34(tmp)
         print("B-REAL, a release gate: FD_8 / FD_7 / FD_6 as the generator writes them restart from FD_W's returned dictionaries and write 3948:")
         b_real(driver, tmp)
+        print("PROBE-REAL, a release gate (G0 of the late-slide probe): the six probe_arm children as the generator writes them restart from D's returned dictionaries and write 1370:")
+        probe_real(driver, tmp)
         print("the guards can fail:")
         guards_can_fail(tmp)
         print("real data: " + real_data(driver, tmp))
