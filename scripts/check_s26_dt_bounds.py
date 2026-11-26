@@ -284,17 +284,18 @@ def p_comment(t):
 
 
 def p_segregated(t):
-    """S26 (CE ruling 2026-10-17, solver-engineer 08b): the constructor refuses every coupling but blockCoupled, after the
-    eps refusal and before the S26 CONFIG line, with a FatalError that names the key and the reason."""
+    """S26 (CE ruling 2026-10-17, solver-engineer 08b), re-aimed by S40.3 (design 2026-11-26-S40 section 3, RT03 C6):
+    the constructor refuses every coupling but blockCoupled, an absent key included (the key has no default), before
+    the S19 CONFIG line, with ONE FatalError that names the key and the reason; no s19BlockCoupled() predicate remains."""
     c = ns(t["C"])
-    k = c.find('beAccuracyEpsilon_=phaseClotProperties_.lookupOrDefault<scalar>("beAccuracyEpsilon",1e-2);')
-    i = c.find('if(!s19BlockCoupled()){FatalErrorInFunction<<"phaseClotPropertieskey`momentumPressureCoupling`="'
-               '<<momentumPressureCoupling_<<"isrefusedunderS26:the"')
-    j = c.find('Info<<"PHASE_CLOT_S26_CONFIG"')
-    tail = c[i:j]
-    return (0 <= k < i < j and c.count("isrefusedunderS26:the") == 1
-            and "segregatedpathwouldhavenoelasticstabilitybound" in tail and tail.endswith("<<exit(FatalError);}")
-            and 'returnmomentumPressureCoupling_=="blockCoupled";' in c)
+    k = c.find('lookupOrDefault<word>("momentumPressureCoupling",word::null)')
+    i = c.find('if(momentumPressureCoupling_!="blockCoupled"){FatalErrorInFunction<<"phaseClotPropertieskey`momentumPressureCoupling`=\'"')
+    e = c.find("<<exit(FatalError);}", i)
+    j = c.find('Info<<"PHASE_CLOT_S19_CONFIG"')
+    refusal = c[i:e]
+    return (0 <= k < i < e < j and c.count('momentumPressureCoupling_!="blockCoupled"') == 1
+            and "anabsent" in refusal and "keyisrefusedtoo" in refusal
+            and "s19BlockCoupled" not in c and "s19BlockCoupled" not in ns(t["H"]))
 
 
 # solver-engineer 10 (verification 09: a floor `dt = max(dt, 1e-7)`, a mask `phiS < 1e-3` in the be loop and a factor
@@ -390,7 +391,7 @@ PREDICATES = (
     ("s26ElasticRate persisted all-or-none and round-trips at 17 digits", p_persist),
     ("beAccuracyEpsilon default, refusal and echo", p_epsilon),
     ("rescale comment corrected", p_comment),
-    ("segregated coupling refused under S26 (FatalError, key and reason)", p_segregated),
+    ("every coupling but blockCoupled refused, absent included (S26, S40.3; FatalError, key and reason)", p_segregated),
     ("maxDeltaT's S26 block pinned whole (no floor, mask, factor or cap)", p_be_block_pinned),
     ("solveBlockCoupledStep's S26 elastic block pinned whole", p_elastic_block_pinned),
     ("the S26 members are written only at their nine sites (no scale or floor elsewhere)", p_writers),
@@ -439,8 +440,8 @@ MUTATIONS = (
     ("C", '    d.set("s26ElasticRate", s26ElasticRate_);\n', "", 11),
     ("C", "         && beAccuracyEpsilon_ <= 5e-2\n", "         && beAccuracyEpsilon_ <= 1e9\n", 12),
     ("C", "    // UNCONDITIONAL: it runs on every step", "    // NOT A DEFAULT. If it were on by default", 13),
-    ("C", "    if (!s19BlockCoupled())\n    {\n        FatalErrorInFunction\n            << \"phaseClotProperties key `momentumPressureCoupling` = \"",
-     "    if (false)\n    {\n        FatalErrorInFunction\n            << \"phaseClotProperties key `momentumPressureCoupling` = \"", 14),
+    # S40.3: the one mode refusal disabled
+    ("C", '    if (momentumPressureCoupling_ != "blockCoupled")\n', "    if (false)\n", 14),
     # solver-engineer 10: verification 09's survivors, each now CAUGHT
     ("C", "            dt = min(dt, dtBoundKernel::strictBoundPresented(s26DtElastic_));\n",
      "            dt = min(dt, dtBoundKernel::strictBoundPresented(s26DtElastic_));\n            dt = max(dt, 1e-7);\n", 15),

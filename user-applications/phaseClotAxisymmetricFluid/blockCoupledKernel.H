@@ -104,12 +104,36 @@ extern "C"
 namespace blockCoupled
 {
 
-//- Unknowns per cell, interleaved: Ux, Uy, Vsx, Vsy, p.
-static const int nVar = 5;
+//- S40.1 (research/designs/2026-11-26-S40-cleanup-toward-3d.md rev. 1,
+//  section 3): the kernel is written over nComp spatial components; every
+//  loop over a component keeps the 2-D code's operations and order.
+static const int nComp = 2;
+// The 3-component least-squares inverse (lsqRows) is not written, and Mesh /
+// Coeffs name their components x, y: a 3-D kernel starts there.
+static_assert(nComp == 2, "S40.1: only the 2-component kernel exists");
+
+//- Unknowns per cell, interleaved: U (nComp), Vs (nComp), p.
+static const int nVar = 2*nComp + 1;
+//- Vs component k is unknown vsOff + k of its cell; p is unknown pOff.
+static const int vsOff = nComp;
+static const int pOff = 2*nComp;
 
 inline int idx(const int c, const int k)
 {
     return nVar*c + k;
+}
+
+//- S40.1: s = f(0); s += f(k) for k >= 1 -- the 2-D code's p0 + p1, never
+//  seeded with 0 (0 + -0 is +0).
+template<class F>
+inline double compSum(const F& f)
+{
+    double s = f(0);
+    for (int k = 1; k < nComp; ++k)
+    {
+        s += f(k);
+    }
+    return s;
 }
 
 
@@ -127,6 +151,14 @@ struct Mesh
     std::vector<int> bCell;
     std::vector<double> bSx, bSy, bMagS;
     std::vector<int> bOpen;
+
+    // S40.1: component k of the centres, face areas, non-orthogonal
+    // correction vectors and boundary face areas (the caller fills the named
+    // members, so its interface is unchanged).
+    const std::vector<double>& C(const int k) const { return k == 0 ? Cx : Cy; }
+    const std::vector<double>& S(const int k) const { return k == 0 ? Sx : Sy; }
+    const std::vector<double>& kv(const int k) const { return k == 0 ? kx : ky; }
+    const std::vector<double>& bS(const int k) const { return k == 0 ? bSx : bSy; }
 };
 
 
@@ -138,7 +170,7 @@ struct Coeffs
     // Momentum rows, per cell and component (0 x, 1 y): the diagonal with
     // the boundary internalCoeffs added, and the source with the boundary
     // boundaryCoeffs added, exactly as fvMatrix::solveSegregated forms them.
-    std::vector<double> dU[2], sU[2], dVs[2], sVs[2];
+    std::vector<double> dU[nComp], sU[nComp], dVs[nComp], sVs[nComp];
     // Off-diagonals per internal face: upper = row own, column nei; lower =
     // row nei, column own (lduMatrix addressing).
     std::vector<double> upU, loU, upVs, loVs;
@@ -173,6 +205,9 @@ struct Coeffs
     // not an unknown), false = identityRows (S19a's system exactly). The
     // solver sets it from its switch; here false keeps S19a's behaviour.
     bool eliminateLumen = false;
+
+    // S40.1: component k of the elastic force (FelX, FelY are filled by name).
+    const std::vector<double>& Fel(const int k) const { return k == 0 ? FelX : FelY; }
 };
 
 
@@ -281,27 +316,31 @@ inline void r3ZeroBoundaryWeights(std::vector<double>& bW)
 // ---------------------------------------------------------------------------
 
 //- One cell's Gauss-linear gradient of p as a linear form:
-//  grad p_P = sum_j (gx_j, gy_j) p_{cell_j} + (cx, cy).
+//  grad_k p_P = sum_j g[k]_j p_{cell_j} + c[k].
 struct GradRow
 {
     std::vector<int> cell;
-    std::vector<double> gx, gy;
-    double cx = 0, cy = 0;
+    std::vector<double> g[nComp];
+    double c[nComp] = {};
 
-    void add(const int c, const double ax, const double ay)
+    void add(const int ce, const double a[nComp])
     {
         for (std::size_t j = 0; j < cell.size(); ++j)
         {
-            if (cell[j] == c)
+            if (cell[j] == ce)
             {
-                gx[j] += ax;
-                gy[j] += ay;
+                for (int k = 0; k < nComp; ++k)
+                {
+                    g[k][j] += a[k];
+                }
                 return;
             }
         }
-        cell.push_back(c);
-        gx.push_back(ax);
-        gy.push_back(ay);
+        cell.push_back(ce);
+        for (int k = 0; k < nComp; ++k)
+        {
+            g[k].push_back(a[k]);
+        }
     }
 };
 
@@ -311,47 +350,72 @@ struct GradRow
 inline std::vector<GradRow> gaussGradRows(const Mesh& m, const Coeffs& c)
 {
     std::vector<GradRow> G(m.nCells);
+    double a[4][nComp];
     for (std::size_t f = 0; f < m.own.size(); ++f)
     {
         const int o = m.own[f], n = m.nei[f];
         const double wf = m.w[f];
         const double io = 1.0/m.V[o], in = 1.0/m.V[n];
-        G[o].add(o, m.Sx[f]*wf*io, m.Sy[f]*wf*io);
-        G[o].add(n, m.Sx[f]*(1 - wf)*io, m.Sy[f]*(1 - wf)*io);
-        G[n].add(o, -m.Sx[f]*wf*in, -m.Sy[f]*wf*in);
-        G[n].add(n, -m.Sx[f]*(1 - wf)*in, -m.Sy[f]*(1 - wf)*in);
+        for (int k = 0; k < nComp; ++k)
+        {
+            a[0][k] = m.S(k)[f]*wf*io;
+            a[1][k] = m.S(k)[f]*(1 - wf)*io;
+            a[2][k] = -m.S(k)[f]*wf*in;
+            a[3][k] = -m.S(k)[f]*(1 - wf)*in;
+        }
+        G[o].add(o, a[0]);
+        G[o].add(n, a[1]);
+        G[n].add(o, a[2]);
+        G[n].add(n, a[3]);
     }
     for (std::size_t b = 0; b < m.bCell.size(); ++b)
     {
         const int P = m.bCell[b];
         const double iv = 1.0/m.V[P];
-        G[P].add(P, m.bSx[b]*c.pvIC[b]*iv, m.bSy[b]*c.pvIC[b]*iv);
-        G[P].cx += m.bSx[b]*c.pvBC[b]*iv;
-        G[P].cy += m.bSy[b]*c.pvBC[b]*iv;
+        for (int k = 0; k < nComp; ++k)
+        {
+            a[0][k] = m.bS(k)[b]*c.pvIC[b]*iv;
+        }
+        G[P].add(P, a[0]);
+        for (int k = 0; k < nComp; ++k)
+        {
+            G[P].c[k] += m.bS(k)[b]*c.pvBC[b]*iv;
+        }
     }
     return G;
 }
 
-//- Evaluate the gradient rows on a p field (one entry per cell).
+//- Evaluate the gradient rows on a p field (one entry per cell): g[k] is
+//  component k of grad p.
 inline void evalGrad
 (
     const std::vector<GradRow>& G, const std::vector<double>& p,
-    std::vector<double>& gx, std::vector<double>& gy
+    std::vector<double> (&g)[nComp]
 )
 {
     const std::size_t n = G.size();
-    gx.assign(n, 0.0);
-    gy.assign(n, 0.0);
+    for (int k = 0; k < nComp; ++k)
+    {
+        g[k].assign(n, 0.0);
+    }
+    double a[nComp];
     for (std::size_t P = 0; P < n; ++P)
     {
-        double ax = G[P].cx, ay = G[P].cy;
+        for (int k = 0; k < nComp; ++k)
+        {
+            a[k] = G[P].c[k];
+        }
         for (std::size_t j = 0; j < G[P].cell.size(); ++j)
         {
-            ax += G[P].gx[j]*p[G[P].cell[j]];
-            ay += G[P].gy[j]*p[G[P].cell[j]];
+            for (int k = 0; k < nComp; ++k)
+            {
+                a[k] += G[P].g[k][j]*p[G[P].cell[j]];
+            }
         }
-        gx[P] = ax;
-        gy[P] = ay;
+        for (int k = 0; k < nComp; ++k)
+        {
+            g[k][P] = a[k];
+        }
     }
 }
 
@@ -365,9 +429,11 @@ inline void evalGrad
 struct LsqRow
 {
     std::vector<int> cell;
-    std::vector<double> gx, gy;
+    std::vector<double> g[nComp];
 };
 
+//- S40.1: the 2-component specialisation (the closed-form 2 x 2 inverse);
+//  the 3-component one is not written (static_assert at nComp).
 inline bool lsqRows(const Mesh& m, std::vector<LsqRow>& L)
 {
     L.assign(m.nCells, LsqRow());
@@ -402,8 +468,8 @@ inline bool lsqRows(const Mesh& m, std::vector<LsqRow>& L)
             const double det = mxx[P]*myy[P] - mxy[P]*mxy[P];
             const double ixx = myy[P]/det, ixy = -mxy[P]/det, iyy = mxx[P]/det;
             L[P].cell.push_back(Q);
-            L[P].gx.push_back(wt*(ixx*sx + ixy*sy));
-            L[P].gy.push_back(wt*(ixy*sx + iyy*sy));
+            L[P].g[0].push_back(wt*(ixx*sx + ixy*sy));
+            L[P].g[1].push_back(wt*(ixy*sx + iyy*sy));
         }
     }
     return true;
@@ -423,23 +489,28 @@ inline bool lsqRows(const Mesh& m, std::vector<LsqRow>& L)
 struct FaceForm
 {
     std::vector<int> cell, comp;
-    std::vector<double> c0, c1;
+    // coef[a][t]: the coefficient of term t in traction component a.
+    std::vector<double> coef[nComp];
 
-    void add(const int ce, const int k, const double a0, const double a1)
+    void add(const int ce, const int k, const double a[nComp])
     {
         for (std::size_t t = 0; t < cell.size(); ++t)
         {
             if (cell[t] == ce && comp[t] == k)
             {
-                c0[t] += a0;
-                c1[t] += a1;
+                for (int i = 0; i < nComp; ++i)
+                {
+                    coef[i][t] += a[i];
+                }
                 return;
             }
         }
         cell.push_back(ce);
         comp.push_back(k);
-        c0.push_back(a0);
-        c1.push_back(a1);
+        for (int i = 0; i < nComp; ++i)
+        {
+            coef[i].push_back(a[i]);
+        }
     }
 };
 
@@ -451,25 +522,41 @@ inline void r3FaceForm
 {
     T = FaceForm();
     const int o = m.own[f], n = m.nei[f];
-    const double dx = m.Cx[n] - m.Cx[o], dy = m.Cy[n] - m.Cy[o];
-    const double dmag = std::sqrt(dx*dx + dy*dy);
-    const double e[2] = {dx/dmag, dy/dmag};
-    const double S[2] = {m.Sx[f], m.Sy[f]};
-    const double eS = e[0]*S[0] + e[1]*S[1];
-    const double sp[2] = {S[0] - eS*e[0], S[1] - eS*e[1]};
-
-    // Compact: delta_i = (v_n,i - v_o,i)/|d|.
-    for (int i = 0; i < 2; ++i)
+    double d[nComp], e[nComp], S[nComp], sp[nComp];
+    for (int k = 0; k < nComp; ++k)
     {
-        const double a0 = nw/dmag*(eS*(i == 0 ? 1.0 : 0.0) + e[0]*S[i]);
-        const double a1 = nw/dmag*(eS*(i == 1 ? 1.0 : 0.0) + e[1]*S[i]);
-        T.add(n, i, a0, a1);
-        T.add(o, i, -a0, -a1);
+        d[k] = m.C(k)[n] - m.C(k)[o];
+    }
+    const double dmag = std::sqrt(compSum([&](const int k) { return d[k]*d[k]; }));
+    for (int k = 0; k < nComp; ++k)
+    {
+        e[k] = d[k]/dmag;
+        S[k] = m.S(k)[f];
+    }
+    const double eS = compSum([&](const int k) { return e[k]*S[k]; });
+    for (int k = 0; k < nComp; ++k)
+    {
+        sp[k] = S[k] - eS*e[k];
+    }
+    double a[nComp], na[nComp];
+
+    // Compact: delta_i = (v_n,i - v_o,i)/|d|. The literal (i == c ? 1.0 :
+    // 0.0) multiply is the 2-D code's (S40.1).
+    for (int i = 0; i < nComp; ++i)
+    {
+        for (int c = 0; c < nComp; ++c)
+        {
+            a[c] = nw/dmag*(eS*(i == c ? 1.0 : 0.0) + e[c]*S[i]);
+            na[c] = -a[c];
+        }
+        T.add(n, i, a);
+        T.add(o, i, na);
     }
 
     // The interpolated cell gradients: Ji_ij = sum_P wP sum_q g_{P,q,j}
     // (v_q,i - v_P,i).
     const double transposeOn = 1.0;
+    double g[nComp], h[nComp];
     for (int side = 0; side < 2; ++side)
     {
         const int P = side == 0 ? o : n;
@@ -477,23 +564,40 @@ inline void r3FaceForm
         for (std::size_t q = 0; q < L[P].cell.size(); ++q)
         {
             const int Q = L[P].cell[q];
-            const double g[2] = {L[P].gx[q], L[P].gy[q]};
-            // Ji s_perp: component a of T reads v component a.
-            const double gs = nw*wP*(g[0]*sp[0] + g[1]*sp[1]);
-            T.add(Q, 0, gs, 0.0);
-            T.add(P, 0, -gs, 0.0);
-            T.add(Q, 1, 0.0, gs);
-            T.add(P, 1, 0.0, -gs);
+            for (int k = 0; k < nComp; ++k)
+            {
+                g[k] = L[P].g[k][q];
+            }
+            // Ji s_perp: component a of T reads v component a. The other
+            // slots take the literal 0.0 (S40.1: never delta*gs, -0 when
+            // gs < 0); the order is Q then P per component.
+            const double gs = nw*wP*compSum([&](const int k) { return g[k]*sp[k]; });
+            for (int c = 0; c < nComp; ++c)
+            {
+                for (int i = 0; i < nComp; ++i)
+                {
+                    a[i] = i == c ? gs : 0.0;
+                    na[i] = i == c ? -gs : 0.0;
+                }
+                T.add(Q, c, a);
+                T.add(P, c, na);
+            }
             // (I - e e^T) Ji^T S: component a reads v component j through
             // h_a S_j, h = g - e (e.g).
-            const double eg = e[0]*g[0] + e[1]*g[1];
-            const double h[2] = {g[0] - e[0]*eg, g[1] - e[1]*eg};
-            for (int j = 0; j < 2; ++j)
+            const double eg = compSum([&](const int k) { return e[k]*g[k]; });
+            for (int k = 0; k < nComp; ++k)
             {
-                const double b0 = transposeOn*nw*wP*h[0]*S[j];
-                const double b1 = transposeOn*nw*wP*h[1]*S[j];
-                T.add(Q, j, b0, b1);
-                T.add(P, j, -b0, -b1);
+                h[k] = g[k] - e[k]*eg;
+            }
+            for (int j = 0; j < nComp; ++j)
+            {
+                for (int c = 0; c < nComp; ++c)
+                {
+                    a[c] = transposeOn*nw*wP*h[c]*S[j];
+                    na[c] = -a[c];
+                }
+                T.add(Q, j, a);
+                T.add(P, j, na);
             }
         }
     }
@@ -508,9 +612,15 @@ inline void r3Force
     std::vector<double>& fx, std::vector<double>& fy
 )
 {
-    fx.assign(m.nCells, 0.0);
-    fy.assign(m.nCells, 0.0);
+    // S40.1: the caller's interface keeps its two named components.
+    const std::vector<double>* vs[nComp] = {&vsx, &vsy};
+    std::vector<double>* fc[nComp] = {&fx, &fy};
+    for (int k = 0; k < nComp; ++k)
+    {
+        fc[k]->assign(m.nCells, 0.0);
+    }
     FaceForm T;
+    double t[nComp];
     for (std::size_t f = 0; f < m.own.size(); ++f)
     {
         if (c.nu3w[f] == 0)
@@ -518,15 +628,26 @@ inline void r3Force
             continue;
         }
         r3FaceForm(m, L, f, c.nu3w[f], T);
-        double t0 = 0, t1 = 0;
-        for (std::size_t t = 0; t < T.cell.size(); ++t)
+        for (int k = 0; k < nComp; ++k)
         {
-            const double v = T.comp[t] == 0 ? vsx[T.cell[t]] : vsy[T.cell[t]];
-            t0 += T.c0[t]*v;
-            t1 += T.c1[t]*v;
+            t[k] = 0;
         }
-        fx[m.own[f]] += t0; fy[m.own[f]] += t1;
-        fx[m.nei[f]] -= t0; fy[m.nei[f]] -= t1;
+        for (std::size_t q = 0; q < T.cell.size(); ++q)
+        {
+            const double v = (*vs[T.comp[q]])[T.cell[q]];
+            for (int k = 0; k < nComp; ++k)
+            {
+                t[k] += T.coef[k][q]*v;
+            }
+        }
+        for (int k = 0; k < nComp; ++k)
+        {
+            (*fc[k])[m.own[f]] += t[k];
+        }
+        for (int k = 0; k < nComp; ++k)
+        {
+            (*fc[k])[m.nei[f]] -= t[k];
+        }
     }
 }
 
@@ -555,7 +676,7 @@ inline void r3AsDiagonal
         const int o = m.own[f], n = m.nei[f];
         for (std::size_t t = 0; t < F.cell.size(); ++t)
         {
-            const double own = F.comp[t] == 0 ? F.c0[t] : F.c1[t];
+            const double own = F.coef[F.comp[t]][t];
             if (F.cell[t] == o) { sum[o] -= own; }
             if (F.cell[t] == n) { sum[n] += own; }
         }
@@ -563,7 +684,7 @@ inline void r3AsDiagonal
     dAs.assign(m.nCells, 0.0);
     for (int P = 0; P < m.nCells; ++P)
     {
-        dAs[P] = 0.5*sum[P]/m.V[P];
+        dAs[P] = (1.0/nComp)*sum[P]/m.V[P];
     }
 }
 
@@ -576,12 +697,6 @@ inline void r3AsDiagonal
 //  2.1): the width, in face-neighbour steps, of the band of lumen cells
 //  around isSkel that keep their Vs unknowns. A named constant, not a key.
 static const int blockPatternBand = 2;
-
-//- S30 section 2.5: a kept analysis whose solve exceeds either line is
-//  redone with a fresh one (30 times each residual's largest value on the
-//  two production chains; design section 1).
-static const double staleRedoLinRes = 1e-11;
-static const double staleRedoLinResScaled = 1e-13;
 
 //- S30 section 2.1: S = dilate(isSkel, w), the cells within w face-neighbour
 //  steps of a skeleton cell (w = 0: S = isSkel).
@@ -655,10 +770,10 @@ inline void makeLayout
         for (int k = 0; k < nVar; ++k)
         {
             const int i = idx(P, k);
-            if (lumenVsEliminated && (k == 2 || k == 3))
+            if (lumenVsEliminated && k >= vsOff && k < pOff)
             {
                 // Vs = U in a lumen cell: a reference to Vs_k is one to U_k.
-                lay.col[i] = lay.col[idx(P, k - 2)];
+                lay.col[i] = lay.col[idx(P, k - vsOff)];
             }
             else
             {
@@ -740,23 +855,56 @@ struct Triplets
 inline void addRhieChow
 (
     Triplets& T, const int row, const double sg, const double coef,
-    const double Sx, const double Sy, const GradRow& Go, const double wo,
+    const double S[nComp], const GradRow& Go, const double wo,
     const GradRow* Gn, const double wn, double& cst
 )
 {
     for (std::size_t j = 0; j < Go.cell.size(); ++j)
     {
-        T.add(row, idx(Go.cell[j], 4), sg*coef*wo*(Sx*Go.gx[j] + Sy*Go.gy[j]));
+        T.add(row, idx(Go.cell[j], pOff), sg*coef*wo*compSum([&](const int k) { return S[k]*Go.g[k][j]; }));
     }
-    cst += coef*wo*(Sx*Go.cx + Sy*Go.cy);
+    cst += coef*wo*compSum([&](const int k) { return S[k]*Go.c[k]; });
     if (Gn)
     {
         for (std::size_t j = 0; j < Gn->cell.size(); ++j)
         {
-            T.add(row, idx(Gn->cell[j], 4), sg*coef*wn*(Sx*Gn->gx[j] + Sy*Gn->gy[j]));
+            T.add(row, idx(Gn->cell[j], pOff), sg*coef*wn*compSum([&](const int k) { return S[k]*Gn->g[k][j]; }));
         }
-        cst += coef*wn*(Sx*Gn->cx + Sy*Gn->cy);
+        cst += coef*wn*compSum([&](const int k) { return S[k]*Gn->c[k]; });
     }
+}
+
+//- S40.1: the unmasked face correction El_f = fSigE_f - S_f.interp(Fel)_f
+//  (the caller passes fSigE_f), subtracted component by component (the 2-D
+//  code's chain), and its boundary form fSigE_b - S_b.Fel_P. Both the p row
+//  and the fluxes use it.
+inline double faceEl
+(
+    const double fSigE, const Mesh& m, const Coeffs& c, const std::size_t f
+)
+{
+    const int o = m.own[f], n = m.nei[f];
+    const double wf = m.w[f];
+    double el = fSigE;
+    for (int k = 0; k < nComp; ++k)
+    {
+        el -= m.S(k)[f]*(wf*c.Fel(k)[o] + (1 - wf)*c.Fel(k)[n]);
+    }
+    return el;
+}
+
+inline double boundaryFaceEl
+(
+    const double bFSigE, const Mesh& m, const Coeffs& c, const std::size_t bf
+)
+{
+    const int P = m.bCell[bf];
+    double el = bFSigE;
+    for (int k = 0; k < nComp; ++k)
+    {
+        el -= m.bS(k)[bf]*c.Fel(k)[P];
+    }
+    return el;
 }
 
 //- The block matrix and its right-hand side WITHOUT the explicit
@@ -793,19 +941,19 @@ inline int assemble
         const double sP = skeletonRowWeight(c, P);
         const bool skelRow = sP == 1.0;
         const bool rampRow = sP > 0 && sP < 1.0;
-        for (int k = 0; k < 2; ++k)
+        for (int k = 0; k < nComp; ++k)
         {
             const int rU = idx(P, k);
             T.add(rU, rU, c.dU[k][P] + KV);
-            T.add(rU, idx(P, 2 + k), -KV);
+            T.add(rU, idx(P, vsOff + k), -KV);
             b[rU] += c.sU[k][P];
 
-            const int rS = idx(P, 2 + k);
+            const int rS = idx(P, vsOff + k);
             if (skelRow)
             {
                 T.add(rS, rS, c.dVs[k][P] + KsV);
                 T.add(rS, idx(P, k), -KsV);
-                b[rS] += c.sVs[k][P] + m.V[P]*(k == 0 ? c.FelX[P] : c.FelY[P]);
+                b[rS] += c.sVs[k][P] + m.V[P]*c.Fel(k)[P];
             }
             else if (rampRow)
             {
@@ -815,7 +963,7 @@ inline int assemble
                 const double scRamp = dRamp > 0 ? dRamp : 1.0;
                 T.add(rS, rS, sP*dRamp + (1 - sP)*scRamp);
                 T.add(rS, idx(P, k), sP*(-KsV) - (1 - sP)*scRamp);
-                b[rS] += sP*(c.sVs[k][P] + m.V[P]*(k == 0 ? c.FelX[P] : c.FelY[P]));
+                b[rS] += sP*(c.sVs[k][P] + m.V[P]*c.Fel(k)[P]);
             }
             else if (S[P])
             {
@@ -849,36 +997,36 @@ inline int assemble
         }
 
         // phi grad p, Gauss linear, on both phases' rows.
-        for (int k = 0; k < 2; ++k)
+        for (int k = 0; k < nComp; ++k)
         {
             const double cU = c.phiF[P]*m.V[P];
             const double cS = c.phiS[P]*m.V[P];
             for (std::size_t j = 0; j < G[P].cell.size(); ++j)
             {
-                const double g = k == 0 ? G[P].gx[j] : G[P].gy[j];
-                T.add(idx(P, k), idx(G[P].cell[j], 4), cU*g);
+                const double g = G[P].g[k][j];
+                T.add(idx(P, k), idx(G[P].cell[j], pOff), cU*g);
                 if (skelRow)
                 {
-                    T.add(idx(P, 2 + k), idx(G[P].cell[j], 4), cS*g);
+                    T.add(idx(P, vsOff + k), idx(G[P].cell[j], pOff), cS*g);
                 }
                 else if (rampRow)
                 {
-                    T.add(idx(P, 2 + k), idx(G[P].cell[j], 4), sP*(cS*g));
+                    T.add(idx(P, vsOff + k), idx(G[P].cell[j], pOff), sP*(cS*g));
                 }
                 else if (S[P])
                 {
-                    T.add(idx(P, 2 + k), idx(G[P].cell[j], 4), 0.0);
+                    T.add(idx(P, vsOff + k), idx(G[P].cell[j], pOff), 0.0);
                 }
             }
-            const double gc = k == 0 ? G[P].cx : G[P].cy;
+            const double gc = G[P].c[k];
             b[idx(P, k)] -= cU*gc;
             if (skelRow)
             {
-                b[idx(P, 2 + k)] -= cS*gc;
+                b[idx(P, vsOff + k)] -= cS*gc;
             }
             else if (rampRow)
             {
-                b[idx(P, 2 + k)] -= sP*(cS*gc);
+                b[idx(P, vsOff + k)] -= sP*(cS*gc);
             }
         }
     }
@@ -889,33 +1037,33 @@ inline int assemble
         const int o = m.own[f], n = m.nei[f];
         // S37: each row scaled by its own cell's weight.
         const double sO = skeletonRowWeight(c, o), sN = skeletonRowWeight(c, n);
-        for (int k = 0; k < 2; ++k)
+        for (int k = 0; k < nComp; ++k)
         {
             T.add(idx(o, k), idx(n, k), c.upU[f]);
             T.add(idx(n, k), idx(o, k), c.loU[f]);
             if (sO == 1.0)
             {
-                T.add(idx(o, 2 + k), idx(n, 2 + k), c.upVs[f]);
+                T.add(idx(o, vsOff + k), idx(n, vsOff + k), c.upVs[f]);
             }
             else if (sO > 0)
             {
-                T.add(idx(o, 2 + k), idx(n, 2 + k), sO*c.upVs[f]);
+                T.add(idx(o, vsOff + k), idx(n, vsOff + k), sO*c.upVs[f]);
             }
             else if (S[o])
             {
-                T.add(idx(o, 2 + k), idx(n, 2 + k), 0.0);
+                T.add(idx(o, vsOff + k), idx(n, vsOff + k), 0.0);
             }
             if (sN == 1.0)
             {
-                T.add(idx(n, 2 + k), idx(o, 2 + k), c.loVs[f]);
+                T.add(idx(n, vsOff + k), idx(o, vsOff + k), c.loVs[f]);
             }
             else if (sN > 0)
             {
-                T.add(idx(n, 2 + k), idx(o, 2 + k), sN*c.loVs[f]);
+                T.add(idx(n, vsOff + k), idx(o, vsOff + k), sN*c.loVs[f]);
             }
             else if (S[n])
             {
-                T.add(idx(n, 2 + k), idx(o, 2 + k), 0.0);
+                T.add(idx(n, vsOff + k), idx(o, vsOff + k), 0.0);
             }
         }
     }
@@ -939,36 +1087,48 @@ inline int assemble
             const double sO = skeletonRowWeight(c, o), sN = skeletonRowWeight(c, n);
             for (std::size_t t = 0; t < F.cell.size(); ++t)
             {
-                const int col = idx(F.cell[t], 2 + F.comp[t]);
+                const int col = idx(F.cell[t], vsOff + F.comp[t]);
                 if (sO == 1.0)
                 {
-                    T.add(idx(o, 2), col, -F.c0[t]);
-                    T.add(idx(o, 3), col, -F.c1[t]);
+                    for (int a = 0; a < nComp; ++a)
+                    {
+                        T.add(idx(o, vsOff + a), col, -F.coef[a][t]);
+                    }
                 }
                 else if (sO > 0)
                 {
-                    T.add(idx(o, 2), col, sO*(-F.c0[t]));
-                    T.add(idx(o, 3), col, sO*(-F.c1[t]));
+                    for (int a = 0; a < nComp; ++a)
+                    {
+                        T.add(idx(o, vsOff + a), col, sO*(-F.coef[a][t]));
+                    }
                 }
                 else if (S[o])
                 {
-                    T.add(idx(o, 2), col, 0.0);
-                    T.add(idx(o, 3), col, 0.0);
+                    for (int a = 0; a < nComp; ++a)
+                    {
+                        T.add(idx(o, vsOff + a), col, 0.0);
+                    }
                 }
                 if (sN == 1.0)
                 {
-                    T.add(idx(n, 2), col, F.c0[t]);
-                    T.add(idx(n, 3), col, F.c1[t]);
+                    for (int a = 0; a < nComp; ++a)
+                    {
+                        T.add(idx(n, vsOff + a), col, F.coef[a][t]);
+                    }
                 }
                 else if (sN > 0)
                 {
-                    T.add(idx(n, 2), col, sN*F.c0[t]);
-                    T.add(idx(n, 3), col, sN*F.c1[t]);
+                    for (int a = 0; a < nComp; ++a)
+                    {
+                        T.add(idx(n, vsOff + a), col, sN*F.coef[a][t]);
+                    }
                 }
                 else if (S[n])
                 {
-                    T.add(idx(n, 2), col, 0.0);
-                    T.add(idx(n, 3), col, 0.0);
+                    for (int a = 0; a < nComp; ++a)
+                    {
+                        T.add(idx(n, vsOff + a), col, 0.0);
+                    }
                 }
             }
         }
@@ -979,25 +1139,32 @@ inline int assemble
     {
         const int o = m.own[f], n = m.nei[f];
         const double wf = m.w[f];
+        double Sf[nComp];
+        for (int k = 0; k < nComp; ++k)
+        {
+            Sf[k] = m.S(k)[f];
+        }
         double cst = 0;
         for (int sgi = 0; sgi < 2; ++sgi)
         {
-            const int row = idx(sgi == 0 ? o : n, 4);
+            const int row = idx(sgi == 0 ? o : n, pOff);
             const double sg = sgi == 0 ? 1.0 : -1.0;
-            for (int k = 0; k < 2; ++k)
+            // Per k the push order o, n, oVs, nVs (S40.1: under
+            // eliminateLumen Vs_k and U_k share a column).
+            for (int k = 0; k < nComp; ++k)
             {
-                const double Sk = k == 0 ? m.Sx[f] : m.Sy[f];
+                const double Sk = Sf[k];
                 T.add(row, idx(o, k), sg*c.phiFf[f]*Sk*wf);
                 T.add(row, idx(n, k), sg*c.phiFf[f]*Sk*(1 - wf));
-                T.add(row, idx(o, 2 + k), sg*c.phiSf[f]*Sk*wf);
-                T.add(row, idx(n, 2 + k), sg*c.phiSf[f]*Sk*(1 - wf));
+                T.add(row, idx(o, vsOff + k), sg*c.phiSf[f]*Sk*wf);
+                T.add(row, idx(n, vsOff + k), sg*c.phiSf[f]*Sk*(1 - wf));
             }
             const double cp = c.rAf[f]*m.magS[f]*m.ndc[f];
-            T.add(row, idx(n, 4), -sg*cp);
-            T.add(row, idx(o, 4), sg*cp);
+            T.add(row, idx(n, pOff), -sg*cp);
+            T.add(row, idx(o, pOff), sg*cp);
             // THE IMPLICIT RHIE-CHOW TERM, + rA_f S.interp(grad p).
             double cRC = 0;
-            addRhieChow(T, row, sg, c.rAf[f], m.Sx[f], m.Sy[f], G[o], wf, &G[n], 1 - wf, cRC);
+            addRhieChow(T, row, sg, c.rAf[f], Sf, G[o], wf, &G[n], 1 - wf, cRC);
             if (sgi == 0)
             {
                 cst += cRC;
@@ -1008,42 +1175,39 @@ inline int assemble
         // S37: weighted by s_o s_n (1 where both sides are at s = 1).
         if (skeletonFaceCorrected(c, o, n))
         {
-            cst += c.cEf[f]*
-            (
-                skeletonFaceWeight(c, o, n)*
-                (
-                    c.fSigE[f]
-                  - m.Sx[f]*(wf*c.FelX[o] + (1 - wf)*c.FelX[n])
-                  - m.Sy[f]*(wf*c.FelY[o] + (1 - wf)*c.FelY[n])
-                )
-            );
+            cst += c.cEf[f]*(skeletonFaceWeight(c, o, n)*faceEl(c.fSigE[f], m, c, f));
         }
-        b[idx(o, 4)] -= cst;
-        b[idx(n, 4)] += cst;
+        b[idx(o, pOff)] -= cst;
+        b[idx(n, pOff)] += cst;
     }
     for (std::size_t bf = 0; bf < m.bCell.size(); ++bf)
     {
         const int P = m.bCell[bf];
-        const int row = idx(P, 4);
+        const int row = idx(P, pOff);
         if (!m.bOpen[bf])
         {
             b[row] -= c.bWallFlux[bf];
             continue;
         }
         double cst = 0;
-        for (int k = 0; k < 2; ++k)
+        double Sb[nComp];
+        for (int k = 0; k < nComp; ++k)
         {
-            const double Sk = k == 0 ? m.bSx[bf] : m.bSy[bf];
-            T.add(row, idx(P, k), c.bPhiF[bf]*Sk);
-            T.add(row, idx(P, 2 + k), c.bPhiS[bf]*Sk);
+            Sb[k] = m.bS(k)[bf];
         }
-        T.add(row, idx(P, 4), -c.bRAf[bf]*m.bMagS[bf]*c.pgIC[bf]);
+        for (int k = 0; k < nComp; ++k)
+        {
+            const double Sk = Sb[k];
+            T.add(row, idx(P, k), c.bPhiF[bf]*Sk);
+            T.add(row, idx(P, vsOff + k), c.bPhiS[bf]*Sk);
+        }
+        T.add(row, idx(P, pOff), -c.bRAf[bf]*m.bMagS[bf]*c.pgIC[bf]);
         cst -= c.bRAf[bf]*m.bMagS[bf]*c.pgBC[bf];
-        addRhieChow(T, row, 1.0, c.bRAf[bf], m.bSx[bf], m.bSy[bf], G[P], 1.0, nullptr, 0.0, cst);
+        addRhieChow(T, row, 1.0, c.bRAf[bf], Sb, G[P], 1.0, nullptr, 0.0, cst);
         // S27 C: a boundary face takes its cell's isSkel. S37: weighted by s_P.
         if (skeletonFaceCorrected(c, P, P))
         {
-            cst += c.bCE[bf]*(skeletonFaceWeight(c, P, P)*(c.bFSigE[bf] - m.bSx[bf]*c.FelX[P] - m.bSy[bf]*c.FelY[P]));
+            cst += c.bCE[bf]*(skeletonFaceWeight(c, P, P)*boundaryFaceEl(c.bFSigE[bf], m, c, bf));
         }
         b[row] -= cst;
     }
@@ -1074,17 +1238,16 @@ inline void nonOrthFaceCorr
     const std::vector<double>& pStar, std::vector<double>& kc
 )
 {
-    std::vector<double> gx, gy;
-    evalGrad(G, pStar, gx, gy);
+    std::vector<double> g[nComp];
+    evalGrad(G, pStar, g);
     kc.assign(m.own.size(), 0.0);
     for (std::size_t f = 0; f < m.own.size(); ++f)
     {
         const int o = m.own[f], n = m.nei[f];
         const double wf = m.w[f];
-        kc[f] = m.magS[f]*
+        kc[f] = m.magS[f]*compSum
         (
-            m.kx[f]*(wf*gx[o] + (1 - wf)*gx[n])
-          + m.ky[f]*(wf*gy[o] + (1 - wf)*gy[n])
+            [&](const int k) { return m.kv(k)[f]*(wf*g[k][o] + (1 - wf)*g[k][n]); }
         );
     }
 }
@@ -1200,6 +1363,12 @@ public:
 
     //- S22 section 2.2: the status of a good factor() and backSolve().
     static const int statusOk = UMFPACK_OK;
+
+    //- S30 section 2.5, S40.2: a kept analysis whose solve exceeds either
+    //  line is redone with a fresh one (30 times each residual's largest
+    //  value on the two production chains); UMFPACK's lines.
+    static constexpr double staleRedoLinRes = 1e-11;
+    static constexpr double staleRedoLinResScaled = 1e-13;
 
     //- S22 section 2.2: UMFPACK's statistics into the step after factor()
     //  (P2's Info reads, verbatim; defined after Step).
@@ -1783,6 +1952,10 @@ public:
     static const int statusOk = 0;
     static const int statusPerturbed = 1;
 
+    //- S30 section 2.5, S40.2: the stale-redo lines; PARDISO's (the same).
+    static constexpr double staleRedoLinRes = 1e-11;
+    static constexpr double staleRedoLinResScaled = 1e-13;
+
 private:
 
     void* lib_;
@@ -2126,6 +2299,38 @@ public:
     }
 };
 
+//- S40.2 (red team 03 C5): each LU's stale-redo lines are pinned at compile
+//  time to the shipped 1e-11 and 1e-13.
+static_assert
+(
+    UmfpackLU::staleRedoLinRes == 1e-11 && UmfpackLU::staleRedoLinResScaled == 1e-13,
+    "S40.2: UmfpackLU's stale-redo lines must be 1e-11 and 1e-13"
+);
+static_assert
+(
+    PardisoLU::staleRedoLinRes == 1e-11 && PardisoLU::staleRedoLinResScaled == 1e-13,
+    "S40.2: PardisoLU's stale-redo lines must be 1e-11 and 1e-13"
+);
+
+
+//- S40.2: THE SOLVER CONTRACT. blockSolveAttempt and solveStep need, of an
+//  LU, exactly these seven members (UmfpackLU and PardisoLU provide them):
+//    statusOk                 static int, the status of a good factor/backSolve;
+//    symbolicCount()          analyses so far (read before and after factor:
+//                             a change means this attempt analysed);
+//    factor(A, tSym, tNum, stage, fresh)
+//                             once per attempt: analysis on a pattern change
+//                             or `fresh`, numeric factorisation every call;
+//    stats(s)                 right after factor: its statistics into s;
+//    backSolve(A, rhs, x, refine)
+//                             nNonOrth times (refine on the last only); it
+//                             overwrites x, seeded from x0 on the first;
+//    irTaken()                after each backSolve: refinement steps taken;
+//    solveStats(s)            after the last backSolve.
+//  and the stale-redo lines staleRedoLinRes, staleRedoLinResScaled (static
+//  constexpr double; pinned above). The redo, the k back-substitutions with
+//  one factor and `refine` assume a direct solve.
+//
 //- S30 section 2.5: one attempt on the assembled system -- factor (a fresh
 //  analysis when `fresh`), the k back-substitutions, the residuals. The
 //  times add to the step's; the residuals and the refinement counts are this
@@ -2161,7 +2366,17 @@ inline void blockSolveAttempt
     kc.assign(m.own.size(), 0.0);
     for (int P = 0; P < N; ++P)
     {
-        pStar[P] = x0[idx(P, 4)];
+        pStar[P] = x0[idx(P, pOff)];
+    }
+    // S40.2: the first back-substitution's work vector is x0 through the
+    // Layout (both LUs overwrite it; an iterative one would start from it).
+    xc.assign(lay.n, 0.0);
+    for (int i = 0; i < lay.nFull; ++i)
+    {
+        if (lay.row[i] >= 0)
+        {
+            xc[lay.row[i]] = x0[i];
+        }
     }
     // k back-substitutions with the same LU; k = 0 is the orthogonal solve.
     const int nBack = nNonOrth;
@@ -2176,8 +2391,8 @@ inline void blockSolveAttempt
             for (std::size_t f = 0; f < m.own.size(); ++f)
             {
                 const double e = -c.rAf[f]*kc[f];
-                rhs[lay.row[idx(m.own[f], 4)]] -= e;
-                rhs[lay.row[idx(m.nei[f], 4)]] += e;
+                rhs[lay.row[idx(m.own[f], pOff)]] -= e;
+                rhs[lay.row[idx(m.nei[f], pOff)]] += e;
             }
         }
         // S30 section 2.6: an earlier back-substitution only supplies p* to
@@ -2205,7 +2420,7 @@ inline void blockSolveAttempt
         }
         for (int P = 0; P < N; ++P)
         {
-            pStar[P] = xc[lay.col[idx(P, 4)]];
+            pStar[P] = xc[lay.col[idx(P, pOff)]];
         }
     }
     lu.solveStats(s);
@@ -2320,7 +2535,7 @@ inline void solveStep
         const double linResScaled =
             s.bsNorm > 0 ? s.rsNorm/s.bsNorm : s.rsNorm;
         const bool high = s.status == LU::statusOk
-            && (linRes > staleRedoLinRes || linResScaled > staleRedoLinResScaled);
+            && (linRes > LU::staleRedoLinRes || linResScaled > LU::staleRedoLinResScaled);
         if (bad || high)
         {
             s.staleRedoCause = bad ? "status" : "residual";
@@ -2336,7 +2551,7 @@ inline void solveStep
         return;
     }
 
-    // ---- S19b section 2.4: x back to 5 per cell, lumen Vs := U ----
+    // ---- S19b section 2.4: x back to nVar per cell, lumen Vs := U ----
     s.x.assign(lay.nFull, 0.0);
     for (int i = 0; i < lay.nFull; ++i)
     {
@@ -2348,20 +2563,22 @@ inline void solveStep
     {
         if (pat.S[P] && !(skeletonRowWeight(c, P) > 0))
         {
-            s.x[idx(P, 2)] = s.x[idx(P, 0)];
-            s.x[idx(P, 3)] = s.x[idx(P, 1)];
+            for (int k = 0; k < nComp; ++k)
+            {
+                s.x[idx(P, vsOff + k)] = s.x[idx(P, k)];
+            }
         }
     }
     const int nBack = s.nBack;
 
     // ---- the final face fluxes, with the correction the last solve used ----
-    std::vector<double> gx, gy;
+    std::vector<double> g[nComp];
     std::vector<double> p(N);
     for (int P = 0; P < N; ++P)
     {
-        p[P] = s.x[idx(P, 4)];
+        p[P] = s.x[idx(P, pOff)];
     }
-    evalGrad(G, p, gx, gy);
+    evalGrad(G, p, g);
     const std::size_t nF = m.own.size(), nB = m.bCell.size();
     s.F.assign(nF, 0.0); s.Fu.assign(nF, 0.0); s.Fv.assign(nF, 0.0);
     s.Xp.assign(nF, 0.0); s.El.assign(nF, 0.0);
@@ -2373,27 +2590,29 @@ inline void solveStep
         const int o = m.own[f], n = m.nei[f];
         const double wf = m.w[f];
         const double* x = s.x.data();
-        s.Fu[f] =
-            m.Sx[f]*(wf*x[idx(o, 0)] + (1 - wf)*x[idx(n, 0)])
-          + m.Sy[f]*(wf*x[idx(o, 1)] + (1 - wf)*x[idx(n, 1)]);
-        s.Fv[f] =
-            m.Sx[f]*(wf*x[idx(o, 2)] + (1 - wf)*x[idx(n, 2)])
-          + m.Sy[f]*(wf*x[idx(o, 3)] + (1 - wf)*x[idx(n, 3)]);
+        s.Fu[f] = compSum
+        (
+            [&](const int k)
+            { return m.S(k)[f]*(wf*x[idx(o, k)] + (1 - wf)*x[idx(n, k)]); }
+        );
+        s.Fv[f] = compSum
+        (
+            [&](const int k)
+            { return m.S(k)[f]*(wf*x[idx(o, vsOff + k)] + (1 - wf)*x[idx(n, vsOff + k)]); }
+        );
         // Xp: |S|(snGrad p - n.interp grad p), the non-orthogonal part of
         // snGrad taken from the p the last solve was built with.
-        double xp =
-            m.magS[f]*m.ndc[f]*(p[n] - p[o])
-          - m.Sx[f]*(wf*gx[o] + (1 - wf)*gx[n])
-          - m.Sy[f]*(wf*gy[o] + (1 - wf)*gy[n]);
+        double xp = m.magS[f]*m.ndc[f]*(p[n] - p[o]);
+        for (int k = 0; k < nComp; ++k)
+        {
+            xp -= m.S(k)[f]*(wf*g[k][o] + (1 - wf)*g[k][n]);
+        }
         if (nBack > 0)
         {
             xp += kc[f];
         }
         s.Xp[f] = xp;
-        s.El[f] =
-            c.fSigE[f]
-          - m.Sx[f]*(wf*c.FelX[o] + (1 - wf)*c.FelX[n])
-          - m.Sy[f]*(wf*c.FelY[o] + (1 - wf)*c.FelY[n]);
+        s.El[f] = faceEl(c.fSigE[f], m, c, f);
         // S27 C: the p row's El (assemble), so F stays the solved flux.
         if (!skeletonFaceCorrected(c, o, n))
         {
@@ -2417,12 +2636,15 @@ inline void solveStep
             continue;
         }
         const double* x = s.x.data();
-        s.bFu[bf] = m.bSx[bf]*x[idx(P, 0)] + m.bSy[bf]*x[idx(P, 1)];
-        s.bFv[bf] = m.bSx[bf]*x[idx(P, 2)] + m.bSy[bf]*x[idx(P, 3)];
-        s.bXp[bf] =
-            m.bMagS[bf]*(c.pgIC[bf]*p[P] + c.pgBC[bf])
-          - m.bSx[bf]*gx[P] - m.bSy[bf]*gy[P];
-        s.bEl[bf] = c.bFSigE[bf] - m.bSx[bf]*c.FelX[P] - m.bSy[bf]*c.FelY[P];
+        s.bFu[bf] = compSum([&](const int k) { return m.bS(k)[bf]*x[idx(P, k)]; });
+        s.bFv[bf] = compSum([&](const int k) { return m.bS(k)[bf]*x[idx(P, vsOff + k)]; });
+        double bxp = m.bMagS[bf]*(c.pgIC[bf]*p[P] + c.pgBC[bf]);
+        for (int k = 0; k < nComp; ++k)
+        {
+            bxp -= m.bS(k)[bf]*g[k][P];
+        }
+        s.bXp[bf] = bxp;
+        s.bEl[bf] = boundaryFaceEl(c.bFSigE[bf], m, c, bf);
         // S27 C: as in assemble.
         if (!skeletonFaceCorrected(c, P, P))
         {

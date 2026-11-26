@@ -12,8 +12,8 @@ coupled-solve/), sections 2, 5 and 12.
    symbolic factorisation reused after a pattern change; section 12: the
    transpose dropped, a non-zero wall weight).
 3. Source pins: the switch, its default and the refusals in the solver; the
-   segregated path's dispatch untouched; the s19BlockCoupled() predicate
-   (verification 10 D1); R3's applied face coefficient built from the
+   segregated path's dispatch absent; S40.3's one mode refusal (only
+   blockCoupled, an absent key included) and no s19BlockCoupled(); R3's applied face coefficient built from the
    elastic stress's own weight and gD with no 1/phi0 (fix round 12, physics
    11 row 5b); r3Power/r3Max over skeleton rows only.
 4. Each solver-text mutation (SOURCE_MUTATIONS) FAILS its named pin.
@@ -97,11 +97,37 @@ HEADER = SOLVER_DIR / "phaseClotAxisymmetricFluid.H"
 OPTIONS = SOLVER_DIR / "Make/options"
 KERNEL_TEST = ROOT / "scripts/s19_block_kernel_test.cpp"
 
+# S40.2: the stale-redo lines are a constant of each LU class, pinned at
+# compile time (red team 03 C5).
+U_LINES = ("    //  value on the two production chains); UMFPACK's lines.\n"
+           "    static constexpr double staleRedoLinRes = 1e-11;\n"
+           "    static constexpr double staleRedoLinResScaled = 1e-13;\n")
+P_LINES = ("    //- S30 section 2.5, S40.2: the stale-redo lines; PARDISO's (the same).\n"
+           "    static constexpr double staleRedoLinRes = 1e-11;\n"
+           "    static constexpr double staleRedoLinResScaled = 1e-13;\n")
+U_PIN_OFF = ("    UmfpackLU::staleRedoLinRes == 1e-11 && UmfpackLU::staleRedoLinResScaled == 1e-13,\n", "    true,\n")
+
+
+def u_lines(lin: str, scaled: str) -> str:
+    """UmfpackLU's two stale-redo lines set to lin and scaled."""
+    return U_LINES.replace("staleRedoLinRes = 1e-11;", f"staleRedoLinRes = {lin};").replace(
+        "staleRedoLinResScaled = 1e-13;", f"staleRedoLinResScaled = {scaled};")
+
+
+def p_lines(lin: str, scaled: str) -> str:
+    """PardisoLU's two stale-redo lines set to lin and scaled."""
+    return P_LINES.replace("staleRedoLinRes = 1e-11;", f"staleRedoLinRes = {lin};").replace(
+        "staleRedoLinResScaled = 1e-13;", f"staleRedoLinResScaled = {scaled};")
+
+
+U_PIN_MSG = "S40.2: UmfpackLU's stale-redo lines must be 1e-11 and 1e-13"
+P_PIN_MSG = "S40.2: PardisoLU's stale-redo lines must be 1e-11 and 1e-13"
+
 # (name, [(anchor, replacement), ...], the check tag that must FAIL; a tuple:
 # every one of them must FAIL)
 MUTATIONS = [
     ("Rhie-Chow term removed",
-     [("addRhieChow(T, row, sg, c.rAf[f], m.Sx[f], m.Sy[f], G[o], wf, &G[n], 1 - wf, cRC);",
+     [("addRhieChow(T, row, sg, c.rAf[f], Sf, G[o], wf, &G[n], 1 - wf, cRC);",
        "cRC += 0;")],
      "FAIL K1 known solution recovered"),
     ("drag x0.9 in both rows",
@@ -120,7 +146,7 @@ MUTATIONS = [
      [("const double transposeOn = 1.0;", "const double transposeOn = 0.0;")],
      "FAIL K5 rigid rotation gives zero R3 force"),
     ("R3 diagonal omitted from the face inverse's A_s (CE ruling F16)",
-     [("        dAs[P] = 0.5*sum[P]/m.V[P];\n", "        dAs[P] = 0.0;\n")],
+     [("        dAs[P] = (1.0/nComp)*sum[P]/m.V[P];\n", "        dAs[P] = 0.0;\n")],
      "FAIL K10 R3 diagonal in A_s equals the dense reference"),
     ("R3 non-zero wall weight",
      [("        bW[f] = 0.0;\n", "        bW[f] = bW[f];\n")],
@@ -152,39 +178,39 @@ MUTATIONS = [
     # the expected FAIL is the first S30 check that sees it (probed
     # 2026-11-16, docket 20261116-1630 report 03).
     ("S19b: drag lumen-Vs references dropped (the lumen U row keeps dU + KV)",
-     [("            T.add(rU, idx(P, 2 + k), -KV);\n",
-       "            if (c.isSkel[P] || !lay.eliminate) { T.add(rU, idx(P, 2 + k), -KV); }\n")],
+     [("            T.add(rU, idx(P, vsOff + k), -KV);\n",
+       "            if (c.isSkel[P] || !lay.eliminate) { T.add(rU, idx(P, vsOff + k), -KV); }\n")],
      "FAIL K4 solution correct on the kept symbolic"),
     ("S19b: upVs/loVs interface references dropped",
-     [("                T.add(idx(o, 2 + k), idx(n, 2 + k), c.upVs[f]);\n",
-       "                if (c.isSkel[n] || !lay.eliminate) { T.add(idx(o, 2 + k), idx(n, 2 + k), c.upVs[f]); }\n"),
-      ("                T.add(idx(n, 2 + k), idx(o, 2 + k), c.loVs[f]);\n",
-       "                if (c.isSkel[o] || !lay.eliminate) { T.add(idx(n, 2 + k), idx(o, 2 + k), c.loVs[f]); }\n")],
+     [("                T.add(idx(o, vsOff + k), idx(n, vsOff + k), c.upVs[f]);\n",
+       "                if (c.isSkel[n] || !lay.eliminate) { T.add(idx(o, vsOff + k), idx(n, vsOff + k), c.upVs[f]); }\n"),
+      ("                T.add(idx(n, vsOff + k), idx(o, vsOff + k), c.loVs[f]);\n",
+       "                if (c.isSkel[o] || !lay.eliminate) { T.add(idx(n, vsOff + k), idx(o, vsOff + k), c.loVs[f]); }\n")],
      "FAIL K4 solution correct on the kept symbolic"),
     ("S19b: R3 interface references dropped",
-     [("                const int col = idx(F.cell[t], 2 + F.comp[t]);\n",
-       "                const int col = idx(F.cell[t], 2 + F.comp[t]);\n"
+     [("                const int col = idx(F.cell[t], vsOff + F.comp[t]);\n",
+       "                const int col = idx(F.cell[t], vsOff + F.comp[t]);\n"
        "                if (lay.eliminate && !c.isSkel[F.cell[t]]) { continue; }\n")],
      "FAIL K18 A.p and A.i identical"),
     ("S19b: p-row lumen-Vs references dropped (red team 02 F4)",
-     [("                T.add(row, idx(o, 2 + k), sg*c.phiSf[f]*Sk*wf);\n",
-       "                if (c.isSkel[o] || !lay.eliminate) { T.add(row, idx(o, 2 + k), sg*c.phiSf[f]*Sk*wf); }\n"),
-      ("                T.add(row, idx(n, 2 + k), sg*c.phiSf[f]*Sk*(1 - wf));\n",
-       "                if (c.isSkel[n] || !lay.eliminate) { T.add(row, idx(n, 2 + k), sg*c.phiSf[f]*Sk*(1 - wf)); }\n"),
-      ("            T.add(row, idx(P, 2 + k), c.bPhiS[bf]*Sk);\n",
-       "            if (c.isSkel[P] || !lay.eliminate) { T.add(row, idx(P, 2 + k), c.bPhiS[bf]*Sk); }\n")],
+     [("                T.add(row, idx(o, vsOff + k), sg*c.phiSf[f]*Sk*wf);\n",
+       "                if (c.isSkel[o] || !lay.eliminate) { T.add(row, idx(o, vsOff + k), sg*c.phiSf[f]*Sk*wf); }\n"),
+      ("                T.add(row, idx(n, vsOff + k), sg*c.phiSf[f]*Sk*(1 - wf));\n",
+       "                if (c.isSkel[n] || !lay.eliminate) { T.add(row, idx(n, vsOff + k), sg*c.phiSf[f]*Sk*(1 - wf)); }\n"),
+      ("            T.add(row, idx(P, vsOff + k), c.bPhiS[bf]*Sk);\n",
+       "            if (c.isSkel[P] || !lay.eliminate) { T.add(row, idx(P, vsOff + k), c.bPhiS[bf]*Sk); }\n")],
      "FAIL K4 solution correct on the kept symbolic"),
     ("S19b: a lumen-Vs reference mapped to the wrong component",
-     [("                lay.col[i] = lay.col[idx(P, k - 2)];\n",
-       "                lay.col[i] = lay.col[idx(P, 3 - k)];\n")],
+     [("                lay.col[i] = lay.col[idx(P, k - vsOff)];\n",
+       "                lay.col[i] = lay.col[idx(P, pOff - 1 - k)];\n")],
      "FAIL K17 the solution with S equals the solution with S = isSkel"),
     # The full (cell, var) number used where the Layout's is meant; wrapped
     # into range so the defect is defined behaviour.
     ("S19b: the non-orthogonal rhs not remapped through the Layout",
-     [("                rhs[lay.row[idx(m.own[f], 4)]] -= e;\n"
-       "                rhs[lay.row[idx(m.nei[f], 4)]] += e;\n",
-       "                rhs[idx(m.own[f], 4) % lay.n] -= e;\n"
-       "                rhs[idx(m.nei[f], 4) % lay.n] += e;\n")],
+     [("                rhs[lay.row[idx(m.own[f], pOff)]] -= e;\n"
+       "                rhs[lay.row[idx(m.nei[f], pOff)]] += e;\n",
+       "                rhs[idx(m.own[f], pOff) % lay.n] -= e;\n"
+       "                rhs[idx(m.nei[f], pOff) % lay.n] += e;\n")],
      "FAIL K17 the solution with S equals the solution with S = isSkel"),
     ("S19b: lumen Vs expanded from the old Vs instead of U",
      [("        s.x[i] = xc[lay.col[i]];\n",
@@ -232,30 +258,31 @@ MUTATIONS = [
        "                T.add(rS, idx(P, k), -sc);\n                b[rS] += c.sVs[k][P];\n")],
      "FAIL K17 the solution with S equals the solution with S = isSkel"),
     ("S30 check 1: an R3 value written on a band row",
-     [("                else if (S[o])\n                {\n                    T.add(idx(o, 2), col, 0.0);\n"
-       "                    T.add(idx(o, 3), col, 0.0);\n",
-       "                else if (S[o])\n                {\n                    T.add(idx(o, 2), col, -F.c0[t]);\n"
-       "                    T.add(idx(o, 3), col, -F.c1[t]);\n")],
+     [("                else if (S[o])\n                {\n" "                    for (int a = 0; a < nComp; ++a)\n                    {\n"
+       "                        T.add(idx(o, vsOff + a), col, 0.0);\n",
+       "                else if (S[o])\n                {\n" "                    for (int a = 0; a < nComp; ++a)\n                    {\n"
+       "                        T.add(idx(o, vsOff + a), col, -F.coef[a][t]);\n")],
      "FAIL K17 the solution with S equals the solution with S = isSkel"),
     ("S30 check 1: the band's Vs := U expansion removed",
-     [("            s.x[idx(P, 2)] = s.x[idx(P, 0)];\n            s.x[idx(P, 3)] = s.x[idx(P, 1)];\n", "")],
+     [("            for (int k = 0; k < nComp; ++k)\n            {\n"
+       "                s.x[idx(P, vsOff + k)] = s.x[idx(P, k)];\n            }\n", "")],
      "FAIL K17 Vs == U exactly in every cell that is not isSkel"),
     ("S30 check 2: the nu3w == 0 skip restored",
      [("            if (!S[o] && !S[n])\n            {\n                continue;\n            }\n            r3FaceForm",
        "            if (c.nu3w[f] == 0)\n            {\n                continue;\n            }\n            r3FaceForm")],
      "FAIL K18 A.p and A.i identical"),
     ("S30 check 2: the pressure-gradient columns back on isSkel (L738)",
-     [("                else if (S[P])\n                {\n                    T.add(idx(P, 2 + k), idx(G[P].cell[j], 4), 0.0);\n                }\n", "")],
+     [("                else if (S[P])\n                {\n                    T.add(idx(P, vsOff + k), idx(G[P].cell[j], pOff), 0.0);\n                }\n", "")],
      "FAIL K18 A.p and A.i identical"),
     ("S30 check 2: R3's band rows back on isSkel (L787, L792)",
-     [("                else if (S[o])\n                {\n                    T.add(idx(o, 2), col, 0.0);\n"
-       "                    T.add(idx(o, 3), col, 0.0);\n                }\n", ""),
-      ("                else if (S[n])\n                {\n                    T.add(idx(n, 2), col, 0.0);\n"
-       "                    T.add(idx(n, 3), col, 0.0);\n                }\n", "")],
+     [("                else if (S[o])\n                {\n" "                    for (int a = 0; a < nComp; ++a)\n                    {\n"
+       "                        T.add(idx(o, vsOff + a), col, 0.0);\n                    }\n                }\n", ""),
+      ("                else if (S[n])\n                {\n" "                    for (int a = 0; a < nComp; ++a)\n                    {\n"
+       "                        T.add(idx(n, vsOff + a), col, 0.0);\n                    }\n                }\n", "")],
      "FAIL K18 A.p and A.i identical"),
     # With R3 on (K18) the R3 stencil covers this column; K4 (R3 off) sees it.
     ("S30 check 2: a structural zero dropped (the band's upVs column)",
-     [("            else if (S[o])\n            {\n                T.add(idx(o, 2 + k), idx(n, 2 + k), 0.0);\n            }\n", "")],
+     [("            else if (S[o])\n            {\n                T.add(idx(o, vsOff + k), idx(n, vsOff + k), 0.0);\n            }\n", "")],
      "FAIL K4 symbolic kept on a mask change inside S"),
     ("S30 check 4: the redo removed",
      [("        if (bad || high)\n", "        if (false)\n")],
@@ -267,8 +294,8 @@ MUTATIONS = [
        "                blockSolveAttempt(m, c, G, A, b0, lay, nNonOrth, x0, true, lu, s, kc, rhs, xc);\n            }\n")],
      "FAIL K19 a phase-22 error after the fresh analysis too on a kept analysis: redone once"),
     ("S30 check 4: the residual trigger reads linResScaled alone",
-     [("            && (linRes > staleRedoLinRes || linResScaled > staleRedoLinResScaled);\n",
-       "            && (linResScaled > staleRedoLinResScaled);\n")],
+     [("            && (linRes > LU::staleRedoLinRes || linResScaled > LU::staleRedoLinResScaled);\n",
+       "            && (linResScaled > LU::staleRedoLinResScaled);\n")],
      "FAIL K19 linRes 1e-10 (linResScaled below its line) on a kept analysis: redone once"),
     ("S30 check 4: tNumeric not summed over the two attempts",
      [("    s.tNum += tNum;\n", "    s.tNum = tNum;\n")],
@@ -290,25 +317,34 @@ MUTATIONS = [
     ("S31 D1: the band row's D lacks Kres",
      [("                const double D = c.dVs[k][P] + KsV;\n", "                const double D = c.dVs[k][P] + KV;\n")],
      "FAIL K17 a band cell's Vs row carries the diagonal the same cell carries when flagged isSkel, and minus it on its U column"),
+    # S40.2 (A2): UmfpackLU's own lines; a runtime mutation also lifts its
+    # compile-time pin (U_PIN_OFF), which the four S40.2 entries below test.
     ("S31 D2: the linRes line lowered to 1e-12",
-     [("static const double staleRedoLinRes = 1e-11;\n", "static const double staleRedoLinRes = 1e-12;\n")],
+     [(U_LINES, u_lines("1e-12", "1e-13")), U_PIN_OFF],
      "FAIL K19 linRes 9e-12 (0.9 of its line): no redo, the kept analysis is kept"),
     ("S31 D2: the linRes line lowered to 1e-13",
-     [("static const double staleRedoLinRes = 1e-11;\n", "static const double staleRedoLinRes = 1e-13;\n")],
+     [(U_LINES, u_lines("1e-13", "1e-13")), U_PIN_OFF],
      "FAIL K19 today's production maxima (linRes 3.3e-13, linResScaled 3.5e-15): no redo, the kept analysis is kept"),
     ("S31 D2: the linRes line raised to 1e-10",
-     [("static const double staleRedoLinRes = 1e-11;\n", "static const double staleRedoLinRes = 1e-10;\n")],
+     [(U_LINES, u_lines("1e-10", "1e-13")), U_PIN_OFF],
      "FAIL K19 linRes 1.1e-11 (1.1 of its line): redone once with a fresh analysis, cause residual"),
     ("S31 D2: the linResScaled line lowered to 1e-14",
-     [("static const double staleRedoLinResScaled = 1e-13;\n", "static const double staleRedoLinResScaled = 1e-14;\n")],
+     [(U_LINES, u_lines("1e-11", "1e-14")), U_PIN_OFF],
      "FAIL K19 linResScaled 9e-14 (0.9 of its line): no redo, the kept analysis is kept"),
     ("S31 D2: the linResScaled line raised to 1e-12",
-     [("static const double staleRedoLinResScaled = 1e-13;\n", "static const double staleRedoLinResScaled = 1e-12;\n")],
+     [(U_LINES, u_lines("1e-11", "1e-12")), U_PIN_OFF],
      "FAIL K19 linResScaled 1.1e-13 (1.1 of its line): redone once with a fresh analysis, cause residual"),
     ("S31 D2: the two lines swapped",
-     [("static const double staleRedoLinRes = 1e-11;\n", "static const double staleRedoLinRes = 1e-13;\n"),
-      ("static const double staleRedoLinResScaled = 1e-13;\n", "static const double staleRedoLinResScaled = 1e-11;\n")],
+     [(U_LINES, u_lines("1e-13", "1e-11")), U_PIN_OFF],
      "FAIL K19 today's production maxima (linRes 3.3e-13, linResScaled 3.5e-15): no redo, the kept analysis is kept"),
+    ("S40.2: UmfpackLU's linRes line off 1e-11 (compile-time pin)",
+     [(U_LINES, u_lines("1e-12", "1e-13"))], U_PIN_MSG),
+    ("S40.2: UmfpackLU's linResScaled line off 1e-13 (compile-time pin)",
+     [(U_LINES, u_lines("1e-11", "1e-14"))], U_PIN_MSG),
+    ("S40.2: PardisoLU's linRes line off 1e-11 (compile-time pin)",
+     [(P_LINES, p_lines("1e-12", "1e-13"))], P_PIN_MSG),
+    ("S40.2: PardisoLU's linResScaled line off 1e-13 (compile-time pin)",
+     [(P_LINES, p_lines("1e-11", "1e-14"))], P_PIN_MSG),
     ("S31 D3: the redo triggered by the numeric stage alone",
      [("        const bool bad = s.status != LU::statusOk && (s.stage == 2 || s.stage == 3);\n",
        "        const bool bad = s.status != LU::statusOk && (s.stage == 2);\n")],
@@ -318,7 +354,7 @@ MUTATIONS = [
     ("S31 D4 (design check 6): the cached stencil drifted in place by solveStep",
      [("    s.nIdentity = assemble(m, c, G, L, A, b0, lay, pat.S);\n",
        "    s.nIdentity = assemble(m, c, G, L, A, b0, lay, pat.S);\n"
-       "    for (LsqRow& r : const_cast<std::vector<LsqRow>&>(L)) { for (double& v : r.gx) { v *= 1.0 + 1e-9; } }\n")],
+       "    for (LsqRow& r : const_cast<std::vector<LsqRow>&>(L)) { for (double& v : r.g[0]) { v *= 1.0 + 1e-9; } }\n")],
      "FAIL K21 the cached stencil gives x and F bit-identical to a stencil computed each step"),
     # S37 (research/designs/2026-11-21-S37-continuous-skeleton-lumen-transition.md rev. 2, sections 3 and 7): the
     # s == 0 branch, the post-solve overwrite and El_f's weight at every site, each killed by its K22 check.
@@ -330,7 +366,8 @@ MUTATIONS = [
      [("        if (pat.S[P] && !(skeletonRowWeight(c, P) > 0))\n", "        if (pat.S[P] && !c.isSkel[P])\n")],
      "FAIL K22b Vs == U bitwise in every s = 0 cell"),
     ("S37: El_f unweighted in the p row",
-     [("                skeletonFaceWeight(c, o, n)*\n", "                1.0*\n")],
+     [("cst += c.cEf[f]*(skeletonFaceWeight(c, o, n)*faceEl(c.fSigE[f], m, c, f));",
+       "cst += c.cEf[f]*(1.0*faceEl(c.fSigE[f], m, c, f));")],
      "FAIL K22c |x(2^-40) - x(0)|inf <= 1e-9 |x(0)|inf"),
     ("S37: El_f unweighted in the final fluxes",
      [("        s.El[f] *= skeletonFaceWeight(c, o, n);\n", "")],
@@ -376,10 +413,20 @@ SOURCE_MUTATIONS = [
      [('            "networkViscosityTau", timeScale_*2.5e-4\n',
        '            "networkViscosityTau", timeScale_*2.5e-3\n')],
      "R3 tau key, default timeScale_*2.5e-4"),
-    ("s19BlockCoupled() returns true (verification 10 D1)",
-     [('    return momentumPressureCoupling_ == "blockCoupled";\n',
-       "    return true;\n")],
-     "the s19BlockCoupled() predicate"),
+    # S40.3 (design 2026-11-26-S40 section 3, RT03 C6): the predicate went with the segregated arm; the ONE mode
+    # refusal is its sentinel, and a re-added predicate call fails the absence pin.
+    ("S40.3: the mode refusal deleted (an absent or other key would run the block)",
+     [('    if (momentumPressureCoupling_ != "blockCoupled")\n    {\n        FatalErrorInFunction\n'
+       '            << "phaseClotProperties key `momentumPressureCoupling` = \'"\n'
+       '            << momentumPressureCoupling_ << "\' is refused: the solver runs "\n'
+       '            << "only momentumPressureCoupling blockCoupled, and an absent "\n'
+       '            << "key is refused too (design 2026-11-26-S40 section 3, "\n'
+       '            << "S40.3)." << exit(FatalError);\n    }\n', "")],
+     "S40.3: the only coupling is blockCoupled; any other value or an absent key is refused"),
+    ("S40.3: the s19BlockCoupled() predicate re-added (netDiffForm ternary)",
+     [('                << " netDiffForm=block"\n',
+       '                << " netDiffForm=" << (s19BlockCoupled() ? "block" : "segregated")\n')],
+     "S40.3: no s19BlockCoupled() predicate"),
     ("R3 weight divided by phi0 again (physics 11 row 5b)",
      [("                sWR3[f], gDGR3[f], networkViscosityTau_, rho_.value()\n",
        "                sWR3[f], gDGR3[f], networkViscosityTau_/skeletonVolumeFraction_, rho_.value()\n")],
@@ -434,9 +481,6 @@ SOURCE_MUTATIONS = [
      [("    if (pardisoB && st.status == blockCoupled::PardisoLU::statusPerturbed)\n",
        "    if (false)\n")],
      "S22: a perturbed pivot is refused"),
-    ("S22 keys accepted outside blockCoupled",
-     [("            if (phaseClotProperties_.found(key))\n", "            if (false)\n")],
-     "S22: the three keys are refused outside blockCoupled"),
     ("S22 record loses mklPeakGB",
      [('            << " mklPeakGB=" << st.mklPeakGB\n', "")],
      "S22: PHASE_CLOT_S19 logs the S22 keys"),
@@ -804,8 +848,9 @@ def source_pins(src: str | None = None, ktext: str | None = None) -> list[str]:
     f = flat(src)
     bad = []
     pins = [
-        ("the switch is read with the shipped default",
-         'lookupOrDefault<word>("momentumPressureCoupling","segregated")'),
+        # S40.3: no default; an absent key reads empty and the mode refusal below takes it
+        ("the switch is read with no default",
+         'lookupOrDefault<word>("momentumPressureCoupling",word::null)'),
         ("R3 key, default none", 'lookupOrDefault<word>("networkViscosity","none")'),
         # S25 F (2026-10-10): the default tau_v is a PHYSICAL time (2.5e-4 s), scaled by the dictionary's timeScale
         ("R3 tau key, default timeScale_*2.5e-4",
@@ -840,16 +885,18 @@ def source_pins(src: str | None = None, ktext: str | None = None) -> list[str]:
         ("Y_MM: p is admitted if derived from fixedValue, or zeroGradient",
          'if(!isA<fixedValueFvPatchScalarField>(pp)&&pp.type()!="zeroGradient")'
          '{FatalErrorInFunction<<"momentumPressureCouplingblockCoupled:ponpatch"'),
-        ("R3 refused under segregated", "momentumPressureCouplingblockCoupled:R3isunstable"),
+        # S40.3 (RT03 C6): the sentinel. R3's own refusal under segregated went: no other coupling runs.
+        ("S40.3: the only coupling is blockCoupled; any other value or an absent key is refused",
+         'if(momentumPressureCoupling_!="blockCoupled"){FatalErrorInFunction'
+         '<<"phaseClotPropertieskey`momentumPressureCoupling`=\'"<<momentumPressureCoupling_'
+         '<<"\'isrefused:thesolverruns"<<"onlymomentumPressureCouplingblockCoupled,andanabsent"'
+         '<<"keyisrefusedtoo'),
         ("R3 boundary weights zeroed", "blockCoupled::r3ZeroBoundaryWeights(coef.bNu3w);"),
         ("F16: R3's diagonal in A_s of the face inverse, R3 only",
          'constvolScalarFieldDblkB("DblkB",VsEqn.A()+KdB+KresB+r3AsB);'),
         # S-01 (deletion build 2026-11-17, docket 20261116-2040-rest-tooling 13): the segregated corrector's lumen
         # overwrite `Vs_ = isSkel*Vs_ + (1.0 - isSkel)*U` went with it.
         ("the shipped isSkel expression is reused", "isSkelB"),
-        ("the s19BlockCoupled() predicate",
-         'boolFoam::solvers::phaseClotAxisymmetricFluid::s19BlockCoupled()const'
-         '{returnmomentumPressureCoupling_=="blockCoupled";}'),
         ("R3's weight is the elastic stress's own weight",
          'constvolScalarFieldwR3("wR3",skeletonStressWeight());'
          'constvolScalarFieldgDR3(sqr(1.0-Dg_)+etaRes_);'
@@ -901,8 +948,7 @@ def source_pins(src: str | None = None, ktext: str | None = None) -> list[str]:
          '"recognised:usepardisoorumfpack(S22section4)."'),
         ("S22: the value refusals", 'if(blockSolverThreads_<0)'),
         ("S22: the value refusals", '"usetrueorfalse(S22section4)."'),
-        ("S22: the three keys are refused outside blockCoupled",
-         'if(phaseClotProperties_.found(key)){FatalErrorInFunction<<"phaseClotPropertieskey`"<<key'),
+        # S40.3: "S22: the three keys are refused outside blockCoupled" went with that arm (no other coupling runs).
         # S30 section 2.8: the stencil and the pattern state are passed.
         ("S22: the dispatch",
          'if(pardisoB){blockCoupled::solveStep(bm,coef,nNonOrth,x0,blockPardiso_(),st,blockLsq_,blockPattern_);}'
@@ -929,7 +975,7 @@ def source_pins(src: str | None = None, ktext: str | None = None) -> list[str]:
          'if(pardisoB&&st.status!=blockCoupled::PardisoLU::statusOk){FatalErrorInFunction'),
         ("S22: the UMFPACK refusal is P2's, on the UMFPACK path", 'if(!pardisoB&&st.status!=UMFPACK_OK)'),
         ("S22: PHASE_CLOT_S19_CONFIG echoes the S22 keys",
-         '<<"blockLinearSolver="<<(s19BlockCoupled()?blockLinearSolver_:word("none"))'
+         '<<"blockLinearSolver="<<blockLinearSolver_'
          '<<"solverThreads="<<s22SolverThreads<<"solverThreadsSource="<<s22ThreadsSource.c_str()'
          '<<"mklMaxThreads="<<s22MklMaxThreads<<"blockSolverReproducible="'),
         ("S22: PHASE_CLOT_S19_CONFIG echoes the S22 keys",
@@ -963,6 +1009,8 @@ def source_pins(src: str | None = None, ktext: str | None = None) -> list[str]:
                  "correctPressureTwoVelocity();", "pimple.momentumPredictor()"):
         if gone in f:
             bad.append(f"deleted segregated call present: {gone}")
+    if "s19BlockCoupled" in f or "s19BlockCoupled" in hdr:
+        bad.append("solver pin missing: S40.3: no s19BlockCoupled() predicate")
     # S22 sections 2.3, 2.6: the kernel's MKL loading.
     k = KERNEL.read_text() if ktext is None else ktext
     kf = flat(k)

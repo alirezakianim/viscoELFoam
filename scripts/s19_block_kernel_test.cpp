@@ -463,6 +463,9 @@ static std::vector<LsqRow> stencil(const Mesh& m, const Coeffs& c)
 struct PlantLU
 {
     static const int statusOk = UMFPACK_OK;
+    // S40.2: the wrapped LU's stale-redo lines (the solver contract).
+    static constexpr double staleRedoLinRes = UmfpackLU::staleRedoLinRes;
+    static constexpr double staleRedoLinResScaled = UmfpackLU::staleRedoLinResScaled;
     UmfpackLU in;
     int mode = 0;
     bool always = false, kept = false, refineAll = false;
@@ -1681,7 +1684,7 @@ int main()
                     {
                         FaceForm F; r3FaceForm(mf, Lr, f, cI.nu3w[f], F);
                         for (std::size_t t = 0; t < F.cell.size(); ++t)
-                            if (!cI.isSkel[F.cell[t]] && (F.c0[t] != 0 || F.c1[t] != 0)) ++nR3;
+                            if (!cI.isSkel[F.cell[t]] && (F.coef[0][t] != 0 || F.coef[1][t] != 0)) ++nR3;
                     }
                 }
                 for (std::size_t b = 0; b < mf.bCell.size(); ++b)

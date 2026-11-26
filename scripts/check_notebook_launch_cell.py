@@ -16,7 +16,7 @@ A patch that matches nothing is an error (never a silently inert stub).
   python3 -B scripts/check_notebook_launch_cell.py [--notebook NB] [--repo R] [--repo-form DIR] [--keep]    exit 0 = every launch passes, 1 = a launch fails, 2 = environment error
   python3 -B scripts/check_notebook_launch_cell.py --self-test      a read of BATCH planted above `BATCH = n` -> the launch FAILS (NameError); a seeded launch run with no SEED_FROM -> the cell refuses;
                                                                      a cell that stops appending --seed-from -> the guard FAILS the launch; a notebook whose Popen line no longer matches -> refused;
-                                                                     and the live BATCH 97 launches 1-2 and BATCH 93 launch 1 PASS
+                                                                     and the live seeded batch's launches and BATCH 93 launch 1 PASS
 """
 from __future__ import annotations
 
@@ -251,21 +251,24 @@ def self_test(repo: Path) -> int:
         cell = cell2_source(NOTEBOOK)
         planted = td / "planted_solver.log"
         planted.write_text(planted_log())
-        pos = run_batch(ns, cell, 97, [1, 2], env, td, planted)
-        expect("BATCH 97 launches 1 and 2 (seeded chains: --seed-from present, no --restart-from) PASS", len(pos) == 2 and all(not r[2] for r in pos), str(pos))
+        seeded = {b: sorted(l) for b, l in ns["SEED_LAUNCHES"].items()}      # the pending seeded batch comes from the notebook: a literal here went stale when its batch retired
+        assert len(seeded) == 1, f"self-test: expected ONE pending seeded batch in SEED_LAUNCHES, got {seeded}"
+        (SB, SL), = seeded.items()
+        pos = run_batch(ns, cell, SB, SL, env, td, planted)
+        expect(f"BATCH {SB} launches {SL} (seeded: --seed-from present, no --restart-from) PASS", len(pos) == len(SL) and all(not r[2] for r in pos), str(pos))
         p93 = run_batch(ns, cell, 93, [1], env, td, planted)
         expect("BATCH 93 launch 1 PASSES", all(not r[2] for r in p93), str(p93))
         bad = cell_order.plant_oi142(cell)
         expect("the OI-142 plant changed the cell", bad != cell)
-        r = run_batch(ns, bad, 97, [1], env, td, planted)[0]
+        r = run_batch(ns, bad, SB, SL[:1], env, td, planted)[0]
         expect("OI-142 planted above `BATCH = n`: launch 1 FAILS with the NameError", r[2] and "NameError" in r[2][0] and "BATCH" in r[2][0], str(r))
-        r = run_batch(ns, cell, 97, [1], env, td, planted, seed_override="")[0]
-        expect("BATCH 97 launch 1 with no SEED_FROM: the cell STOPS with launch_plan's refusal", r[2] and "needs EXACTLY ONE of SEED_FROM" in r[2][0], str(r))
+        r = run_batch(ns, cell, SB, SL[:1], env, td, planted, seed_override="")[0]
+        expect(f"BATCH {SB} launch {SL[0]} with no SEED_FROM: the cell STOPS with launch_plan's refusal", r[2] and "SEED_FROM" in r[2][0] and "ValueError" in r[2][0], str(r))
         assert cell.count(SEED_ASSEMBLY) == 1, "self-test: the cell no longer appends --seed-from as SEED_ASSEMBLY, once"
-        r = run_batch(ns, cell.replace(SEED_ASSEMBLY, "[]"), 97, [1], env, td, planted)[0]
+        r = run_batch(ns, cell.replace(SEED_ASSEMBLY, "[]"), SB, SL[:1], env, td, planted)[0]
         expect("a cell that stops appending --seed-from: the launch FAILS (--seed-from absent)", r[2] and "--seed-from absent" in r[2][0], str(r))
         try:
-            run_batch(ns, cell.replace(POPEN, "pass"), 97, [1], env, td, planted)
+            run_batch(ns, cell.replace(POPEN, "pass"), SB, SL[:1], env, td, planted)
             expect("a cell without the Popen line is refused by the guard", False, "no EnvError")
         except EnvError as e:
             expect("a cell without the Popen line is refused by the guard", "Popen" in str(e), str(e))

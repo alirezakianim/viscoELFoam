@@ -510,9 +510,12 @@ SOLVER_LIBRARIES = {
     # digest-432d150d213f), the binary BATCH 94 ran. Like s26 it READS timeScale, the LT keys and beAccuracyEpsilon (it is in none of the three unread tables) and IS the S23 build. It is NOT the "baseline" library,
     # which is release-e2a57db1 and predates S25: reusing that name would put the S37 control under refusals that are true only of the older binary.
     "s36": ("PHASE_CLOT_S36_LIBBIN", "S36 reference (release-ee3551ab)", "S37 design rev. 2 section 7, BATCH 95 shipped arms"),
+    # S40 gate G40-6 (BATCH 98; design 2026-11-26-S40-cleanup-toward-3d.md Amendment 1): the reference arm is release ce33af99 (tag digest-2d2108224161), the build BATCH 97 ran and the one S40 is compared against digit
+    # for digit. It READS timeScale, the LT keys and beAccuracyEpsilon and IS the S23 build, like s26 and s36; a NEW name, because s36 is release ee3551ab (the older binary).
+    "s37": ("PHASE_CLOT_S37_LIBBIN", "S37 reference (release-ce33af99)", "S40 design Amendment 1, BATCH 98 reference children S40_REF_A and S40_REF_B"),
 }
 # The libraries that run the S23 build's physics (the S23 refusals apply to a child pinned to one of these as to an unpinned child).
-S23_BUILD_LIBRARIES = (None, "baseline", "s26", "s36")
+S23_BUILD_LIBRARIES = (None, "baseline", "s26", "s36", "s37")
 SOLVER_LIBRARY_FILE = "libphaseClotAxisymmetricFluid.so"
 
 
@@ -1958,6 +1961,7 @@ FIXED_DT_READER_PRICE_RUN = "20261120-205355"   # the returned run whose FD_W wr
 ADAPTIVE_DT_MIN_STEPS = 300                # G9 / G10 read the median dt over steps 200-300 of the restart
 ADAPTIVE_DT_WALL_MAX_H = 2.0               # 300 steps: 1.31 h at the brief's 15.7 s a step, 2.6 h at the 31 s of a write every step (the cap is the 15.7 s rate with a 1.5x margin)
 ADAPTIVE_DT_LIBRARIES = ("s36",)           # the one library an adaptive_dt (or S37 start) child may name
+GATE_LIBRARIES = ("s37",)                  # S40 G40-6 (BATCH 98): the libraries a cold-start step-count child (stop_after_step, no restart key) of a wide series may name besides ADAPTIVE_DT_LIBRARIES
 RESTART_KINDS = {"step_halved": {"keys": ("max_co", "max_delta_t_s", "be_accuracy_epsilon"), "wall_budget_max_h": 1.5},
                  "fixed_dt": {"keys": (FIXED_DT_KEY, "restart_price", "child_cap_gib"), "wall_budget_max_h": FIXED_DT_WARMUP_WALL_MAX_H},
                  "adaptive_dt": {"keys": (FIXED_DT_KEY, "restart_price", "child_cap_gib", "solver_library"), "wall_budget_max_h": ADAPTIVE_DT_WALL_MAX_H},      # the last two are output-pricing keys, not physics: the series' 3.0 GiB child cap applies
@@ -3736,7 +3740,7 @@ def y_wide_child_refusal(child: dict, series: dict) -> None:
     reader = is_fixed_dt_reader(child)      # a fixed_dt reading child: a sibling restart with a full write every step (fixed_dt_refusal has already held its keys)
     for key in ("wall_shear_rate_1_s", "mean_velocity_m_s", "frame_interval_s", "frame_fields", "s26_smoke_arm", S26_CHECK_KEY, S26_INJECT_KEY,
                 "write_every_step", "restart_from_child", "restart_index", "solver_library"):
-        if key in child and not (reader and key in FIXED_DT_READER_OWN_KEYS) and not (key == "solver_library" and child[key] in ADAPTIVE_DT_LIBRARIES and "stop_after_step" in child and not reader):
+        if key in child and not (reader and key in FIXED_DT_READER_OWN_KEYS) and not (key == "solver_library" and child[key] in ADAPTIVE_DT_LIBRARIES + GATE_LIBRARIES and "stop_after_step" in child and not reader):
             raise ValueError(f"{cid}: {key} is not a wide-series key (the drive is the child's inlet_pressure_m2_s2, the schedule is its write_schedule; the live S26.1 build runs it); "
                              f"here it would be silently inert or would override the pre-registration")
     p_in = child.get("inlet_pressure_m2_s2")
@@ -7379,7 +7383,11 @@ def main() -> int:
     'CTRL36': 23,
     'MCU_STEADY': 1,
     'MCU_GATE': 2,
-    'MCU_S29': 3}
+    'MCU_S29': 3,
+    # S40 gate batch (BATCH 98, design 2026-11-26-S40 Amendment 1): ONE launch, the two reference children first, then the S40 build; the matrix order must equal the notebook's session order.
+    'S40_REF_A': 10,
+    'S40_REF_B': 11,
+    'S40_NEW': 12}
     # S17 (design section 6): the mechanical control check, before anything
     # is ordered for launch. The controls-entry half runs for every pair; the
     # child.json half for the pairs whose control is built in this run

@@ -263,7 +263,7 @@ def files():
 def cases_mut(f):
     j = json.loads(f["J"])
     for ch in j["children"]:
-        if (ch.get("child_id") or ch.get("id")) == "MCA_W86":
+        if (ch.get("child_id") or ch.get("id")) == "S40_NEW":
             ch.pop("time_scale")
     return {**f, "J": json.dumps(j)}
 

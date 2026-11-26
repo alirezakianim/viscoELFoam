@@ -1236,9 +1236,9 @@ class phaseClotAxisymmetricFluid
         //  solve or dt reads it. Needs networkRupture fibreRelease; serial.
         Switch projSiteLog_;
         //  S19 (research/designs/2026-10-03-S19-block-coupled-step.md rev. 4,
-        //  APPROVED 2026-10-04): momentumPressureCoupling "segregated" (the
-        //  shipped predictors and correctors, the default) or "blockCoupled"
-        //  (one direct UMFPACK solve per step for Ux, Uy, Vsx, Vsy, p;
+        //  APPROVED 2026-10-04): momentumPressureCoupling "blockCoupled", the
+        //  only value (S40.3: any other value or an absent key is refused)
+        //  (one direct solve per step for Ux, Uy, Vsx, Vsy, p;
         //  free clots, two-velocity eulerianSolid releasedCarrier material
         //  implicitTangent, serial). networkViscosity "none" (default) or
         //  "kelvinVoigt" (R3, section 12; blockCoupled only), with
@@ -3272,9 +3272,6 @@ class phaseClotAxisymmetricFluid
     void reportLoadRatio() const;
 
         //- Assemble and write the skeleton momentum residual. Diagnostic only.
-
-        //- S19: true under momentumPressureCoupling blockCoupled.
-        bool s19BlockCoupled() const;
 
         //- S19: the block-coupled step, replacing the predictors and the
         //  PIMPLE correctors under blockCoupled (design section 2).

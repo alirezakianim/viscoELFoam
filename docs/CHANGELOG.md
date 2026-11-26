@@ -3,6 +3,39 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 139dcb52 (2026-11-26): the coupled kernel written over a component count; a digit-for-digit check of the build (BATCH 98)
+
+### Solver
+
+- No change in results is intended. This release prepares a later 3-D
+  solver without building any of it.
+- `blockCoupledKernel.H` is written over a compile-time component count
+  (`nComp`, 2 today) instead of naming x and y. The caller is unchanged. The
+  closed-form 2 x 2 least-squares inverse stays as the 2-component version;
+  a 3-component one is not written yet.
+- The seven things the coupled step needs from a linear solver are stated
+  once, in the kernel header, so that an iterative solver can be added later
+  without touching the row assembly. The two thresholds that trigger a
+  re-factorisation are constants of each solver class.
+- The leftover branches of `momentumPressureCoupling` are removed. The key
+  stays, only `blockCoupled` is accepted, and a missing key is refused. Every
+  log line is unchanged.
+
+### Cases and tools
+
+- **BATCH 98, a check of this build.** Three short cases start from the same
+  seed and run 60 steps each in one session: two on the solver of release
+  ce33af99 (built from its tag as a reference library) and one on this build.
+  The solver logs are then compared at every step: the 17-digit maxima of
+  the fluid velocity, the clot velocity and the pressure, and two further
+  logged quantities. The two reference runs must agree with each other first;
+  then this build must agree with them digit for digit. Until that passes,
+  results from this build should not be used.
+- The two smaller-clot cases of BATCH 97 have run and moved to the archive
+  file.
+- The notebook check that executes the launch cell now takes the pending
+  batch from the notebook itself.
+
 ## Release ce33af99 (2026-11-25): only the cases still to launch are built and checked; a narrower clot at the fork (BATCH 97)
 
 ### Solver

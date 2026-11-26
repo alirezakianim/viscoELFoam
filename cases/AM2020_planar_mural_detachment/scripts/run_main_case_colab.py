@@ -770,7 +770,7 @@ def s25_cbwr_refusal(pin: str, probe: dict):
 # it prepends the directory to LD_LIBRARY_PATH). name -> (the variable, the libbin
 # directory under /content, the label, the verdict when its build fails, the command-line
 # flag's attribute). BATCH 71 uses p2prime (tag digest-8497d46a7010); BATCH 72 uses s22
-# (tag digest-442b95afaec8); BATCH 85 uses s26 (tag digest-63ebce1105e6); BATCH 95 uses s36 (tag digest-432d150d213f).
+# (tag digest-442b95afaec8); BATCH 85 uses s26 (tag digest-63ebce1105e6); BATCH 95 uses s36 (tag digest-432d150d213f); BATCH 98 uses s37 (tag digest-2d2108224161).
 REFERENCE_LIBRARIES = {
     "p2prime": ("PHASE_CLOT_P2PRIME_LIBBIN", "p2prime_libbin", "P2-prime", "P2PRIME_COMPILE_FAILED",
                 "p2prime_solver"),
@@ -786,6 +786,10 @@ REFERENCE_LIBRARIES = {
     # (the S36 release, tag digest-432d150d213f), the binary BATCH 94 ran. Not the "baseline" library: that is release-e2a57db1, which predates S25.
     "s36": ("PHASE_CLOT_S36_LIBBIN", "s36_libbin", "S36 reference (release-ee3551ab)",
             "S36REF_COMPILE_FAILED", "s36_solver"),
+    # S40 gate G40-6 (BATCH 98; design 2026-11-26-S40-cleanup-toward-3d.md Amendment 1): the reference arm S40_REF_A / S40_REF_B runs release ce33af99 (tag digest-2d2108224161), the binary BATCH 97 ran;
+    # S40_NEW runs the package's own (live) solver. Built exactly as s36 was: only the clone's solver directory, into its own libbin.
+    "s37": ("PHASE_CLOT_S37_LIBBIN", "s37_libbin", "S37 reference (release-ce33af99)",
+            "S37REF_COMPILE_FAILED", "s37_solver"),
 }
 P2PRIME_LIB = "libphaseClotAxisymmetricFluid.so"   # the library file, the same for every reference
 
@@ -1067,6 +1071,15 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--s37-solver", default="",
+        help=(
+            "S40 gate G40-6 (BATCH 98) only: the clone of release ce33af99's (tag digest-2d2108224161) "
+            "user-applications/phaseClotAxisymmetricFluid directory, built into a separate FOAM_USER_LIBBIN "
+            "(s37_libbin) for the children that name solver_library s37 (S40_REF_A, S40_REF_B). "
+            "Empty (the default) builds nothing."
+        ),
+    )
+    parser.add_argument(
         "--mkl-threads", type=_non_negative_int, default=0,
         help=(
             "S25 (the 1-core batches): pin MKL_NUM_THREADS to this many solver threads whatever the "
@@ -1236,7 +1249,7 @@ def main() -> int:
         # Reference libraries (S22 arm A0: p2prime; S23 arm (1'): s22), only when the notebook
         # passes the clone. Each selected child's solver_library must have been passed, and no
         # library is built for nothing; both are refused here, before the first build.
-        reference_args = {"p2prime": args.p2prime_solver, "s22": args.s22_solver, "baseline": args.baseline_solver, "s26": args.s26_solver, "s36": args.s36_solver}
+        reference_args = {"p2prime": args.p2prime_solver, "s22": args.s22_solver, "baseline": args.baseline_solver, "s26": args.s26_solver, "s36": args.s36_solver, "s37": args.s37_solver}
         check_reference_libraries(
             reference_libraries_needed(
                 series_filter, PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment"
@@ -1253,7 +1266,7 @@ def main() -> int:
             except RuntimeError:
                 result["verdict"] = REFERENCE_LIBRARIES[_name][3]
                 raise
-            result[{"p2prime": "p2prime", "s22": "s22_reference", "baseline": "baseline_reference", "s26": "s26_reference", "s36": "s36_reference"}[_name]] = references[_name]
+            result[{"p2prime": "p2prime", "s22": "s22_reference", "baseline": "baseline_reference", "s26": "s26_reference", "s36": "s36_reference", "s37": "s37_reference"}[_name]] = references[_name]
         p2prime = references.get("p2prime")
 
         ignore = shutil.ignore_patterns(
@@ -1292,6 +1305,7 @@ def main() -> int:
             "baseline_reference": references.get("baseline"),
             "s26_reference": references.get("s26"),
             "s36_reference": references.get("s36"),
+            "s37_reference": references.get("s37"),
         }
         (artifact / "environment.json").write_text(
             json.dumps(environment, indent=2) + "\n"

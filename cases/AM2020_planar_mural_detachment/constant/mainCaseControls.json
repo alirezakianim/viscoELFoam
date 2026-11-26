@@ -245,7 +245,7 @@
    "_the_request": "The stiffer clot and the realistic Y, 2026-11-12 (docket research/investigations/20261112-0025-case-y-mca-stiff/ CASE_SPEC.md and DECISIONS.md: 'Realistic Y only', '29.3 kPa', 'Off-centre tip').",
    "_design": "research/designs/2026-11-12-case-y-mca-stiff-clot.md rev. 3 (sections 2-5); everything it does not list is design 2026-11-09-case-y-mm-clot.md with its Amendments 2.1-3.3",
    "_docket": "research/investigations/20261112-0025-case-y-mca-stiff/ (case-engineer 05 = the mesh, the series and its children)",
-   "children": 4,
+   "children": 5,
    "core_shell": false,
    "growth": false,
    "adjust_time_step": true,
@@ -571,7 +571,7 @@
   },
   {
   "series": "y_mca",
-  "child_id": "MCA_W86",
+  "child_id": "S40_REF_A",
   "adhesive_strength_pa": 0.468,
   "be_div_scheme": "Gauss upwind",
   "bond_hold_dilation": 4,
@@ -619,9 +619,11 @@
   "be_accuracy_epsilon": 0.01,
   "delta_t_s": 5e-06,
   "max_delta_t_s": 5e-05,
-  "end_time_s": 0.04845,
+  "end_time_s": 0.0242,
   "write_interval_s": 0.0242,
-  "wall_budget_h": 9.72,
+  "wall_budget_h": 0.5,
+  "stop_after_step": 60,
+  "solver_library": "s37",
   "clot_override": {
    "width_D0": 0.86,
    "length_D0": 2.6666666666666665
@@ -645,25 +647,23 @@
     ]
    ]
   },
-  "price_basis": {
-   "steps_upper": 8634,
-   "clock_stop_sets": 8
-  },
   "child_cap_gib": 4.4,
-  "role": "SMALLER-CLOT SERIES AT THE FORK, THE NARROWER-ONLY CHILD (series Y_MCA; design research/designs/2026-11-25-case-smaller-clot.md rev. 0, APPROVED 2026-11-25, DECISIONS D1 and D2 of docket research/investigations/20261125-1730-case-smaller-clot/): every key of MCA_TT_S36_R18 (run D, the sliding clot) but the clot's size: the same 8 mm length as D, 0.86 D0 wide: D -> W86 changes the width, the gap and the bypass at D's length. Front 1 D0 upstream of the apex tip as D (gap_D0 1.0, shift_D0 0.009228571429 D0), same mesh, drive, material, solver (the S37 build, no S39), seed (MCA_GATE) and write plan as D; wall budget 9.72 h and end time 48.45 ms as D, so the child costs at most one D. The question: does a clot with a wider gap to the wall hold at the fork, or move as D does (3.4 um in 24.2-46.2 ms)? It can say held / as D / faster / in between for THIS clot; it cannot say why D moves.",
-  "expectation": "## 5. Pre-registration (rev. 1: read at the child's last frame, against D at the same frame)\nMeasures (docket 20261125-1510 reports 01, 03, 06; reader `probes/06_refnum.py` of docket 20261125-1730): body = cells with clot indicator >= 0.5, weighted by clot content; V = body content-weighted Vs.x; s = body-centroid travel since 24.2 ms; R = V(T_end)/V(24.2); u1 = mean body speed over 24.2-35.2 ms; u2 = mean body speed over 35.2 ms to T_end; A_tip = content-weighted clot area past the tip plane x = 36.25 um (indicator x cell area over body cells; absolute um^2, not a share of the body: 04 E2); D's A_tip at 24.2 ms is 45.1 um^2, and what is compared is the GROWTH of A_tip since 24.2 ms, so a clot that starts with more or less of itself past the tip is not scored on that offset (red team 19 W5). Lodging time t_L = first frame with the body front at x >= 36.25 um (D: the 8.8 ms frame).\nT_end = the child's last 1.1 ms frame, at most 46.2 ms. D wrote its 46.2 ms frame 44 s before its clock stop, so a child may end one or two frames earlier; every threshold below is a fraction of D's own value at the SAME T_end (subscript D), measured from D's frames (report 14 of docket 20261125-1730):\n| T_end ms | s_D um | V_D um/ms | R_D | A_tip,D um^2 | growth of A_tip,D since 24.2 ms um^2 |\n|---|---|---|---|---|---|\n| 40.7 | 2.163 | 0.2069 | 1.924 | 96.3 | 51.2 |\n| 41.8 | 2.390 | 0.2160 | 2.009 | 103.0 | 57.9 |\n| 42.9 | 2.626 | 0.2241 | 2.084 | 109.7 | 64.6 |\n| 44.0 | 2.888 | 0.2405 | 2.237 | 117.8 | 72.7 |\n| 45.1 | 3.143 | 0.2372 | 2.206 | 126.9 | 81.8 |\n| 46.2 | 3.418 | 0.2469 | 2.296 | 134.6 | 89.5 |\nReplica spread between D, CTRL37 and CTRL36 at these frames (report 14): s 0.8-1.4 %, V and R 1.6-3.8 %, A_tip 0.6-1.7 %. The class boundaries (25 % in s, 35 % in R, a factor 2 in the growth of A_tip) are at least 6 times that.\n| outcome (classes are exclusive; checked in this order) | numbers (all must hold) |\n|---|---|\n| NOT READABLE: FATAL | FatalError, or any end that is neither the clock stop nor endTime, in the last session of the chain (a session Colab dropped and that was restarted is not an end; frames from a session restarted after a clock stop are not read) |\n| NOT READABLE: LATE | t_L is later than the 11.0 ms frame (no lodging, or a lodging so late that the budget ends the run before the window) |\n| NOT READABLE: DAUGHTER | > 50 % of the body content (indicator x area over all body cells) lies past the tip plane in one daughter at any frame before 24.2 ms |\n| NOT READABLE: BUDGET | T_end is earlier than the 40.7 ms frame |\n| HELD | s <= 0.25 x s_D; and V(T_end) <= 0.1 x V_D or R <= 0.5; and, only when the travel over 24.2-35.2 ms is >= 0.2 um, u2 <= 0.3 x u1 |\n| FASTER THAN D | s > 1.25 x s_D, or A_tip(T_end) - A_tip(24.2) > 2 x (A_tip,D(T_end) - 45.1 um^2) |\n| AS D | 0.75 x s_D <= s <= 1.25 x s_D and R >= 0.65 x R_D |\n| IN BETWEEN | anything else: read only as \"not held\" (B_TV2 sits here) |\n- At T_end = 46.2 ms: HELD s <= 0.85 um, FASTER s > 4.27 um or a growth of A_tip above 179 um^2, AS D 2.56 <= s <= 4.27 um and R >= 1.49 (0.65 x 2.296).\n- The 0.1 x V_D and 0.2 um in HELD keep a clot near rest from failing on a ratio of two small numbers (red team 13 C4). They are chosen above the replica spread; no held run exists to measure them on.\n- Reported beside every outcome: T_end, t_L, s scaled by body area, the gap and wall-row indicator measured from the child's own t = 0 field, the KV power split by wall distance (OI-145), where the damage sits, PHASE_CLOT_LAMBDA (the load ratio, AGENTS.md).\n- **What a FAILING run looks like for the idea \"a better-resolved gap stops the slide\":** any outcome but HELD. Then the gap resolution reachable on this mesh is not what makes D move.\n- **What HELD would mean:** this clot holds; it does NOT show D's slide is numerical (section 1).\n- **Cost (DECISIONS D1, R5):** one session of 9.72 h per child, as D ran. The notebook's restart of a later session exists only to recover a session Colab dropped (it then adds its wall time up to the drop); a child that stopped on its clock budget is NOT restarted (that would cost more than D).",
-  "_what_a_failing_run_looks_like": "**A FAILING run or card (the build or the card is wrong; a violation here is not a result):**\n- clot at t = 0: the generated 0/C field holds 16,920 clot cells (indicator >= 0.5), or the gap rows (q > 0.5 between the clot's 0.5 contour and the wall, upper / lower) are not 6 / 8, or the wall-row indicator is not about 0.103 / 0.053 (design sections 2-3; D's are 18,010 cells, 3 / 5 rows, 0.280 / 0.159): any one off by more than 2 % means the generator did not draw this clot;\n- W1 banner: G 31.091623850730134, E1 62.18324770146027, E2 37.13126112748116 Pa sim (36.5 kPa) on `PHASE_CLOT_S25_CONFIG ltE1 ltE2` and `PHASE_CLOT_LAMBDA G=`, as D;\n- W2 rule: a stretch event with lambdaTotal below this child's rupture stretch 1.80 (one event is a FAIL);\n- W3 seed: `log.mmStart` U and p sha256 other than D's (MCA_GATE's last state, the OLD gate tarball, run 20261112-121136);\n- the solver is not the S37 build of release 93bfa33a, or a FatalError, or the run ends before 40 ms (section 5: NOT READABLE, not a result);\n- a log that stops at the 9.72 h clock before 46.2 ms is NOT a build failure (D stopped near 46.4 ms at the same budget): it is read at the frames it wrote.\n**What a FAILING run looks like for the idea 'a better-resolved gap stops the slide':** any outcome but HELD (design section 5): then the gap resolution reachable on this mesh is not what makes D move.",
+  "role": "S40 GATE G40-6 (BATCH 98; design research/designs/2026-11-26-S40-cleanup-toward-3d.md Amendment 1, APPROVED 2026-11-26, DECISIONS D2 of docket research/investigations/20261126-1104-s40-cleanup-toward-3d/): THE THREE CHILDREN OF THE DIGIT GATE, ONE 1-core runtime, run in the order S40_REF_A, S40_REF_B, S40_NEW; each is every key of MCA_W86 (clot 0.86 D0 x 8 mm, the MCA_GATE seed, the drive) but the run control: a SEEDED COLD start that stops after 100 steps (stop_after_step) with a 0.5 h backstop. S40_REF_A and S40_REF_B run the pinned release ce33af99 solver (solver_library s37, tag digest-2d2108224161), the same binary twice; S40_NEW runs the live build of this package (the S40 release's solver, no solver_library). REF_A against REF_B is the instrument check; S40_NEW against REF_A is the gate (scripts/s40_digit_gate.py reads the three logs). The three children differ in the child id and, for the two references, the library key; this text is the same in all three.",
+  "expectation": "- **The run:** ONE runtime, one thread, three short children that each start cold from the MCA_GATE seed (the gate tarball of run 20261112-121136, as run D and MCA_W86 did) with MCA_W86's clot (0.86 D0 x 8 mm; it has clot content in the wall row from t = 0), 60 steps each: `S40_REF_A` and `S40_REF_B` on the pinned ce33af99 solver (the reference library), `S40_NEW` on the S40 build.\n- **Instrument check first:** REF_A against REF_B, the same binary run twice: all compared digits identical on all 60 steps. If they are not, the gate is NOT READ (the instrument is not deterministic in that session) and nothing is concluded about S40.\n- **PASS:** S40_NEW against S40_REF_A: identical 17-digit `uMax`, `vsMax`, `pMax`, and `r3Power`, `r3Max`, on all 60 steps; with the precondition of section 4 (solverThreads 1, the same mklVersion, blockSolverReproducible true, the same CPU identity) read from all three children.\n- **A FAILING run:** any digit of S40_NEW differing from S40_REF_A at any step while REF_A equals REF_B. Then S40 is not neutral on the production compiler and its build carries no result until the step is explained.\n- **Why 60 steps and three children:** a swapped component or a reordered sum shows at the first step it is reached; 60 steps of a clot in transit reach the same kernel rows as 200. Sixty and not 100 (changed by the CE after verification 10, before the release): a child stopped by its step count carries a 0.5 h backstop budget (1800 s), and a step has cost 15 to 23 s on different Colab CPUs, so 100 steps could be cut short (2,320 s on the slowest) and the gate would then not be read; 60 steps cannot (1,392 s). The second reference child makes a FAIL readable (it separates \"S40 changed a digit\" from \"this session is not reproducible\"); the red team's evidence of reproducibility was for a restart pair, not for a cold start from the seed.\n- **What it does not reach:** the lodged, deformed clot (after 8.8 ms, about 740 steps). The local gates G40-1 and G40-2 carry the band, ramp and boundary rows.\n- **Cost:** 3 x 60 steps at about 15-23 s a step, plus building two solvers and seeding: about 1 Colab hour, one session.\n- **Build list changes:** no restart child and no restart tests (OI-147 stays open); the reference library for ce33af99 stays in the list; MCA_W86 and MCA_W86_R retire; the gate batch has ONE launch with the three children.",
+  "_what_a_failing_run_looks_like": "**A FAILING run or card (the build or the session is wrong; read with scripts/s40_digit_gate.py on the three logs):**\n- REF_A and REF_B differ in ANY compared digit (uMax, vsMax, pMax, r3Power, r3Max as printed) at ANY of the 100 steps: the instrument is not deterministic in that session, the gate is NOT READ and nothing is concluded about S40;\n- the solver of a REF child is not release ce33af99: no `s37_reference` in environment.json, or no child.env / the library of the s37_libbin directory in its log; the solver of S40_NEW is not the S40 release's;\n- fewer than 100 `PHASE_CLOT_S19 ... step=N` lines in a child's log.phaseClotAxisymmetricFluid (the 0.5 h clock stop, 1800 s, came before step 100: the real MCA_W86 log reaches its 100th ExecutionTime line at ClockTime 1476 s): the gate is NOT READ, not failed;\n- a `PHASE_CLOT_S19_CONFIG` line with solverThreads other than 1, blockSolverReproducible not true, an mklVersion or cpuModel that differs between the three children: the gate is NOT READ (a session that landed on another CPU is rerun, in one session if it keeps happening);\n- W3 seed: `log.mmStart` U or p sha256 other than MCA_W86's (e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2 and 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947: MCA_GATE's last state, the OLD gate tarball, run 20261112-121136), or clot cells (c < 0) other than 16,920;\n- a FatalError, or a stop that is not the step watcher's (log.stepWatcher, `stopAtFile ... stopping now after writing`).\n**What the gate does NOT reach:** the lodged, deformed clot (after 8.8 ms, about 740 steps); the local gates G40-1 and G40-2 carry the band, ramp and boundary rows.",
   "_every_number_and_its_source": {
-   "inherited": "Every key is MCA_TT_S36_R18's (run D, run 20261120-205849) except: child_id, clot_override, clot_length_phys_m, role, expectation, _what_a_failing_run_looks_like and this key (design section 3: 'every key of D inherited except the clot block').",
-   "clot_override": "width_D0 0.86 = 50.17 um sim = 2.58 mm physical (design section 3; numerics report 01 section 3: gap 3.55 / 4.62 um = 6.1 / 7.9 cells, 3.87 um over the daughter width 0.7937 D0); length_D0 2.6666666666666665 = D's 2.6666666666666665 (8 mm / 3 mm, the Riedel length of controls y_mm.units.clot_length_phys_m). gap_D0, shift_D0, anchors and shape are the series' (create_cases.y_mm_lt_clot_refusal admits exactly width_D0 and length_D0).",
-   "clot_length_phys_m": "0.008 m = length_D0 x D0_phys_m 0.003 (create_cases.y_mm_lt_clot_refusal pins them to 1e-9, as y_mm_series_refusal pins the series' 8 mm).",
-   "wall_budget_h, end_time_s": "9.72 h and 0.04845 s as D (design sections 3-4: a child cannot cost more than D; it can only end earlier in simulated time).",
-   "launch": "One 1-core session of its own, SEEDED from MCA_GATE (mm_seed_child) as D; the notebook batch entry is a separate step of the build."
+   "inherited": "Every key is MCA_W86's (the BATCH 97 child, release ce33af99) except: child_id, end_time_s, wall_budget_h, stop_after_step, price_basis (removed: a step-count child has none), solver_library (REF children only), role, expectation, _what_a_failing_run_looks_like and this key (design Amendment 1: 'MCA_W86's clot ... 100 steps each').",
+   "stop_after_step": "100 = design Amendment 1 ('100 steps each'; create_cases.wide_schedule_refusal: an integer >= 1; the step watcher stops the run after step 100, as START_B's 60 produced exactly 60 PHASE_CLOT_S19 lines in run 20261124-163835).",
+   "wall_budget_h": "0.5 h = the generator's dry-run maximum (S25_RT1_WALL_BUDGET_MAX_H): the clock stop, 1800 s. 100 steps take 1476 s of ClockTime on this clot cold-started from this seed (the 100th `ExecutionTime` line of runs/MCA_W86/log.phaseClotAxisymmetricFluid, run 20261126-054415); 14.5 s a step, 22 s of setup; margin 324 s (22 %). Three children: 1.5 h of backstop.",
+   "end_time_s, write_interval_s": "0.0242 s = START_B's backstop (a dry-run child's end time must lie below the series' 0.04845 s); step 100 of W86 is at t = 0.00132 s (`Time = 0.001320350087s`, the 100th `Time =` line), so the end time is never reached.",
+   "clot_override, clot_length_phys_m, mm_seed_child, write_schedule, material and drive keys": "as MCA_W86 (design Amendment 1: 'MCA_W86's clot (0.86 D0 x 8 mm)'; the seed is MCA_GATE's, the gate tarball of run 20261112-121136).",
+   "launch": "ONE 1-core runtime holds S40_REF_A, S40_REF_B, S40_NEW in this order, each a SEEDED cold start (SEED_FROM = the gate tarball; no restart); the notebook entry is BATCHES[98] / LAUNCHES[98].",
+   "solver_library": "s37 = release ce33af99 (tag digest-2d2108224161, repo digest 2d2108224161f0a9febf5e5a084387c8edb7e8c5fc3e4aac3646d51673e70427; RESEARCH_STATE stage 7.169): create_cases.SOLVER_LIBRARIES['s37'], run_main_case_colab.REFERENCE_LIBRARIES['s37'], notebook S37REF_TAG / S37REF_REPO_DIGEST."
   }
   },
   {
   "series": "y_mca",
-  "child_id": "MCA_W86_R",
+  "child_id": "S40_REF_B",
   "adhesive_strength_pa": 0.468,
   "be_div_scheme": "Gauss upwind",
   "bond_hold_dilation": 4,
@@ -711,14 +711,16 @@
   "be_accuracy_epsilon": 0.01,
   "delta_t_s": 5e-06,
   "max_delta_t_s": 5e-05,
-  "end_time_s": 0.04845,
+  "end_time_s": 0.0242,
   "write_interval_s": 0.0242,
-  "wall_budget_h": 9.72,
+  "wall_budget_h": 0.5,
+  "stop_after_step": 60,
+  "solver_library": "s37",
   "clot_override": {
    "width_D0": 0.86,
-   "length_D0": 1.72
+   "length_D0": 2.6666666666666665
   },
-  "clot_length_phys_m": 0.00516,
+  "clot_length_phys_m": 0.008,
   "mm_role": "lt",
   "mm_seed_child": "MCA_GATE",
   "write_schedule": {
@@ -737,20 +739,108 @@
     ]
    ]
   },
-  "price_basis": {
-   "steps_upper": 8634,
-   "clock_stop_sets": 8
+  "child_cap_gib": 4.4,
+  "role": "S40 GATE G40-6 (BATCH 98; design research/designs/2026-11-26-S40-cleanup-toward-3d.md Amendment 1, APPROVED 2026-11-26, DECISIONS D2 of docket research/investigations/20261126-1104-s40-cleanup-toward-3d/): THE THREE CHILDREN OF THE DIGIT GATE, ONE 1-core runtime, run in the order S40_REF_A, S40_REF_B, S40_NEW; each is every key of MCA_W86 (clot 0.86 D0 x 8 mm, the MCA_GATE seed, the drive) but the run control: a SEEDED COLD start that stops after 100 steps (stop_after_step) with a 0.5 h backstop. S40_REF_A and S40_REF_B run the pinned release ce33af99 solver (solver_library s37, tag digest-2d2108224161), the same binary twice; S40_NEW runs the live build of this package (the S40 release's solver, no solver_library). REF_A against REF_B is the instrument check; S40_NEW against REF_A is the gate (scripts/s40_digit_gate.py reads the three logs). The three children differ in the child id and, for the two references, the library key; this text is the same in all three.",
+  "expectation": "- **The run:** ONE runtime, one thread, three short children that each start cold from the MCA_GATE seed (the gate tarball of run 20261112-121136, as run D and MCA_W86 did) with MCA_W86's clot (0.86 D0 x 8 mm; it has clot content in the wall row from t = 0), 60 steps each: `S40_REF_A` and `S40_REF_B` on the pinned ce33af99 solver (the reference library), `S40_NEW` on the S40 build.\n- **Instrument check first:** REF_A against REF_B, the same binary run twice: all compared digits identical on all 60 steps. If they are not, the gate is NOT READ (the instrument is not deterministic in that session) and nothing is concluded about S40.\n- **PASS:** S40_NEW against S40_REF_A: identical 17-digit `uMax`, `vsMax`, `pMax`, and `r3Power`, `r3Max`, on all 60 steps; with the precondition of section 4 (solverThreads 1, the same mklVersion, blockSolverReproducible true, the same CPU identity) read from all three children.\n- **A FAILING run:** any digit of S40_NEW differing from S40_REF_A at any step while REF_A equals REF_B. Then S40 is not neutral on the production compiler and its build carries no result until the step is explained.\n- **Why 60 steps and three children:** a swapped component or a reordered sum shows at the first step it is reached; 60 steps of a clot in transit reach the same kernel rows as 200. Sixty and not 100 (changed by the CE after verification 10, before the release): a child stopped by its step count carries a 0.5 h backstop budget (1800 s), and a step has cost 15 to 23 s on different Colab CPUs, so 100 steps could be cut short (2,320 s on the slowest) and the gate would then not be read; 60 steps cannot (1,392 s). The second reference child makes a FAIL readable (it separates \"S40 changed a digit\" from \"this session is not reproducible\"); the red team's evidence of reproducibility was for a restart pair, not for a cold start from the seed.\n- **What it does not reach:** the lodged, deformed clot (after 8.8 ms, about 740 steps). The local gates G40-1 and G40-2 carry the band, ramp and boundary rows.\n- **Cost:** 3 x 60 steps at about 15-23 s a step, plus building two solvers and seeding: about 1 Colab hour, one session.\n- **Build list changes:** no restart child and no restart tests (OI-147 stays open); the reference library for ce33af99 stays in the list; MCA_W86 and MCA_W86_R retire; the gate batch has ONE launch with the three children.",
+  "_what_a_failing_run_looks_like": "**A FAILING run or card (the build or the session is wrong; read with scripts/s40_digit_gate.py on the three logs):**\n- REF_B differs from REF_A in any compared digit at any step (the instrument check fails: NOT READ);\n- the solver of a REF child is not release ce33af99: no `s37_reference` in environment.json, or no child.env / the library of the s37_libbin directory in its log; the solver of S40_NEW is not the S40 release's;\n- fewer than 100 `PHASE_CLOT_S19 ... step=N` lines in a child's log.phaseClotAxisymmetricFluid (the 0.5 h clock stop, 1800 s, came before step 100: the real MCA_W86 log reaches its 100th ExecutionTime line at ClockTime 1476 s): the gate is NOT READ, not failed;\n- a `PHASE_CLOT_S19_CONFIG` line with solverThreads other than 1, blockSolverReproducible not true, an mklVersion or cpuModel that differs between the three children: the gate is NOT READ (a session that landed on another CPU is rerun, in one session if it keeps happening);\n- W3 seed: `log.mmStart` U or p sha256 other than MCA_W86's (e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2 and 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947: MCA_GATE's last state, the OLD gate tarball, run 20261112-121136), or clot cells (c < 0) other than 16,920;\n- a FatalError, or a stop that is not the step watcher's (log.stepWatcher, `stopAtFile ... stopping now after writing`).\n**What the gate does NOT reach:** the lodged, deformed clot (after 8.8 ms, about 740 steps); the local gates G40-1 and G40-2 carry the band, ramp and boundary rows.",
+  "_every_number_and_its_source": {
+   "inherited": "Every key is MCA_W86's (the BATCH 97 child, release ce33af99) except: child_id, end_time_s, wall_budget_h, stop_after_step, price_basis (removed: a step-count child has none), solver_library (REF children only), role, expectation, _what_a_failing_run_looks_like and this key (design Amendment 1: 'MCA_W86's clot ... 100 steps each').",
+   "stop_after_step": "100 = design Amendment 1 ('100 steps each'; create_cases.wide_schedule_refusal: an integer >= 1; the step watcher stops the run after step 100, as START_B's 60 produced exactly 60 PHASE_CLOT_S19 lines in run 20261124-163835).",
+   "wall_budget_h": "0.5 h = the generator's dry-run maximum (S25_RT1_WALL_BUDGET_MAX_H): the clock stop, 1800 s. 100 steps take 1476 s of ClockTime on this clot cold-started from this seed (the 100th `ExecutionTime` line of runs/MCA_W86/log.phaseClotAxisymmetricFluid, run 20261126-054415); 14.5 s a step, 22 s of setup; margin 324 s (22 %). Three children: 1.5 h of backstop.",
+   "end_time_s, write_interval_s": "0.0242 s = START_B's backstop (a dry-run child's end time must lie below the series' 0.04845 s); step 100 of W86 is at t = 0.00132 s (`Time = 0.001320350087s`, the 100th `Time =` line), so the end time is never reached.",
+   "clot_override, clot_length_phys_m, mm_seed_child, write_schedule, material and drive keys": "as MCA_W86 (design Amendment 1: 'MCA_W86's clot (0.86 D0 x 8 mm)'; the seed is MCA_GATE's, the gate tarball of run 20261112-121136).",
+   "launch": "ONE 1-core runtime holds S40_REF_A, S40_REF_B, S40_NEW in this order, each a SEEDED cold start (SEED_FROM = the gate tarball; no restart); the notebook entry is BATCHES[98] / LAUNCHES[98].",
+   "solver_library": "s37 = release ce33af99 (tag digest-2d2108224161, repo digest 2d2108224161f0a9febf5e5a084387c8edb7e8c5fc3e4aac3646d51673e70427; RESEARCH_STATE stage 7.169): create_cases.SOLVER_LIBRARIES['s37'], run_main_case_colab.REFERENCE_LIBRARIES['s37'], notebook S37REF_TAG / S37REF_REPO_DIGEST."
+  }
+  },
+  {
+  "series": "y_mca",
+  "child_id": "S40_NEW",
+  "adhesive_strength_pa": 0.468,
+  "be_div_scheme": "Gauss upwind",
+  "bond_hold_dilation": 4,
+  "bond_hold_penalty": 10000000.0,
+  "clot_erosion_rate": 0.0,
+  "platelet_bind_rate": 5.04,
+  "platelet_diffusivity": 0.0,
+  "platelet_inlet_density_m3": 0.0,
+  "platelet_number_density_m3": 250000000000000.0,
+  "platelet_yield_m3": 4.6296e-17,
+  "release_support_limit": 0.5,
+  "residual_chi": 0.00022222,
+  "skeleton_dilute_drag_rate": 0.0,
+  "skeleton_volume_fraction": 0.45,
+  "platelet_adhesion_speed": 0.001209,
+  "network_pressure_weight": "networkPresence",
+  "network_damage_onset_stretch": 1.5,
+  "network_damage_stretch_scale": 1.0,
+  "network_critical_stretch": 1.8,
+  "network_release_time_s": 0.00033,
+  "final_relaxation_unity": true,
+  "n_correctors": 6,
+  "proj_site_log": "yes",
+  "platelet_transport_only": true,
+  "material_label_basis": "transportedLabel",
+  "k0p_m2": 1.3233024691358022e-17,
+  "momentum_pressure_coupling": "blockCoupled",
+  "network_viscosity": "kelvinVoigt",
+  "tau_v_s": 0.001474,
+  "time_scale": 0.6662239929172198,
+  "Gc_j_m2": 9.187645833333335e-05,
+  "v_p_m3": 4.6296e-17,
+  "clot_erosion_tau_pa": 0.12,
+  "skeleton_law": "valanisLandelTrilinear",
+  "G0_phys_pa": 36500.0,
+  "skeleton_law_coeffs": {
+   "E1_pa": 62.18324770146027,
+   "E2_pa": 37.13126112748116,
+   "D1": 0.188,
+   "D2": 0.261,
+   "kappa": 0.98
+  },
+  "elastic_courant_modulus": "tangent",
+  "elastic_courant": 0.5,
+  "be_accuracy_epsilon": 0.01,
+  "delta_t_s": 5e-06,
+  "max_delta_t_s": 5e-05,
+  "end_time_s": 0.0242,
+  "write_interval_s": 0.0242,
+  "wall_budget_h": 0.5,
+  "stop_after_step": 60,
+  "clot_override": {
+   "width_D0": 0.86,
+   "length_D0": 2.6666666666666665
+  },
+  "clot_length_phys_m": 0.008,
+  "mm_role": "lt",
+  "mm_seed_child": "MCA_GATE",
+  "write_schedule": {
+   "movie": [
+    [
+     0.0,
+     0.0484,
+     0.0011
+    ]
+   ],
+   "be": [
+    [
+     0.0,
+     0.0484,
+     0.0121
+    ]
+   ]
   },
   "child_cap_gib": 4.4,
-  "role": "SMALLER-CLOT SERIES AT THE FORK, THE NARROWER-AND-SHORTER CHILD (series Y_MCA; design research/designs/2026-11-25-case-smaller-clot.md rev. 0, APPROVED 2026-11-25, DECISIONS D1 and D2 of docket research/investigations/20261125-1730-case-smaller-clot/): every key of MCA_TT_S36_R18 (run D, the sliding clot) but the clot's size: 0.86 D0 wide and 1.72 D0 (5.16 mm) long, aspect 2.0, 'smaller in general and more round': W86 -> W86_R changes the length at a fixed gap. Front 1 D0 upstream of the apex tip as D (gap_D0 1.0, shift_D0 0.009228571429 D0), same mesh, drive, material, solver (the S37 build, no S39), seed (MCA_GATE) and write plan as D; wall budget 9.72 h and end time 48.45 ms as D, so the child costs at most one D. The question: does a clot with a wider gap to the wall hold at the fork, or move as D does (3.4 um in 24.2-46.2 ms)? It can say held / as D / faster / in between for THIS clot; it cannot say why D moves.",
-  "expectation": "## 5. Pre-registration (rev. 1: read at the child's last frame, against D at the same frame)\nMeasures (docket 20261125-1510 reports 01, 03, 06; reader `probes/06_refnum.py` of docket 20261125-1730): body = cells with clot indicator >= 0.5, weighted by clot content; V = body content-weighted Vs.x; s = body-centroid travel since 24.2 ms; R = V(T_end)/V(24.2); u1 = mean body speed over 24.2-35.2 ms; u2 = mean body speed over 35.2 ms to T_end; A_tip = content-weighted clot area past the tip plane x = 36.25 um (indicator x cell area over body cells; absolute um^2, not a share of the body: 04 E2); D's A_tip at 24.2 ms is 45.1 um^2, and what is compared is the GROWTH of A_tip since 24.2 ms, so a clot that starts with more or less of itself past the tip is not scored on that offset (red team 19 W5). Lodging time t_L = first frame with the body front at x >= 36.25 um (D: the 8.8 ms frame).\nT_end = the child's last 1.1 ms frame, at most 46.2 ms. D wrote its 46.2 ms frame 44 s before its clock stop, so a child may end one or two frames earlier; every threshold below is a fraction of D's own value at the SAME T_end (subscript D), measured from D's frames (report 14 of docket 20261125-1730):\n| T_end ms | s_D um | V_D um/ms | R_D | A_tip,D um^2 | growth of A_tip,D since 24.2 ms um^2 |\n|---|---|---|---|---|---|\n| 40.7 | 2.163 | 0.2069 | 1.924 | 96.3 | 51.2 |\n| 41.8 | 2.390 | 0.2160 | 2.009 | 103.0 | 57.9 |\n| 42.9 | 2.626 | 0.2241 | 2.084 | 109.7 | 64.6 |\n| 44.0 | 2.888 | 0.2405 | 2.237 | 117.8 | 72.7 |\n| 45.1 | 3.143 | 0.2372 | 2.206 | 126.9 | 81.8 |\n| 46.2 | 3.418 | 0.2469 | 2.296 | 134.6 | 89.5 |\nReplica spread between D, CTRL37 and CTRL36 at these frames (report 14): s 0.8-1.4 %, V and R 1.6-3.8 %, A_tip 0.6-1.7 %. The class boundaries (25 % in s, 35 % in R, a factor 2 in the growth of A_tip) are at least 6 times that.\n| outcome (classes are exclusive; checked in this order) | numbers (all must hold) |\n|---|---|\n| NOT READABLE: FATAL | FatalError, or any end that is neither the clock stop nor endTime, in the last session of the chain (a session Colab dropped and that was restarted is not an end; frames from a session restarted after a clock stop are not read) |\n| NOT READABLE: LATE | t_L is later than the 11.0 ms frame (no lodging, or a lodging so late that the budget ends the run before the window) |\n| NOT READABLE: DAUGHTER | > 50 % of the body content (indicator x area over all body cells) lies past the tip plane in one daughter at any frame before 24.2 ms |\n| NOT READABLE: BUDGET | T_end is earlier than the 40.7 ms frame |\n| HELD | s <= 0.25 x s_D; and V(T_end) <= 0.1 x V_D or R <= 0.5; and, only when the travel over 24.2-35.2 ms is >= 0.2 um, u2 <= 0.3 x u1 |\n| FASTER THAN D | s > 1.25 x s_D, or A_tip(T_end) - A_tip(24.2) > 2 x (A_tip,D(T_end) - 45.1 um^2) |\n| AS D | 0.75 x s_D <= s <= 1.25 x s_D and R >= 0.65 x R_D |\n| IN BETWEEN | anything else: read only as \"not held\" (B_TV2 sits here) |\n- At T_end = 46.2 ms: HELD s <= 0.85 um, FASTER s > 4.27 um or a growth of A_tip above 179 um^2, AS D 2.56 <= s <= 4.27 um and R >= 1.49 (0.65 x 2.296).\n- The 0.1 x V_D and 0.2 um in HELD keep a clot near rest from failing on a ratio of two small numbers (red team 13 C4). They are chosen above the replica spread; no held run exists to measure them on.\n- Reported beside every outcome: T_end, t_L, s scaled by body area, the gap and wall-row indicator measured from the child's own t = 0 field, the KV power split by wall distance (OI-145), where the damage sits, PHASE_CLOT_LAMBDA (the load ratio, AGENTS.md).\n- **What a FAILING run looks like for the idea \"a better-resolved gap stops the slide\":** any outcome but HELD. Then the gap resolution reachable on this mesh is not what makes D move.\n- **What HELD would mean:** this clot holds; it does NOT show D's slide is numerical (section 1).\n- **Cost (DECISIONS D1, R5):** one session of 9.72 h per child, as D ran. The notebook's restart of a later session exists only to recover a session Colab dropped (it then adds its wall time up to the drop); a child that stopped on its clock budget is NOT restarted (that would cost more than D).",
-  "_what_a_failing_run_looks_like": "**A FAILING run or card (the build or the card is wrong; a violation here is not a result):**\n- clot at t = 0: the generated 0/C field holds 10,587 clot cells (indicator >= 0.5), or the gap rows (q > 0.5 between the clot's 0.5 contour and the wall, upper / lower) are not 6 / 8, or the wall-row indicator is not about 0.103 / 0.053 (design sections 2-3; D's are 18,010 cells, 3 / 5 rows, 0.280 / 0.159): any one off by more than 2 % means the generator did not draw this clot;\n- W1 banner: G 31.091623850730134, E1 62.18324770146027, E2 37.13126112748116 Pa sim (36.5 kPa) on `PHASE_CLOT_S25_CONFIG ltE1 ltE2` and `PHASE_CLOT_LAMBDA G=`, as D;\n- W2 rule: a stretch event with lambdaTotal below this child's rupture stretch 1.80 (one event is a FAIL);\n- W3 seed: `log.mmStart` U and p sha256 other than D's (MCA_GATE's last state, the OLD gate tarball, run 20261112-121136);\n- the solver is not the S37 build of release 93bfa33a, or a FatalError, or the run ends before 40 ms (section 5: NOT READABLE, not a result);\n- a log that stops at the 9.72 h clock before 46.2 ms is NOT a build failure (D stopped near 46.4 ms at the same budget): it is read at the frames it wrote.\n**What a FAILING run looks like for the idea 'a better-resolved gap stops the slide':** any outcome but HELD (design section 5): then the gap resolution reachable on this mesh is not what makes D move.",
+  "role": "S40 GATE G40-6 (BATCH 98; design research/designs/2026-11-26-S40-cleanup-toward-3d.md Amendment 1, APPROVED 2026-11-26, DECISIONS D2 of docket research/investigations/20261126-1104-s40-cleanup-toward-3d/): THE THREE CHILDREN OF THE DIGIT GATE, ONE 1-core runtime, run in the order S40_REF_A, S40_REF_B, S40_NEW; each is every key of MCA_W86 (clot 0.86 D0 x 8 mm, the MCA_GATE seed, the drive) but the run control: a SEEDED COLD start that stops after 100 steps (stop_after_step) with a 0.5 h backstop. S40_REF_A and S40_REF_B run the pinned release ce33af99 solver (solver_library s37, tag digest-2d2108224161), the same binary twice; S40_NEW runs the live build of this package (the S40 release's solver, no solver_library). REF_A against REF_B is the instrument check; S40_NEW against REF_A is the gate (scripts/s40_digit_gate.py reads the three logs). The three children differ in the child id and, for the two references, the library key; this text is the same in all three.",
+  "expectation": "- **The run:** ONE runtime, one thread, three short children that each start cold from the MCA_GATE seed (the gate tarball of run 20261112-121136, as run D and MCA_W86 did) with MCA_W86's clot (0.86 D0 x 8 mm; it has clot content in the wall row from t = 0), 60 steps each: `S40_REF_A` and `S40_REF_B` on the pinned ce33af99 solver (the reference library), `S40_NEW` on the S40 build.\n- **Instrument check first:** REF_A against REF_B, the same binary run twice: all compared digits identical on all 60 steps. If they are not, the gate is NOT READ (the instrument is not deterministic in that session) and nothing is concluded about S40.\n- **PASS:** S40_NEW against S40_REF_A: identical 17-digit `uMax`, `vsMax`, `pMax`, and `r3Power`, `r3Max`, on all 60 steps; with the precondition of section 4 (solverThreads 1, the same mklVersion, blockSolverReproducible true, the same CPU identity) read from all three children.\n- **A FAILING run:** any digit of S40_NEW differing from S40_REF_A at any step while REF_A equals REF_B. Then S40 is not neutral on the production compiler and its build carries no result until the step is explained.\n- **Why 60 steps and three children:** a swapped component or a reordered sum shows at the first step it is reached; 60 steps of a clot in transit reach the same kernel rows as 200. Sixty and not 100 (changed by the CE after verification 10, before the release): a child stopped by its step count carries a 0.5 h backstop budget (1800 s), and a step has cost 15 to 23 s on different Colab CPUs, so 100 steps could be cut short (2,320 s on the slowest) and the gate would then not be read; 60 steps cannot (1,392 s). The second reference child makes a FAIL readable (it separates \"S40 changed a digit\" from \"this session is not reproducible\"); the red team's evidence of reproducibility was for a restart pair, not for a cold start from the seed.\n- **What it does not reach:** the lodged, deformed clot (after 8.8 ms, about 740 steps). The local gates G40-1 and G40-2 carry the band, ramp and boundary rows.\n- **Cost:** 3 x 60 steps at about 15-23 s a step, plus building two solvers and seeding: about 1 Colab hour, one session.\n- **Build list changes:** no restart child and no restart tests (OI-147 stays open); the reference library for ce33af99 stays in the list; MCA_W86 and MCA_W86_R retire; the gate batch has ONE launch with the three children.",
+  "_what_a_failing_run_looks_like": "**A FAILING run or card (the build or the session is wrong; read with scripts/s40_digit_gate.py on the three logs):**\n- S40_NEW differs from S40_REF_A in ANY compared digit at ANY step while REF_A equals REF_B: S40 is NOT neutral on the production compiler, its build carries no result until the step is explained (scripts/s40_digit_gate.py prints the first step and token);\n- the solver of a REF child is not release ce33af99: no `s37_reference` in environment.json, or no child.env / the library of the s37_libbin directory in its log; the solver of S40_NEW is not the S40 release's;\n- fewer than 100 `PHASE_CLOT_S19 ... step=N` lines in a child's log.phaseClotAxisymmetricFluid (the 0.5 h clock stop, 1800 s, came before step 100: the real MCA_W86 log reaches its 100th ExecutionTime line at ClockTime 1476 s): the gate is NOT READ, not failed;\n- a `PHASE_CLOT_S19_CONFIG` line with solverThreads other than 1, blockSolverReproducible not true, an mklVersion or cpuModel that differs between the three children: the gate is NOT READ (a session that landed on another CPU is rerun, in one session if it keeps happening);\n- W3 seed: `log.mmStart` U or p sha256 other than MCA_W86's (e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2 and 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947: MCA_GATE's last state, the OLD gate tarball, run 20261112-121136), or clot cells (c < 0) other than 16,920;\n- a FatalError, or a stop that is not the step watcher's (log.stepWatcher, `stopAtFile ... stopping now after writing`).\n**What the gate does NOT reach:** the lodged, deformed clot (after 8.8 ms, about 740 steps); the local gates G40-1 and G40-2 carry the band, ramp and boundary rows.",
   "_every_number_and_its_source": {
-   "inherited": "Every key is MCA_TT_S36_R18's (run D, run 20261120-205849) except: child_id, clot_override, clot_length_phys_m, role, expectation, _what_a_failing_run_looks_like and this key (design section 3: 'every key of D inherited except the clot block').",
-   "clot_override": "width_D0 0.86 = 50.17 um sim = 2.58 mm physical (design section 3; numerics report 01 section 3: gap 3.55 / 4.62 um = 6.1 / 7.9 cells, 3.87 um over the daughter width 0.7937 D0); length_D0 1.72 = 5.16 mm / 3 mm, aspect 2.0 (01 section 3: the straight flank is 50 um = 7.5 edge widths; a stated departure from the 8 mm basis, in this child only). gap_D0, shift_D0, anchors and shape are the series' (create_cases.y_mm_lt_clot_refusal admits exactly width_D0 and length_D0).",
-   "clot_length_phys_m": "0.00516 m = length_D0 x D0_phys_m 0.003 (create_cases.y_mm_lt_clot_refusal pins them to 1e-9, as y_mm_series_refusal pins the series' 8 mm).",
-   "wall_budget_h, end_time_s": "9.72 h and 0.04845 s as D (design sections 3-4: a child cannot cost more than D; it can only end earlier in simulated time).",
-   "launch": "One 1-core session of its own, SEEDED from MCA_GATE (mm_seed_child) as D; the notebook batch entry is a separate step of the build."
+   "inherited": "Every key is MCA_W86's (the BATCH 97 child, release ce33af99) except: child_id, end_time_s, wall_budget_h, stop_after_step, price_basis (removed: a step-count child has none), solver_library (REF children only), role, expectation, _what_a_failing_run_looks_like and this key (design Amendment 1: 'MCA_W86's clot ... 100 steps each').",
+   "stop_after_step": "100 = design Amendment 1 ('100 steps each'; create_cases.wide_schedule_refusal: an integer >= 1; the step watcher stops the run after step 100, as START_B's 60 produced exactly 60 PHASE_CLOT_S19 lines in run 20261124-163835).",
+   "wall_budget_h": "0.5 h = the generator's dry-run maximum (S25_RT1_WALL_BUDGET_MAX_H): the clock stop, 1800 s. 100 steps take 1476 s of ClockTime on this clot cold-started from this seed (the 100th `ExecutionTime` line of runs/MCA_W86/log.phaseClotAxisymmetricFluid, run 20261126-054415); 14.5 s a step, 22 s of setup; margin 324 s (22 %). Three children: 1.5 h of backstop.",
+   "end_time_s, write_interval_s": "0.0242 s = START_B's backstop (a dry-run child's end time must lie below the series' 0.04845 s); step 100 of W86 is at t = 0.00132 s (`Time = 0.001320350087s`, the 100th `Time =` line), so the end time is never reached.",
+   "clot_override, clot_length_phys_m, mm_seed_child, write_schedule, material and drive keys": "as MCA_W86 (design Amendment 1: 'MCA_W86's clot (0.86 D0 x 8 mm)'; the seed is MCA_GATE's, the gate tarball of run 20261112-121136).",
+   "launch": "ONE 1-core runtime holds S40_REF_A, S40_REF_B, S40_NEW in this order, each a SEEDED cold start (SEED_FROM = the gate tarball; no restart); the notebook entry is BATCHES[98] / LAUNCHES[98]."
   }
   },
  {

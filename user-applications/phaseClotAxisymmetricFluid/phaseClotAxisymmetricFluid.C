@@ -916,12 +916,13 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     (
         phaseClotProperties_.lookupOrDefault<Switch>("projSiteLog", false)
     ),
-    // S19: each default is the shipped behaviour (segregated, no R3).
+    // S19: R3's default is none. S40.3: the coupling has no default; an
+    // absent key reads empty and the constructor refuses it.
     momentumPressureCoupling_
     (
         phaseClotProperties_.lookupOrDefault<word>
         (
-            "momentumPressureCoupling", "segregated"
+            "momentumPressureCoupling", word::null
         )
     ),
     networkViscosity_
@@ -2653,30 +2654,23 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     // research/designs/2026-10-03-S19-block-coupled-step.md, rev. 4
     // (APPROVED 2026-10-04), sections 2 and 12. Values first, then each
     // switch's requirements; each default is the shipped behaviour.
-    if
-    (
-        momentumPressureCoupling_ != "segregated"
-     && momentumPressureCoupling_ != "blockCoupled"
-    )
+    // S40.3 (research/designs/2026-11-26-S40-cleanup-toward-3d.md section
+    // 3): the block-coupled step is the only coupling. This is the first
+    // statement that reads the key (the initialiser list cannot refuse).
+    if (momentumPressureCoupling_ != "blockCoupled")
     {
         FatalErrorInFunction
-            << "momentumPressureCoupling '" << momentumPressureCoupling_
-            << "' is not recognised: use segregated or blockCoupled."
-            << exit(FatalError);
+            << "phaseClotProperties key `momentumPressureCoupling` = '"
+            << momentumPressureCoupling_ << "' is refused: the solver runs "
+            << "only momentumPressureCoupling blockCoupled, and an absent "
+            << "key is refused too (design 2026-11-26-S40 section 3, "
+            << "S40.3)." << exit(FatalError);
     }
     if (networkViscosity_ != "none" && networkViscosity_ != "kelvinVoigt")
     {
         FatalErrorInFunction
             << "networkViscosity '" << networkViscosity_ << "' is not "
             << "recognised: use none or kelvinVoigt." << exit(FatalError);
-    }
-    if (networkViscosity_ != "none" && !s19BlockCoupled())
-    {
-        FatalErrorInFunction
-            << "networkViscosity " << networkViscosity_ << " needs "
-            << "momentumPressureCoupling blockCoupled: R3 is unstable at the "
-            << "design dt in every segregated placement (OI-44; S19 section "
-            << "12)." << exit(FatalError);
     }
     if
     (
@@ -2698,35 +2692,32 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     }
     // S19b (research/designs/2026-10-04-S19b-lumen-elimination.md rev. 2,
     // section 2.6): the value first, then the key outside blockCoupled.
-    if (s19BlockCoupled())
+    if (networkPressureWeight_ == "contentRatio")
     {
-        if (networkPressureWeight_ == "contentRatio")
-        {
-            FatalErrorInFunction
-                << "momentumPressureCoupling blockCoupled with "
-                << "networkPressureWeight contentRatio: refused (S19 section "
-                << "2; C off)." << exit(FatalError);
-        }
-        if (Pstream::parRun())
-        {
-            FatalErrorInFunction
-                << "momentumPressureCoupling blockCoupled is serial: one "
-                << "UMFPACK factorisation of the whole block (S19 sections 2, "
-                << "4)." << exit(FatalError);
-        }
-        if (mesh.nSolutionD() != 2 || mesh.solutionD()[vector::Z] != -1)
-        {
-            FatalErrorInFunction
-                << "momentumPressureCoupling blockCoupled solves the 2-D (x, "
-                << "y) block, z empty; this mesh has " << mesh.nSolutionD()
-                << " solution directions (S19 section 2)." << exit(FatalError);
-        }
+        FatalErrorInFunction
+            << "momentumPressureCoupling blockCoupled with "
+            << "networkPressureWeight contentRatio: refused (S19 section "
+            << "2; C off)." << exit(FatalError);
+    }
+    if (Pstream::parRun())
+    {
+        FatalErrorInFunction
+            << "momentumPressureCoupling blockCoupled is serial: one "
+            << "UMFPACK factorisation of the whole block (S19 sections 2, "
+            << "4)." << exit(FatalError);
+    }
+    if (mesh.nSolutionD() != 2 || mesh.solutionD()[vector::Z] != -1)
+    {
+        FatalErrorInFunction
+            << "momentumPressureCoupling blockCoupled solves the 2-D (x, "
+            << "y) block, z empty; this mesh has " << mesh.nSolutionD()
+            << " solution directions (S19 section 2)." << exit(FatalError);
     }
     // ---- S22, THE BLOCK'S LINEAR SOLVER ----------------------------------
     // research/designs/2026-10-07-S22-pardiso-block-solver.md rev. 2
-    // (APPROVED 2026-10-07), sections 2.3-2.6 and 4: the values first, then
-    // the keys outside blockCoupled; MKL is loaded here, before step 1, so
-    // the config line below can echo its version and library.
+    // (APPROVED 2026-10-07), sections 2.3-2.6 and 4: the values first; MKL
+    // is loaded here, before step 1, so the config line below can echo its
+    // version and library.
     if (blockLinearSolver_ != "pardiso" && blockLinearSolver_ != "umfpack")
     {
         FatalErrorInFunction
@@ -2760,26 +2751,6 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         }
         blockSolverReproducible_ = Switch(reproIs[0].wordToken());
     }
-    if (!s19BlockCoupled())
-    {
-        static const char* const s22Keys[] =
-        {
-            "blockLinearSolver",
-            "blockSolverThreads",
-            "blockSolverReproducible"
-        };
-        for (const char* const key : s22Keys)
-        {
-            if (phaseClotProperties_.found(key))
-            {
-                FatalErrorInFunction
-                    << "phaseClotProperties key `" << key << "` is read only "
-                    << "under momentumPressureCoupling blockCoupled; under "
-                    << momentumPressureCoupling_ << " it would be silently "
-                    << "inert (S22 section 4)." << exit(FatalError);
-            }
-        }
-    }
     label s22SolverThreads = 0;
     std::string s22ThreadsSource("none");
     label s22MklMaxThreads = 0;
@@ -2791,7 +2762,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     std::string s25CbwrAutoBranch("none");
     std::string s25CpuModel, s25CpuFlags;
     blockCoupled::cpuIdentity(s25CpuModel, s25CpuFlags);
-    if (s19BlockCoupled() && blockLinearSolver_ == "pardiso")
+    if (blockLinearSolver_ == "pardiso")
     {
         int nThreads = 0;
         std::string err;
@@ -2831,7 +2802,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         s25CbwrBranch = std::to_string(blockPardiso_->cbwrBranch());
         s25CbwrAutoBranch = std::to_string(blockPardiso_->cbwrAutoBranch());
     }
-    else if (s19BlockCoupled() && blockSolverThreads_ > 0)
+    else if (blockSolverThreads_ > 0)
     {
         std::string err;
         if (!blockCoupled::setOpenblasThreads(blockSolverThreads_, err))
@@ -2853,20 +2824,15 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
              : gMax(GField_.primitiveField())*networkViscosityTau_
               /skeletonVolumeFraction_
            )
-        << " nCorrectorsUsed=" << (s19BlockCoupled() ? "no" : "yes")
-        // S22 section 2.7 (none outside blockCoupled; the MKL keys none
-        // under umfpack; mklVersion with its spaces as underscores).
-        << " blockLinearSolver="
-        << (s19BlockCoupled() ? blockLinearSolver_ : word("none"))
+        << " nCorrectorsUsed=no"
+        // S22 section 2.7 (the MKL keys none under umfpack; mklVersion with
+        // its spaces as underscores).
+        << " blockLinearSolver=" << blockLinearSolver_
         << " solverThreads=" << s22SolverThreads
         << " solverThreadsSource=" << s22ThreadsSource.c_str()
         << " mklMaxThreads=" << s22MklMaxThreads
         << " blockSolverReproducible="
-        << (
-               s19BlockCoupled()
-             ? (blockSolverReproducible_ ? "true" : "false")
-             : "none"
-           )
+        << (blockSolverReproducible_ ? "true" : "false")
         << " mklVersion=" << s22MklVersion.c_str()
         << " mklLibrary=" << s22MklLibrary.c_str()
         << " mklCbwrBranch=" << s25CbwrBranch.c_str()
@@ -3210,24 +3176,6 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         Info<< "PHASE_CLOT_MEASURING_KEY tearIndicatorMin="
             << tearIndicatorMin_
             << " (measuring instrument, not a model option)" << endl;
-    }
-    // S26 (CE ruling 2026-10-17 on solver-engineer 08 point 5; docket
-    // 20261017-0525 DECISIONS): the elastic stability bound is priced ONLY in
-    // the blockCoupled step (solveBlockCoupledStep), and dtWave and dtKV no
-    // longer bound dt, so the segregated path would run with NO elastic
-    // stability bound. It is refused, not given a substitute bound: every
-    // segregated child pins a library that predates S26 (solver_library s22).
-    if (!s19BlockCoupled())
-    {
-        FatalErrorInFunction
-            << "phaseClotProperties key `momentumPressureCoupling` = "
-            << momentumPressureCoupling_ << " is refused under S26: the "
-            << "elastic stability bound is computed only in the blockCoupled "
-            << "step and dtWave and dtKV no longer bound dt, so the "
-            << "segregated path would have no elastic stability bound "
-            << "(design 2026-10-17-S26; CE ruling 2026-10-17). Use "
-            << "momentumPressureCoupling blockCoupled, or run the case on "
-            << "the S22 library (solver_library s22)." << exit(FatalError);
     }
     // ONE LINE: the S26 keys as the solver evaluates them.
     Info<< "PHASE_CLOT_S26_CONFIG"
@@ -14094,8 +14042,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::prePredictor()
                 << " dtKVTangent=" << s25DtKVTangent_
                 << " dtCarrier=" << dtCarrierS25
                 << " dtNetDiff=" << s25DtNetDiff_
-                << " netDiffForm="
-                << (s19BlockCoupled() ? "block" : "segregated")
+                << " netDiffForm=block"
                 << " dtMax=" << s25DtMax_
                 << " dtGrowth=" << s25DtGrowth_
                 << " binder=" << limNameS25[argS25]
@@ -14453,12 +14400,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::pressureCorrector()
     // logged and unused under blockCoupled).
     solveBlockCoupledStep();
     tUEqn.clear();
-}
-
-
-bool Foam::solvers::phaseClotAxisymmetricFluid::s19BlockCoupled() const
-{
-    return momentumPressureCoupling_ == "blockCoupled";
 }
 
 
