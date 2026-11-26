@@ -90,7 +90,7 @@ Usage:
   python3 -B scripts/s17_offline_checks.py gid <em68 log> <em63 log> [--cutoff T]
   python3 -B scripts/s17_offline_checks.py discriminator <log> <D1|D2|D2b|D3|D3b|CB6|CB4>
   python3 -B scripts/s17_offline_checks.py fields <tar.gz | case dir> <child> [--ref <child>] [--tau 3.3e-4]
-  python3 -B scripts/s17_offline_checks.py energy <tar.gz | case dir> <child> [--controls <mainCaseControls.json>]
+  python3 -B scripts/s17_offline_checks.py energy <tar.gz | case dir> <child>
   python3 -B scripts/s17_offline_checks.py energy-real-check <batch-57 case-after-run tar.gz>
   python3 -B scripts/s17_offline_checks.py energy-inlet <tar.gz | case dir> <xu child>
   python3 -B scripts/s17_offline_checks.py gid-physical <em74 log> <em66 log>
@@ -498,7 +498,10 @@ def fields(src: Path, child: str, ref: str | None, tau: float) -> tuple[bool, st
 # throat case's 1050 / 3.3333e-6 / 5/7 um / 1 um, which would have scored the
 # Xu case (rho 1025, 4 cP) x0.854 low -- in the masking direction (numerics 02
 # addendum 3, docket 20260929-1430-case-xu2017-...).
-CONTROLS = ROOT / "cases/AM2020_planar_mural_detachment/constant/mainCaseControls.json"
+# THE ENERGY CEILING'S TWO NUMBERS, PINNED (docket 20261125-0435-release-time): they were READ from the controls' `throat_embolus` series (inlet_pressure_m2_s2 and the open-channel flux of its `measures`
+# text), which retired with its children (cases/AM2020_planar_mural_detachment/archive/retiredChildren.json, series.throat_embolus). The arithmetic is unchanged; the values are the archived ones.
+ENERGY_INLET_PRESSURE_M2_S2 = 0.334326
+ENERGY_Q_OPEN_M3_S = 4.7249e-13
 ENERGY_MESH = ("Ccx", "Ccy", "Vc")
 CASE_FILES = ("child.json", "phaseClotProperties")
 
@@ -550,19 +553,11 @@ def case_constants(files: dict) -> dict:
     return got
 
 
-def energy_ceiling(controls: Path = CONTROLS, rho: float = 1050.0) -> tuple[float, float, float]:
-    """(dp, Q_open, dp*Q_open), READ from the controls: dp = rho x the
-    series' inlet kinematic pressure (outlet 0), Q_open the open-channel
-    reference flux the series' `measures` text states. rho is the case's
-    (energy() passes the child's own); 1050.0 is only the default a caller
-    that has no case to read (the self-test's controls check) falls back to."""
-    import json
-    te = json.loads(Path(controls).read_text())["series"]["throat_embolus"]
-    dp = rho*float(te["inlet_pressure_m2_s2"])
-    m = re.search(r"open-channel reference \(([0-9.eE+-]+) m3/s\)", te["measures"])
-    if not m:
-        raise ValueError("throat_embolus.measures no longer states the open-channel flux")
-    q = float(m.group(1))
+def energy_ceiling(rho: float = 1050.0) -> tuple[float, float, float]:
+    """(dp, Q_open, dp*Q_open): dp = rho x the series' inlet kinematic pressure (outlet 0), Q_open the open-channel reference flux (the two pinned numbers above).
+    rho is the case's (energy() passes the child's own); 1050.0 is only the default a caller that has no case to read (the self-test) falls back to."""
+    dp = rho*ENERGY_INLET_PRESSURE_M2_S2
+    q = ENERGY_Q_OPEN_M3_S
     return dp, q, dp*q
 
 
@@ -656,7 +651,7 @@ class _Ready:
         return True
 
 
-def energy(src: Path, child: str, controls: Path = CONTROLS) -> tuple[bool, str, dict]:
+def energy(src: Path, child: str) -> tuple[bool, str, dict]:
     r = _Ready()
     rows, pending = [], []
     try:
@@ -684,7 +679,7 @@ def energy(src: Path, child: str, controls: Path = CONTROLS) -> tuple[bool, str,
     if r.mesh is None:
         return False, (f"{child}: FAIL: the mesh (0/Ccx, 0/Ccy, 0/Vc) or the case files (child.json, "
                        f"constant/phaseClotProperties) are missing -- the energy gate cannot read them"), {}
-    dp, q, pmax = energy_ceiling(controls, r.k["rho"])
+    dp, q, pmax = energy_ceiling(r.k["rho"])
     mesh = r.mesh
     if not rows:
         return False, f"{child}: FAIL: no written U after t = 0 -- nothing checked is not a pass", {}
@@ -1070,7 +1065,7 @@ def self_test() -> bool:
         refused = True
     expect("energy: a cell width that is not the case's h is refused", refused, True)
     dpc, qc, pc = energy_ceiling()
-    expect("energy: the ceiling is read from the controls (dp Q_open 1.659e-10 W)",
+    expect("energy: the ceiling is the pinned pair (dp Q_open 1.659e-10 W)",
            abs(pc - 1.659e-10)/1.659e-10 < 1e-3, True)
 
     def sf(vals):
@@ -1218,7 +1213,6 @@ def main() -> int:
     f = sub.add_parser("fields"); f.add_argument("src"); f.add_argument("child")
     f.add_argument("--ref"); f.add_argument("--tau", type=float, default=3.3e-4)
     e = sub.add_parser("energy"); e.add_argument("src"); e.add_argument("child")
-    e.add_argument("--controls", default=str(CONTROLS))
     ei = sub.add_parser("energy-inlet"); ei.add_argument("src"); ei.add_argument("child")
     er = sub.add_parser("energy-real-check"); er.add_argument("archive")
     gp = sub.add_parser("gid-physical"); gp.add_argument("child"); gp.add_argument("parent")
@@ -1235,7 +1229,7 @@ def main() -> int:
         elif a.cmd == "fields":
             ok, msg = fields(Path(a.src), a.child, a.ref, a.tau)
         elif a.cmd == "energy":
-            ok, msg, _ = energy(Path(a.src), a.child, Path(a.controls))
+            ok, msg, _ = energy(Path(a.src), a.child)
         elif a.cmd == "energy-inlet":
             ok, msg, r = energy_inlet(Path(a.src), a.child)
             if r.get("unreadable"):

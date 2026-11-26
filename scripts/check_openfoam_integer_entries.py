@@ -572,8 +572,8 @@ def self_test():
         clot_kids = [k for k in kids if not is_stock(k)]   # the stock steady children (AX_STEADY sorts first) carry no PIMPLE, no phaseClotProperties
         clot0 = clot_kids[0]
 
-        def pick(rel, pattern):
-            for k in clot_kids:
+        def pick(rel, pattern, pool=clot_kids):
+            for k in pool:
                 if re.search(pattern, (k / rel).read_text()):
                     return k / rel
             raise SystemExit(f"self-test: no child's {rel} matches {pattern!r}; the mutation has no site")
@@ -616,10 +616,11 @@ def self_test():
         run(cd, sub1(r"^(writePrecision\s+)17;", r"\g<1>17.0;"), "writePrecision 17.0", "writePrecision = '17.0'")
         run(cd, sub1(r"^(timePrecision\s+)(\d+);", r"\g<1>\g<2>.5;"), "timePrecision fractional", "timePrecision")
         run(cd, sub1(r"^(purgeWrite\s+)(\d+);", r"\g<1>\g<2>.0;"), "purgeWrite with a decimal point", "purgeWrite")
-        ts = pick("system/controlDict", r"(?m)^writeControl\s+timeStep;")
+        # the stock steady children (AX_STEADY, MCA_STEADY) are the ones with a top-level writeControl timeStep; the clot children use adjustableRunTime
+        ts = pick("system/controlDict", r"(?m)^writeControl\s+timeStep;", kids)
         run(ts, sub1(r"^(writeInterval\s+)(\d+);", r"\g<1>\g<2>.5;"),
             f"top-level writeInterval fractional under writeControl timeStep ({ts.parent.parent.name})",
-            "writeInterval = '1.5': not an integer token; type scalar read")
+            ".5': not an integer token; type scalar read")
         fo = pick("system/controlDict", r"writeControl\s+timeStep;\n\s*writeInterval\s+1;")
         run(fo, sub1(r"(writeControl\s+timeStep;\n\s*writeInterval\s+)1;", r"\g<1>1.5;"),
             f"a function object's writeInterval 1.5 under writeControl timeStep ({fo.parent.parent.name})",
@@ -661,9 +662,9 @@ def self_test():
             "top-level writeInterval 0.0125 under adjustableRunTime", "", refuse=False)
         run(cd, sub1(r"^(deltaT\s+)[^;]+;", r"\g<1>2.5e-06;"), "deltaT 2.5e-06", "", refuse=False)
         # Y_MM's stock steady child: residualControl is classified, phaseClotProperties is not required of it, and only of it
-        st = runs / "MM_STEADY"
+        st = runs / "MCA_STEADY"
         if not (st / "child.json").is_file():
-            print("  mutation NOT APPLIED: no MM_STEADY child to test the stock-solver rule on")
+            print("  mutation NOT APPLIED: no MCA_STEADY child to test the stock-solver rule on")
             missed.append("stock child")
         else:
             cj = st / "child.json"
@@ -673,8 +674,8 @@ def self_test():
                 got = tree_failures(runs, ids, int_keys)
             finally:
                 cj.write_text(saved_cj)
-            ok = any("MM_STEADY: constant/phaseClotProperties was not generated" in g for g in got)
-            print(f"  mutation {'refused' if ok else 'NOT REFUSED'}: MM_STEADY not marked mm_role steady still needs constant/phaseClotProperties")
+            ok = any("MCA_STEADY: constant/phaseClotProperties was not generated" in g for g in got)
+            print(f"  mutation {'refused' if ok else 'NOT REFUSED'}: MCA_STEADY not marked mm_role steady still needs constant/phaseClotProperties")
             if not ok:
                 missed.append("unmarked steady child")
             victim = clot0 / "constant" / "phaseClotProperties"

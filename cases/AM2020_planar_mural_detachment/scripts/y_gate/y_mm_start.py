@@ -6,7 +6,7 @@
 
 WHAT IT DOES (the child starts at time 0 on the SAME mesh, so nothing is interpolated):
   * the SOURCE is DIR/<mm_seed_child>/ (default <case>/../<mm_seed_child>, i.e. runs/; the runner's --seed-from stages an earlier session's tarball there). Its state is its LAST
-    numeric time directory > 0: for MM_STEADY (stock steady solver) that directory must hold U and p, closed by OpenFOAM's footer; for MM_GATE (the clot solver) it is restart_driver.choose's
+    numeric time directory > 0: for MCA_STEADY (stock steady solver) that directory must hold U and p, closed by OpenFOAM's footer; for MCA_GATE (the clot solver) it is restart_driver.choose's
     latest FULL INTACT write (w, U, p, phiSkel, uniform/time, every file closed). There is NO fallback to an earlier directory: a source whose last directory is not usable is refused.
   * U and p: the source's `internalField nonuniform List<..> N (...)` statement is copied into the case's 0/U and 0/p EXACTLY (the source's own 17-digit tokens, not re-formatted), after
     asserting N == nCells and that the two `dimensions` lines are equal. The case's boundaryField (the fanPressure inlet) is untouched.
@@ -18,7 +18,7 @@ The solver's phi is NOT copied: it is rebuilt from the copied U at the start (th
 
   * AMENDMENT 3.1 C4 (docket research/investigations/20261110-1700-20261110-mm-steady-diverged/): a gate is seeded from a STEADY child only if that child's run-exit-code.txt is 0 AND y_mm_gates.assess_dir(seed, "steady")
     is PASS (G1: p_in > 0, and residuals converged below 1e-6, or on a plateau below 1e-4 with p_in and the daughter split settled; D3). A steady that exited 136 (the diverged launch 1) or that stopped at its iteration cap or wall budget with exit 0 and residuals of 0.1 is
-    refused, exit 2: Allrun records it as a setup failure and MM_GATE is NOT solved. The convergence line is still recorded in mmStart.json, with the exit code and the G1 numbers.
+    refused, exit 2: Allrun records it as a setup failure and MCA_GATE is NOT solved. The convergence line is still recorded in mmStart.json, with the exit code and the G1 numbers.
 
   * OI-108 (design 2026-11-12-case-y-mcu-unequal-daughters.md section 5 item 5): an lt child is seeded from a GATE only if the gate's run-exit-code.txt is 0 (gate_seed_check); a gate that
     exited non-zero (136: a crash after its last intact full write) or whose exit file is absent is refused, exit 2. The extraction from a tarball carries the gate's run-exit-code.txt.
@@ -290,7 +290,7 @@ def _field(cls: str, name: str, dims: str, kind: str, values, boundary: str = "i
 
 
 def _steady_seed_state(seed_root: Path, exit_code: str = "0", res: float = 1e-8, p_slope: float = 0.0, split_slope: float = 0.0, tables: bool = True) -> None:
-    """The steady seed's evidence (C4) in seed_root (= <source>/MM_STEADY): run-exit-code.txt, log.foamRun with 150 iterations of initial residual `res`, and the four function-object tables (inletFlux,
+    """The steady seed's evidence (C4) in seed_root (= <source>/MCA_STEADY): run-exit-code.txt, log.foamRun with 150 iterations of initial residual `res`, and the four function-object tables (inletFlux,
     outletFlux1, inletP, outletP) of 150 rows; p_in and the split q_d1/q_in drift by p_slope / split_slope per iteration (0 = settled)."""
     seed_root.mkdir(parents=True, exist_ok=True)
     if exit_code is not None:
@@ -310,7 +310,7 @@ def _steady_seed_state(seed_root: Path, exit_code: str = "0", res: float = 1e-8,
 def _make(root: Path, role: str, n: int = 4, mutate=None) -> tuple:
     """-> (case, source_root) for a gate (seeded from a steady dir) or an lt (seeded from a gate dir with a full write)."""
     case = root / "case"
-    seed = "MM_STEADY" if role == "gate" else "MM_GATE"
+    seed = "MCA_STEADY" if role == "gate" else "MCA_GATE"
     (case / "0").mkdir(parents=True)
     (case / "constant").mkdir()
     (case / "postProcessing" / "initialisation").mkdir(parents=True)
@@ -424,22 +424,22 @@ def self_test() -> None:
     tfile = "FoamFile\n{\n    object time;\n}\nvalue 1;\nname \"1\";\nindex 3;\n" + FOOT
     with tempfile.TemporaryDirectory(prefix="ymmstart-tar-") as tmp:
         root = Path(tmp)
-        full = {f"MM_GATE/{d}/{f}": t for d in ("0.0116", "0.0058") for f, t in (("U", ufield), ("p", pfield), ("w", sfield), ("phiSkel", sfield), ("uniform/time", tfile))}
-        full["MM_GATE/0.012/U"] = ufield                     # a later FRAME: U only
-        full["MM_GATE/log.phaseClotAxisymmetricFluid"] = "x\n"
-        full["MM_GATE/log.foamRun"] = "x\n"
-        full["MM_GATE/run-exit-code.txt"] = "0\n"            # OI-108: carried with the seed
-        rec = extract_from_tarball(tar_of(root, "gate", full), "MM_GATE", "gate", root / "dest")
-        assert (root / "dest" / "MM_GATE" / "run-exit-code.txt").read_text() == "0\n", "the gate's run-exit-code.txt is not extracted with the seed (OI-108)"
-        assert rec["time_dir"] == "0.0116" and (root / "dest" / "MM_GATE" / "0.0116" / "uniform" / "time").is_file() and not (root / "dest" / "MM_GATE" / "0.012").exists(), rec
-        assert all((root / "dest" / "MM_GATE" / n).is_file() for n in SOLVER_LOGS)
+        full = {f"MCA_GATE/{d}/{f}": t for d in ("0.0116", "0.0058") for f, t in (("U", ufield), ("p", pfield), ("w", sfield), ("phiSkel", sfield), ("uniform/time", tfile))}
+        full["MCA_GATE/0.012/U"] = ufield                     # a later FRAME: U only
+        full["MCA_GATE/log.phaseClotAxisymmetricFluid"] = "x\n"
+        full["MCA_GATE/log.foamRun"] = "x\n"
+        full["MCA_GATE/run-exit-code.txt"] = "0\n"            # OI-108: carried with the seed
+        rec = extract_from_tarball(tar_of(root, "gate", full), "MCA_GATE", "gate", root / "dest")
+        assert (root / "dest" / "MCA_GATE" / "run-exit-code.txt").read_text() == "0\n", "the gate's run-exit-code.txt is not extracted with the seed (OI-108)"
+        assert rec["time_dir"] == "0.0116" and (root / "dest" / "MCA_GATE" / "0.0116" / "uniform" / "time").is_file() and not (root / "dest" / "MCA_GATE" / "0.012").exists(), rec
+        assert all((root / "dest" / "MCA_GATE" / n).is_file() for n in SOLVER_LOGS)
         print("tarball ok: the latest FULL write (0.0116) is extracted, the later frame (0.012) is not, the log is")
         for label, role, members, why in (
                 ("tarball: the seed child is absent", "gate", {"OTHER/1/U": ufield}, "no time directory"),
-                ("tarball: no full write of the gate (frames only)", "gate", {"MM_GATE/1/U": ufield, "MM_GATE/1/p": pfield}, "no full write"),
-                ("tarball: the steady child's last directory lacks p", "steady", {"MM_GATE/1/U": ufield, "MM_GATE/1/p": pfield, "MM_GATE/2/U": ufield}, "no fallback")):
+                ("tarball: no full write of the gate (frames only)", "gate", {"MCA_GATE/1/U": ufield, "MCA_GATE/1/p": pfield}, "no full write"),
+                ("tarball: the steady child's last directory lacks p", "steady", {"MCA_GATE/1/U": ufield, "MCA_GATE/1/p": pfield, "MCA_GATE/2/U": ufield}, "no fallback")):
             try:
-                extract_from_tarball(tar_of(root, role, members), "MM_GATE", role, root / "dest2")
+                extract_from_tarball(tar_of(root, role, members), "MCA_GATE", role, root / "dest2")
             except StartError as error:
                 assert error.code == 2 and why in str(error), (label, error)
                 print(f"negative refused: {label}: exit {error.code}")
@@ -448,15 +448,15 @@ def self_test() -> None:
         # C4 through the tarball path: a steady seed's run-exit-code.txt and its four tables travel with the fields; the guard then reads the extracted copy
         def steady_tar(tag: str, **kw) -> Path:
             tr = root / f"tar-{tag}"
-            _steady_seed_state(tr / "MM_STEADY", **kw)
-            mem = {"MM_STEADY/12/U": ufield, "MM_STEADY/12/p": pfield}
-            for f in [x for x in (tr / "MM_STEADY").rglob("*") if x.is_file()]:
-                mem[f"MM_STEADY/{f.relative_to(tr / 'MM_STEADY')}"] = f.read_text()
+            _steady_seed_state(tr / "MCA_STEADY", **kw)
+            mem = {"MCA_STEADY/12/U": ufield, "MCA_STEADY/12/p": pfield}
+            for f in [x for x in (tr / "MCA_STEADY").rglob("*") if x.is_file()]:
+                mem[f"MCA_STEADY/{f.relative_to(tr / 'MCA_STEADY')}"] = f.read_text()
             (root / f"tarroot-{tag}").mkdir()
             return tar_of(root / f"tarroot-{tag}", "steady", mem)
         for tag, kw, ok in (("good", {}, True), ("unconv", {"res": 0.1}, False)):
-            rec = extract_from_tarball(steady_tar(tag, **kw), "MM_STEADY", "steady", root / f"dest-{tag}")
-            d = root / f"dest-{tag}" / "MM_STEADY"
+            rec = extract_from_tarball(steady_tar(tag, **kw), "MCA_STEADY", "steady", root / f"dest-{tag}")
+            d = root / f"dest-{tag}" / "MCA_STEADY"
             assert (d / "run-exit-code.txt").is_file() and all((d / "postProcessing" / n / "0" / "surfaceFieldValue.dat").is_file() for n in STEADY_SERIES) and (d / "log.foamRun").is_file(), rec
             try:
                 chk = steady_seed_check(d)

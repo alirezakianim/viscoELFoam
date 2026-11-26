@@ -3371,58 +3371,12 @@ def controldict_interval_refusal(text: str, who: str, dtmax: float) -> list:
 # dictionary is refused, naming the id. The count and the sha256 of the canonical map ({id: sha}, json, sorted keys, compact separators) are pinned too (interval_legacy_pin_refusal, first in
 # main): an id added, taken away or renamed, or a pin edited, REFUSES. The list is minimal by construction: a pinned id whose written dictionary the rule would accept is refused as a stale
 # entry. A new child under any other id, in any kind or series, is guarded; a copy of a legacy child under a new id is guarded. Retiring the 44 later is housekeeping, left to Alireza.
-INTERVAL_LEGACY_CONTROLDICT_SHA256 = {
-    # throat_embolus: 4
-    "em76_G4_s18": "f5527b5af9a0228ad257c0dfc4b1b004ed5db76c2fe2e3ef782fd6c29dc47f18",
-    "em78_G4_s18p_ctl": "f5527b5af9a0228ad257c0dfc4b1b004ed5db76c2fe2e3ef782fd6c29dc47f18",
-    "em78_id": "3e06178f3fa9fd6ad9b6cd8bec8921588ea35758672d56485445baae32dc4035",
-    "em79_G4_s18p_Cnp": "f5527b5af9a0228ad257c0dfc4b1b004ed5db76c2fe2e3ef782fd6c29dc47f18",
-    # xu2017_fig5: 5
-    "xu5_g1000": "2f0e99d6e566642b9a34f1bad2ba511e2451506448763131baa3d7a0bc566232",
-    "xu5_g2000": "2f0e99d6e566642b9a34f1bad2ba511e2451506448763131baa3d7a0bc566232",
-    "xu5_g250": "2f0e99d6e566642b9a34f1bad2ba511e2451506448763131baa3d7a0bc566232",
-    "xu5_g500": "2f0e99d6e566642b9a34f1bad2ba511e2451506448763131baa3d7a0bc566232",
-    "xu5_id": "3e06178f3fa9fd6ad9b6cd8bec8921588ea35758672d56485445baae32dc4035",
-    # throat_free_shell: 31
-    "B76_OFF_A": "e6fa47d3ea30510356d1efcd29e2a98eeec65a23137942264d9305ff93d1ab81",
-    "B76_OFF_B": "e6fa47d3ea30510356d1efcd29e2a98eeec65a23137942264d9305ff93d1ab81",
-    "B78_CTL_1": "3c165b01129ab6d9ef207adcae543870339b911ed0abe49fc609908c08e8dce6",
-    "B78_CTL_2": "3c165b01129ab6d9ef207adcae543870339b911ed0abe49fc609908c08e8dce6",
-    "B78_OFF_A": "28720afa2556f210ae5bc2138a56278aa2cb86e1115f0f953f735658a9dcb0b1",
-    "B78_OFF_B": "28720afa2556f210ae5bc2138a56278aa2cb86e1115f0f953f735658a9dcb0b1",
-    "D74_refI": "0418d88c16a3675c097c45ac06fdc308c233a7f89fc96e75483e66ff9bb6b40a",
-    "D75_refI": "0418d88c16a3675c097c45ac06fdc308c233a7f89fc96e75483e66ff9bb6b40a",
-    "P73_G40_40": "957b60eff04052afb1694ceed389e7fd6951f70ef7d2f628c8e65dffed3676c5",
-    "P73_G4_r3_40": "0418d88c16a3675c097c45ac06fdc308c233a7f89fc96e75483e66ff9bb6b40a",
-    "S22v_G40_A": "e7a3083619399e6d75b69ff292b142152f2473517b94fcb1934805e6490ed1f3",
-    "S22v_G40_A0": "cbc88bc8746bc2a6fea363071b22c2c606a23fc10869521f8681c6508a66bc87",
-    "S22v_G40_B": "e7a3083619399e6d75b69ff292b142152f2473517b94fcb1934805e6490ed1f3",
-    "S22v_G40_C": "e7a3083619399e6d75b69ff292b142152f2473517b94fcb1934805e6490ed1f3",
-    "S22v_G40_D": "e7a3083619399e6d75b69ff292b142152f2473517b94fcb1934805e6490ed1f3",
-    "S22v_G40_E": "e7a3083619399e6d75b69ff292b142152f2473517b94fcb1934805e6490ed1f3",
-    "S22v_G4_A": "8f52345f50fca9e3b0954fdef5be37b3288b4a9c1d4565f93c63de797975324c",
-    "S22v_G4_C": "8f52345f50fca9e3b0954fdef5be37b3288b4a9c1d4565f93c63de797975324c",
-    "S23v_G40": "8201944572dc23677105e60f6d08330bd5c1277dc1843b83918153fece577b47",
-    "S23v_G4_nor3": "366a9070deef6421d3f5aa7076616b3358ecc19e2161c39d63460d111fe247e0",
-    "S23v_G4_r3": "0418d88c16a3675c097c45ac06fdc308c233a7f89fc96e75483e66ff9bb6b40a",
-    "S23v_G4_r3_S22": "30cdd546a7aac88f2e4239faa683e4e09601de634e4f68917b3660259a92a7fb",
-    "fs_G40_klo_rest_seg": "02405c1990ca099b9a091be80009c5332046efc51b1c56cf88b9b6df62037625",
-    "fsb_G40_klo_rest": "02405c1990ca099b9a091be80009c5332046efc51b1c56cf88b9b6df62037625",
-    "fsb_ctl_r3": "638b94815b0a63919a0d02bc4236e3c4fa072d2a20189e29390a4e7fd54240f9",
-    "fsf_G40_klo_v250": "9c0a90fb62c381392229441e32fec003fa35d59d51a6d15b7b60151a5155a452",
-    "fsf_G4_kxu_nor3_40": "cc3e05fd7e55311acf05848166914c53f4ec4c6cde44edde9362c860b2d81cdf",
-    "fsf_G4_kxu_r3_40": "cc3e05fd7e55311acf05848166914c53f4ec4c6cde44edde9362c860b2d81cdf",
-    "fsf_G4_kxu_seedq": "c926376d7f14ee17f18971055b40bc98fcd2d88f634b1178401fa57e36ee62a2",
-    "fsf_G4_kxu_v250": "0e5ba01c6acf219453c16ccd04696f9a6bae4af0a87b13b78520af7a520e4f99",
-    "fsf_id": "cbc88bc8746bc2a6fea363071b22c2c606a23fc10869521f8681c6508a66bc87",
-    # s25_5a: 4
-    "S25_5a_tan": "b1b20cc7e7acacc69fd67f98f0bce33690a44208caabebe6bf011bafdf811ae3",
-    "S25_5a_tan_half": "b1b20cc7e7acacc69fd67f98f0bce33690a44208caabebe6bf011bafdf811ae3",
-    "S26_5a_B": "b1b20cc7e7acacc69fd67f98f0bce33690a44208caabebe6bf011bafdf811ae3",
-    "S26_5a_C": "ea3e55c6e44f97410b415c22e935311ed8a636aaf7e05df8f93151796c983d7e",
-}
-INTERVAL_LEGACY_COUNT = 44
-INTERVAL_LEGACY_MAP_SHA256 = "51abe88fdb6b6333180ab9403c6f9672d1ebd367c8fb8821f53ea2b3704a3971"
+# RETIRED 2026-11-25 (active-set retirement, design 2026-11-25-active-set-release.md): the 44 legacy children are not in the active controls, so the exemption table is EMPTY. Their pins (and the old count 44 and
+# sha 51abe88f...) are in cases/AM2020_planar_mural_detachment/archive/retiredChildren.json, key interval_legacy_pins; `retire_children.py revive` of one of them needs its pin put back here, with the closed-set sha below
+# recomputed (interval_legacy_map_sha), in the same edit. The count is len(map); the CLOSURE is the sha: any entry added makes it differ, and interval_legacy_pin_refusal refuses.
+INTERVAL_LEGACY_CONTROLDICT_SHA256: dict = {}
+INTERVAL_LEGACY_COUNT = len(INTERVAL_LEGACY_CONTROLDICT_SHA256)
+INTERVAL_LEGACY_MAP_SHA256 = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"      # sha256 of the canonical json of {}
 # R5's per-child refusals (a pinned id whose written bytes changed; a stale entry) are DEFERRED to the end of main, after
 # every pre-existing controls check. A negative that edits a pinned legacy child's run control was written for an older
 # check (the FSF parent check, for one), and it must still be refused by THAT check, not by the pin. Cleared at main's start.
@@ -4365,7 +4319,7 @@ def y_mm_pairs_refusal(controls: dict) -> None:
             for cc_ in (lts if role == "lt" else [by_role[role]]):
                 if cc_.get(Y_MM_SEED_KEY) != by_role[src]["child_id"]:
                     raise ValueError(f"{cc_['child_id']}: {Y_MM_SEED_KEY} {cc_.get(Y_MM_SEED_KEY)!r} must be the {src} child {by_role[src]['child_id']!r} (design Amendment 2.1 #5)")
-        free = {"child_id", "mm_role", Y_MM_SEED_KEY, "role", "expectation", "end_time_s", "write_interval_s", "write_schedule", "wall_budget_h", "price_basis", "clot_override", WIDE_CHILD_CAP_KEY,
+        free = {"child_id", "mm_role", Y_MM_SEED_KEY, "role", "expectation", "end_time_s", "write_interval_s", "write_schedule", "wall_budget_h", "price_basis", "clot_override", Y_MM_LT_CLOT_LENGTH_KEY, WIDE_CHILD_CAP_KEY,
                 "stop_after_step", "solver_library"}   # the cap is an output-size key, not physics; S37 run 1 (BATCH 95): the 60-step start-up children carry the step stop and (the shipped arm) the s36 library, both run control (y_wide_child_refusal admits solver_library only as s36 beside a stop_after_step)
         g = by_role["gate"]
         for a in lts:        # S33: each clot child differs from its gate only in the free keys plus the two rupture stretches and the toughness (Gc_phys_j_m2 and its derived Gc_j_m2, checked in y_mm_child_refusal)
@@ -4377,6 +4331,44 @@ def y_mm_pairs_refusal(controls: dict) -> None:
 def y_mm_tau_factor(child: dict, series: dict) -> float:
     """1.0 for every child but a probe_arm child whose tau_v_s differs from the series' derivation (B_TV2, the KV rate control): PROBE_ARM_TAU_FACTOR, which probe_arm_refusal holds against its source's tau."""
     return PROBE_ARM_TAU_FACTOR if child.get(RESTART_KIND_KEY) == PROBE_ARM_KIND and child.get("tau_v_s") != series["y_mm"]["material_phys"]["tau_v_phys_s"] else 1.0
+
+
+Y_MM_LT_CLOT_OVERRIDE_KEYS = ("width_D0", "length_D0")      # the stadium's two free numbers on an lt child (design 2026-11-25-case-smaller-clot section 6); the front, shift and anchors stay the series'
+Y_MM_LT_CLOT_LENGTH_KEY = "clot_length_phys_m"                 # the child's own physical length (m), pinned to its length_D0 as the series' units line pins the series' (y_mm_series_refusal)
+
+
+def y_mm_lt_clot_refusal(child: dict, series: dict) -> None:
+    """An lt child plants the series' stadium unless it carries a `clot_override` of EXACTLY width_D0 and length_D0 (design 2026-11-25-case-smaller-clot section 6; the merge in the geometry stage
+    lets a child's keys win, y_wide_floors then runs the ROW RULE on the merged clot). Width: inside (the widest daughter / D0, 1), so the clot is wider than a daughter and narrower than the parent;
+    length: above the width (the stadium's two caps). The length is pinned to the units the way the series' is: the child's `clot_length_phys_m` (beside the override, so the override keeps its two
+    keys) must equal length_D0 x D0_phys_m (1e-9). A child WITHOUT an override takes the series' stadium and may not carry `clot_length_phys_m` (it would be silently inert)."""
+    cid = child["child_id"]
+    if "clot_override" not in child:
+        if Y_MM_LT_CLOT_LENGTH_KEY in child:
+            raise ValueError(f"{cid}: {Y_MM_LT_CLOT_LENGTH_KEY} is read only beside a clot_override (the pin of its length_D0 against the units); without one the key would be silently inert")
+        return
+    co = child["clot_override"]
+    if not isinstance(co, dict):
+        raise ValueError(f"{cid}: clot_override {co!r} must be an object holding exactly {list(Y_MM_LT_CLOT_OVERRIDE_KEYS)}")
+    got = sorted(k for k in co if not k.startswith("_"))
+    if got != sorted(Y_MM_LT_CLOT_OVERRIDE_KEYS):
+        raise ValueError(f"{cid}: an lt child's clot_override holds {got}, it must hold exactly {list(Y_MM_LT_CLOT_OVERRIDE_KEYS)} (the front, the shift and the anchors are the series'; any other key would replace the series' stadium or be silently inert)")
+    w, ln = co["width_D0"], co["length_D0"]
+    for k, v in (("width_D0", w), ("length_D0", ln)):
+        if not _is_number(v):
+            raise ValueError(f"{cid}: clot_override.{k} {v!r} must be a finite number")
+    gs = series["y_gate"]["geometry_sim"]
+    daughter = max(gs["d1_over_D0"], gs["d2_over_D0"])
+    if not daughter < w < 1.0:
+        raise ValueError(f"{cid}: clot_override.width_D0 {w} must lie in ({daughter}, 1) D0: at or below the widest daughter the clot would pass into it, at or above the parent there is no fluid beside it")
+    if not ln > w:
+        raise ValueError(f"{cid}: clot_override.length_D0 {ln} must exceed width_D0 {w} (a stadium has two caps of radius W/2)")
+    u = series["y_mm"]["units"]
+    if Y_MM_LT_CLOT_LENGTH_KEY not in child:
+        raise ValueError(f"{cid}: a clot_override needs {Y_MM_LT_CLOT_LENGTH_KEY} beside it (the length's pin against the units: length_D0 x {u['D0_phys_m']} m)")
+    if not _is_number(child[Y_MM_LT_CLOT_LENGTH_KEY]) or not child[Y_MM_LT_CLOT_LENGTH_KEY] > 0:
+        raise ValueError(f"{cid}: {Y_MM_LT_CLOT_LENGTH_KEY} {child[Y_MM_LT_CLOT_LENGTH_KEY]!r} must be a positive number (m)")
+    _y_mm_close(ln, child[Y_MM_LT_CLOT_LENGTH_KEY] / u["D0_phys_m"], f"{cid}: clot_override.length_D0 ({Y_MM_LT_CLOT_LENGTH_KEY} / D0)", 1e-9)
 
 
 def y_mm_child_refusal(child: dict, series: dict) -> None:
@@ -4400,8 +4392,10 @@ def y_mm_child_refusal(child: dict, series: dict) -> None:
         raise ValueError(f"{cid}: {Y_MM_SEED_KEY} must name the child whose last state seeds this one (design Amendment 2.1 #5)")
     if role == "gate" and child.get("clot_override") != {"shape": "none"}:
         raise ValueError(f"{cid}: the gate is clot-free: clot_override must be {{\"shape\": \"none\"}} (got {child.get('clot_override')!r})")
-    if role == "lt" and "clot_override" in child:
-        raise ValueError(f"{cid}: the lt child plants the series' stadium; a child clot_override would replace it")
+    if role == "lt":
+        y_mm_lt_clot_refusal(child, series)
+    elif Y_MM_LT_CLOT_LENGTH_KEY in child:
+        raise ValueError(f"{cid}: {Y_MM_LT_CLOT_LENGTH_KEY} is read only for an lt child; the gate is clot-free and the key would be silently inert")
     d = y_mm_derived(series)
     dm = y_mm_child_material(child, series, d)      # the child's own stiffness: the series' unless it names G0_phys_pa (refused first on a gate)
     own = "the child's own G0_phys_pa" if "G0_phys_pa" in child else "the series' derivation (a child that wants another stiffness names G0_phys_pa)"

@@ -47,6 +47,7 @@ Standard library only (it runs under Allrun's plain python3).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -932,14 +933,21 @@ def extract_from_tarball(tarball: Path, children: list[str], dest: Path, control
             top = rel.split("/")[0]
             if top not in ("constant", "system") and top not in full_src[src_child]:
                 continue
+            outs = []
             for child in (c for c in children if source_of[c] == src_child):
                 out = (dest / child / rel).resolve()
                 if dest.resolve() not in out.parents:
                     raise RestartError(4, f"archive member {m.name} would leave {dest}")
                 out.parent.mkdir(parents=True, exist_ok=True)
-                with tf.extractfile(m) as src, open(out, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
-                wanted += 1
+                outs.append(out)
+            # one read of the member for every child that shares the source: a second extractfile() on a gzip stream rewinds and decompresses from the start (OI-143: 138 s against 6.9 s)
+            with contextlib.ExitStack() as stack:
+                dsts = [stack.enter_context(open(out, "wb")) for out in outs]
+                src = stack.enter_context(tf.extractfile(m))
+                while chunk := src.read(1 << 20):
+                    for dst in dsts:
+                        dst.write(chunk)
+            wanted += len(outs)
     # S34 section 5: the release of each source state, from the writing session's own log (a state written by S34 has S34_LOG_MARKER on its FCT lines). Read by streaming, never extracted (92 MB).
     releases, provenance = {}, {}
     with tarfile.open(tarball, "r:*") as tf:

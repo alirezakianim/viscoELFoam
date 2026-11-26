@@ -2903,11 +2903,8 @@ def s18p_report(text: str, spec: dict | None = None) -> dict:
              for r in rows if r.get("time", -1.0) > S18P_FIRST_RAISE_T]
     out["raised_after_1p2ms"] = sum(after) if after else None
     out["non_empty_after_1p2ms"] = None if not after else sum(after) > 0
-    is_control = spec.get("child_id") == "em78_G4_s18p_ctl"
     out["v2"] = (None if out["one_record_per_step"] is None or out["t_plus_p_equals_totals"] is None
-                 else bool(out["one_record_per_step"] and out["t_plus_p_equals_totals"]
-                           and (out["non_empty_after_1p2ms"] is True or not is_control)))
-    out["v2_requires_non_empty"] = is_control
+                 else bool(out["one_record_per_step"] and out["t_plus_p_equals_totals"]))
     tot = {}
     for site in ("T", "P"):
         for k in ("projCount", "projRaised", "projRaisedPresent", "projRaisedAbsent"):
@@ -6932,22 +6929,32 @@ def y_plug_session(case: Path, spec: dict, controls: dict, text: str) -> dict:
     return res
 
 
+def reached_stop_or_end(text: str, exit_code, steps: list, times: list, stop, end, watcher_stop, stopped_by_watcher: bool):
+    """(completed, reached, reason) of a child that may carry a step stop (`stop`, a cap) and an end time (`end`). Complete = it exited 0, closed normally, no watcher stopped it,
+    and it reached the step stop OR its end time within one step (the last logged step length: OF-13 ends the run when time passes endTime - dt/2). `reached` says which
+    ("reached its step stop N" first, so a child that stopped at its cap reads as before; "reached endTime at step N"); a child that reached neither is INCOMPLETE with the reason
+    of its own kind (the step stop's when it has one: OI-144: BATCH 96's CTRL37, B_TV2 and CTRL36 ended at endTime before their cap 1990 and were called INADMISSIBLE)."""
+    closed = bool(exit_code == 0 and any(k in text for k in COMPLETED) and watcher_stop is None and not stopped_by_watcher)
+    dt_last = (times[-1] - times[-2]) if len(times) >= 2 else 0.0
+    at_stop = bool(stop is not None and steps and max(steps) >= int(stop))
+    at_end = bool(end is not None and times and dt_last > 0 and abs(max(times) - float(end)) <= dt_last)
+    if closed and at_stop:
+        return True, f"reached its step stop {stop}", None
+    if closed and at_end:
+        return True, f"reached endTime at step {max(steps) if steps else len(times)}", None
+    if stop is not None:
+        return False, None, f"did not reach step {stop}: exit code {exit_code}, last logged step {max(steps) if steps else None}"
+    return False, None, f"did not reach the end time {end}: exit code {exit_code}, last logged time {max(times) if times else None}"
+
+
 def y_plug_child(case: Path, spec: dict, text: str, exit_code, wall_seconds, concurrency, times: list, watcher_stop, watcher_verdict,
                  stopped_by_watcher: bool, controls: dict | None = None) -> dict:
     """A child of a Y PLUG series (design 2026-10-14-case-symmetric-y-plug.md): the restart-test pair Y80_RT_A / Y80_RT_B (scored by y_rt_report) or a clot child
     (Y81_*_PLUG; its verdict is the plug assessor's, y_plug_session). `completed` = it reached its stop (RT: the step of its leg; a clot child: its end time within one
     step; a clot child that a wall budget stopped is INCOMPLETE by this rule, and its chain continues from the restart)."""
     stop = stop_step_of_child(case, spec)
-    if stop is not None:
-        steps = [int(v) for v in re.findall(r"^PHASE_CLOT_DT step=(\d+) ", text, re.M)]
-        completed = bool(exit_code == 0 and any(k in text for k in COMPLETED) and steps and max(steps) >= stop and watcher_stop is None and not stopped_by_watcher)
-        reason = None if completed else f"did not reach step {stop}: exit code {exit_code}, last logged step {max(steps) if steps else None}"
-    else:
-        end = spec["end_time_s"]
-        dt_last = (times[-1] - times[-2]) if len(times) >= 2 else 0.0
-        completed = bool(exit_code == 0 and any(k in text for k in COMPLETED) and times and dt_last > 0 and abs(max(times) - end) <= dt_last
-                         and watcher_stop is None and not stopped_by_watcher)
-        reason = None if completed else f"did not reach the end time {end}: exit code {exit_code}, last logged time {max(times) if times else None}"
+    steps = [int(v) for v in re.findall(r"^PHASE_CLOT_DT step=(\d+) ", text, re.M)]
+    completed, reached, reason = reached_stop_or_end(text, exit_code, steps, times, stop, spec.get("end_time_s") if stop is not None else spec["end_time_s"], watcher_stop, stopped_by_watcher)
     return {
         "child_id": spec["child_id"], "series": spec["series"],
         "wall_shear_rate_1_s": spec["wall_shear_rate_1_s"], "mean_velocity_m_s": spec["mean_velocity_m_s"],
@@ -6955,7 +6962,7 @@ def y_plug_child(case: Path, spec: dict, text: str, exit_code, wall_seconds, con
         "growth": spec["growth"], "wall_condition": spec["wall_condition"], "adhesive_strength_pa": spec["adhesive_strength_pa"],
         "exit_code": exit_code, "wall_seconds": wall_seconds, "concurrency": concurrency,
         "step_count": len(times), "final_log_time_s": max(times) if times else None,
-        "completed": completed, "watcher_stop": watcher_stop, "watcher_verdict": None,
+        "completed": completed, "reached": reached, "watcher_stop": watcher_stop, "watcher_verdict": None,
         "status": "COMPLETE" if completed else "INCOMPLETE", "verdict_note": None, "ran": len(times) > 0,
         "cohesive_release_cells": 0, "admissible": completed, "bounded": completed, "bounds_reason": reason,
         "y_plug": y_plug_block(case, spec, controls, text, stop),
@@ -6973,16 +6980,7 @@ def s262_child(case: Path, spec: dict, text: str, exit_code, wall_seconds, concu
     and none of them is gated here."""
     stop = stop_step_of_child(case, spec)
     steps = [int(v) for v in re.findall(r"^PHASE_CLOT_DT step=(\d+) ", text, re.M)]
-    if stop is not None:
-        completed = bool(exit_code == 0 and any(k in text for k in COMPLETED) and steps and max(steps) >= int(stop)
-                         and watcher_stop is None and not stopped_by_watcher)
-        reason = None if completed else f"did not reach step {stop}: exit code {exit_code}, last logged step {max(steps) if steps else None}"
-    else:
-        end = spec.get("end_time_s")
-        dt_last = (times[-1] - times[-2]) if len(times) >= 2 else 0.0
-        completed = bool(end is not None and exit_code == 0 and any(k in text for k in COMPLETED) and times and dt_last > 0
-                         and abs(max(times) - float(end)) <= dt_last and watcher_stop is None and not stopped_by_watcher)
-        reason = None if completed else f"did not reach the end time {end}: exit code {exit_code}, last logged time {max(times) if times else None}"
+    completed, reached, reason = reached_stop_or_end(text, exit_code, steps, times, stop, spec.get("end_time_s"), watcher_stop, stopped_by_watcher)
     s26 = s26_report(text, spec)
     if (s26.get("fixed_dt") or None) is not None:
         s26["fixed_dt"]["inlet_flux"] = fixed_dt_inlet_flux(case)      # FD_6's inlet-flow line (design 4b) reads it
@@ -6998,7 +6996,7 @@ def s262_child(case: Path, spec: dict, text: str, exit_code, wall_seconds, concu
         "growth": spec.get("growth"), "wall_condition": spec.get("wall_condition"), "adhesive_strength_pa": spec.get("adhesive_strength_pa"),
         "exit_code": exit_code, "wall_seconds": wall_seconds, "concurrency": concurrency,
         "step_count": len(steps), "final_log_time_s": max(times) if times else None,
-        "completed": completed, "watcher_stop": watcher_stop, "watcher_verdict": None,
+        "completed": completed, "reached": reached, "watcher_stop": watcher_stop, "watcher_verdict": None,
         "status": "COMPLETE" if completed else "INCOMPLETE", "verdict_note": None, "ran": len(steps) > 0,
         "cohesive_release_cells": 0, "admissible": completed_s34, "bounded": completed, "bounds_reason": reason or s34["reason"] or s34h_reason,
         "s26": s26, "s34": s34, "s34_hull_ok": s34h_ok, "s34_hull_reason": s34h_reason,

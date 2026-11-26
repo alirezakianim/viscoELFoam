@@ -3,6 +3,44 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release ce33af99 (2026-11-25): only the cases still to launch are built and checked; a narrower clot at the fork (BATCH 97)
+
+### Solver
+
+- No change. This release ships the solver of release 93bfa33a.
+
+### Cases and tools
+
+- **The active set.** The controls file now holds only the cases still to
+  launch (5 children). The 104 cases that have already run moved to
+  `cases/AM2020_planar_mural_detachment/archive/retiredChildren.json`;
+  `scripts/retire_children.py revive <id> --root <scratch copy>` brings one
+  back byte-identical, `apply` retires the returned ones at each release.
+  `scripts/check_active_set.py` runs first in the build and refuses a returned
+  case, a batch in the notebook tables that is not pending, a retired case
+  name in a script the build runs, or a dry run that grows past its budget.
+  The main dry run went from about 10,500 lines to about 3,500 and the whole
+  build from over three hours to under half an hour.
+- **BATCH 97, a narrower clot at the fork.** The generator admits a stadium
+  `clot_override` (`width_D0`, `length_D0`, with the physical length pinned by
+  `clot_length_phys_m`) on a clot child of the measured-angle fork series.
+  `MCA_W86` is the 36.5 kPa fork run with the clot 0.86 D0 wide instead of
+  0.92 D0, at the same 8 mm length; `MCA_W86_R` is 0.86 D0 wide and 5.16 mm
+  long. The fluid gap between the clot and the parent wall goes from 3 and 5
+  mesh cells to 6 and 8 on the same mesh. The question is whether a clot with
+  a better-resolved gap is held at the fork or keeps sliding as the wider one
+  does. Each case carries its scoring rules in `expectation`; a run is read at
+  the last frame it wrote, against the wider clot's run at the same frame.
+- The notebook's launch cell is now executed by two checks before a release
+  (`scripts/check_notebook_cell_order.py`,
+  `scripts/check_notebook_launch_cell.py`), after a release stopped on a name
+  read before it was assigned.
+- Unpacking a restart state shared by two cases reads the archive once
+  (9 s instead of about 3 min on a 700 MB state). A case that reaches its end
+  time before its step stop is now reported complete.
+- The scripts of BATCH 96 (`slide_probe_gate.py`) and of earlier retired
+  batches left the repository with their cases.
+
 ## Release 93bfa33a (2026-11-25): a restart probe of the late slide of a held clot (BATCH 96) and one measuring key
 
 ### Solver

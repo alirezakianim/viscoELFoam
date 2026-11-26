@@ -387,14 +387,18 @@ def sibling_restart(driver, tmp: Path) -> None:
 def real_data(driver, tmp: Path) -> str:
     if not D75.is_file():
         return "SKIPPED (the D75 tarball is absent here; the synthetic fixtures above carry the checks)"
-    info = driver.extract_from_tarball(D75, ["D75_refI"], tmp / "d75")
-    assert "0.0002" not in info["children"]["D75_refI"], info
-    # measured on the tarball's member list: 8 full writes (every 5 ms) among 216 time directories, the rest frames
-    assert info["children"]["D75_refI"] == ["0.005", "0.01", "0.015", "0.02", "0.025", "0.03", "0.035", "0.04"], info["children"]
-    # the real 0.0002 frame was not extracted (no w), but is it a frame to the driver? classify it from the tarball
     import tarfile
+    with tarfile.open(D75, "r:gz") as tf:        # the returned run's own child name is read from its members (one `*_refI` child), not spelt here: preflight/ is evidence, not the active set
+        refi = sorted({m.name.split("/")[2] for m in tf if m.name.count("/") >= 2 and m.name.split("/")[1] == "runs" and m.name.split("/")[2].endswith("_refI")})
+    assert len(refi) == 1, refi
+    refi = refi[0]
+    info = driver.extract_from_tarball(D75, [refi], tmp / "d75")
+    assert "0.0002" not in info["children"][refi], info
+    # measured on the tarball's member list: 8 full writes (every 5 ms) among 216 time directories, the rest frames
+    assert info["children"][refi] == ["0.005", "0.01", "0.015", "0.02", "0.025", "0.03", "0.035", "0.04"], info["children"]
+    # the real 0.0002 frame was not extracted (no w), but is it a frame to the driver? classify it from the tarball
     frame = tmp / "d75frame" / "0.0002"
-    pre = "case-after-run-AM2020_planar_mural_detachment/runs/D75_refI/0.0002/"
+    pre = f"case-after-run-AM2020_planar_mural_detachment/runs/{refi}/0.0002/"
     with tarfile.open(D75, "r:gz") as tf:
         for m in tf:
             if m.isfile() and m.name.startswith(pre):
@@ -403,9 +407,9 @@ def real_data(driver, tmp: Path) -> str:
                 dst.write_bytes(tf.extractfile(m).read())
     kind, why = driver.classify(frame)
     assert kind == "frame" and (frame / "uniform" / "time").is_file(), (kind, why)
-    chosen, verdicts = driver.choose(tmp / "d75" / "D75_refI")
+    chosen, verdicts = driver.choose(tmp / "d75" / refi)
     assert chosen.name == "0.04" and verdicts[-1]["kind"] == "full", verdicts
-    return f"D75_refI: real frame 0.0002 is a {kind} although it holds uniform/time ({why[:60]}...); real 0.04 is full and intact"
+    return f"{refi}: real frame 0.0002 is a {kind} although it holds uniform/time ({why[:60]}...); real 0.04 is full and intact"
 
 
 def windowed_restart(driver, tmp: Path) -> None:
@@ -531,6 +535,75 @@ def probe_fixture(tmp: Path, label: str, *, controls_extra: dict | None = None, 
     return root, tar, controls
 
 
+OLD_COPY_LOOP = """            for child in (c for c in children if source_of[c] == src_child):
+                out = (dest / child / rel).resolve()
+                if dest.resolve() not in out.parents:
+                    raise RestartError(4, f"archive member {m.name} would leave {dest}")
+                out.parent.mkdir(parents=True, exist_ok=True)
+                with tf.extractfile(m) as src, open(out, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                wanted += 1
+"""        # the released inner loop (one extractfile per child), restored in a scratch copy below
+
+
+def shared_source_single_read(driver, tmp: Path) -> None:
+    """OI-143: two children that share one source are staged from ONE read of each member. A second extractfile() on a gzip stream
+    rewinds it and decompresses from the start (138 s against 6.9 s on the real tarball). The tarball is synthetic (incompressible
+    members, so a rewind is a real decompress); the gzip stream's seeks are recorded and none may go backwards."""
+    import gzip
+    root = tmp / "shared_src"
+    root.mkdir()
+    child = make_case(root / "w35", control=fo_control())
+    make_full(child, "0.01", 1)
+    for name in ("w", "U", "p"):
+        with open(child / "0.01" / name, "ab") as fh:
+            fh.write(os.urandom(300_000))                  # past one 64 KiB / 1 MiB chunk: a member is read in several pieces
+    make_frame(child, "0.0102")
+    runs = root / "case-after-run-X" / "runs"
+    shutil.copytree(child, runs / "W_35", dirs_exist_ok=True)
+    tar = root / "case-after-run.tar.gz"
+    with tarfile.open(tar, "w:gz") as tf:
+        tf.add(root / "case-after-run-X", arcname="case-after-run-X")
+    controls = root / "controls.json"
+    controls.write_text(json.dumps({"children": [{"child_id": "W_35"}, {"child_id": "P1", "restart_source_child": "W_35"}, {"child_id": "P2", "restart_source_child": "W_35"}]}))
+
+    def run(mod, children, dest):
+        backward, orig = [], gzip.GzipFile.seek
+
+        def seek(self, offset, whence=0):
+            if whence == 0 and offset < self.tell():
+                backward.append((self.tell(), offset))
+            return orig(self, offset, whence)
+        gzip.GzipFile.seek = seek
+        try:
+            rec = mod.extract_from_tarball(tar, children, dest, controls)
+        finally:
+            gzip.GzipFile.seek = orig
+        return rec, backward
+
+    def files(d):
+        return {str(f.relative_to(d)): f.read_bytes() for f in sorted(d.rglob("*")) if f.is_file()}
+    one, b1 = run(driver, ["P1"], root / "one")
+    two, b2 = run(driver, ["P1", "P2"], root / "two")
+    assert b1 == [] and b2 == [], (b1, b2)
+    f1, f2a, f2b = files(root / "one" / "P1"), files(root / "two" / "P1"), files(root / "two" / "P2")
+    assert f1 and "0.01/w" in f1 and len(f1["0.01/w"]) > 300_000 and not any(k.startswith("0.0102") for k in f1), sorted(f1)
+    assert f2a == f1 and f2b == f1, "two children sharing a source must each get exactly what one child gets"
+    assert two["members_extracted"] == 2 * one["members_extracted"] and two["children"] == {"P1": ["0.01"], "P2": ["0.01"]}, (one, two)
+    print(f"  stages two children of one source from one read of each member: byte-equal to the one-child result ({len(f1)} files), no backward seek on the gzip stream")
+    # the guard can fail: the released inner loop, restored in a scratch copy, must rewind and the test above must see it
+    text = DRIVER.read_text()
+    first, last = text.index("            outs = []\n"), text.index("            wanted += len(outs)\n") + len("            wanted += len(outs)\n")
+    scratch_text = text[:first] + OLD_COPY_LOOP + text[last:]
+    scratch = tmp / "driver_old_copy_loop.py"
+    scratch.write_text(scratch_text)
+    old = load(scratch, "restart_driver_old_copy_loop")
+    rec, bad = run(old, ["P1", "P2"], root / "old")
+    assert bad, "the released loop was expected to rewind the gzip stream; the test cannot fail"
+    assert files(root / "old" / "P1") == f1                  # the old loop's bytes were right; only its cost was wrong
+    print(f"  the released loop (scratch copy) rewinds the stream {len(bad)} times on the same fixture: the test above fails on it")
+
+
 def probe_alias(driver, tmp: Path) -> None:
     root, tar, controls = probe_fixture(tmp, "ok")
     dest = root / "dest"
@@ -548,7 +621,7 @@ def probe_alias(driver, tmp: Path) -> None:
     # refusals
     for label, call, code, text in (
         ("a probe whose controls entry is missing (the tarball holds no W_RS_35)", lambda: driver.extract_from_tarball(tar, ["W_RS_35"], root / "d1", root / "no_such_controls.json"), 2, "W_RS_35"),
-        ("a source child the tarball does not hold", lambda: driver.extract_from_tarball(tar, ["W_RS_35"], root / "d2", probe_fixture(tmp, "other", controls_extra={"restart_source_child": "W_281"})[2]), 2, "W_RS_35 (as W_281)"),
+        ("a source child the tarball does not hold", lambda: driver.extract_from_tarball(tar, ["W_RS_35"], root / "d2", probe_fixture(tmp, "other", controls_extra={"restart_source_child": "SRC_ABSENT"})[2]), 2, "W_RS_35 (as SRC_ABSENT)"),
         ("a source child that is a path", lambda: driver.extract_from_tarball(tar, ["W_RS_35"], root / "d3", probe_fixture(tmp, "path", controls_extra={"restart_source_child": "../W_35"})[2]), 4, "not a child id"),
     ):
         try:
@@ -1075,12 +1148,12 @@ def s34_cases(mod, tmp: Path) -> None:
     for name, log in (("fd_pre", PRE_S34_LOG), ("fd_none", None)):
         case, src = s34_pair(root(name), log, control=FD_CONTROL)
         (src / "system" / "controlDict").write_text(CONTROL + "adjustTimeStep yes;\ndeltaT 1e-06;\n")
-        (case / "child.json").write_text(json.dumps({"child_id": "FD_W", "restart_kind": "fixed_dt", "fixed_delta_t_s": 5e-08, "restart_source_index": 1}))
+        (case / "child.json").write_text(json.dumps({"child_id": "SYN_FD", "restart_kind": "fixed_dt", "fixed_delta_t_s": 5e-08, "restart_source_index": 1}))
         s34_expect(mod, f"fixed_dt from {name}", None, "", case, src)
         (case / "child.json").write_text(json.dumps({"child_id": "X", "restart_kind": "step_halved", "restart_source_index": 1}))
         s34_expect(mod, f"step_halved from {name}", 4, "restart_kind fixed_dt", case, src)
-    # a fixed_dt child that DECLARES restart_state_release "s34" (FD_8 / FD_7 / FD_6, readers of FD_W's returned S34 write) has no exemption: the markers are required (probe rev. 3, R3.5 row 12)
-    declared = {"child_id": "FD_8", "restart_kind": "fixed_dt", "fixed_delta_t_s": 5e-08, "restart_source_index": 1, "restart_state_release": "s34"}
+    # a fixed_dt child that DECLARES restart_state_release "s34" (SYN_RD / SYN_RD2 / SYN_RD3, readers of SYN_FD's returned S34 write) has no exemption: the markers are required (probe rev. 3, R3.5 row 12)
+    declared = {"child_id": "SYN_RD", "restart_kind": "fixed_dt", "fixed_delta_t_s": 5e-08, "restart_source_index": 1, "restart_state_release": "s34"}
     for name, log, code, text, over in (("fd_decl_s34", S34_FCT_LOG, None, "", {}), ("fd_decl_pre", PRE_S34_LOG, 4, "child.json declares restart_state_release 's34'", {}),
                                         ("fd_decl_none", None, 4, "child.json declares restart_state_release 's34'", {}), ("fd_decl_bad", S34_FCT_LOG, 4, "must be one of ['s34', 's33']", {"restart_state_release": "s35"})):
         case, src = s34_pair(root(name), log, control=FD_CONTROL)
@@ -1089,7 +1162,7 @@ def s34_cases(mod, tmp: Path) -> None:
         s34_expect(mod, f"fixed_dt declaring s34, {name}", code, text, case, src)
     # restart_state_release "s33" (S37 run 1, the 3373 pair): the copied start of the source session, admitted only under adaptive_dt and only on the proof of the source session's restart.json (PROVENANCE_FILE)
     ADAPTIVE = CONTROL + "adjustTimeStep yes;\ndeltaT 5e-07;\n"      # the child's own initial step; the source's differs (1e-06), so the kind is not inert
-    s33_child = {"child_id": "S37_FREE_3373", "restart_kind": "adaptive_dt", "restart_source_index": 1, "restart_state_release": "s33"}
+    s33_child = {"child_id": "SYN_FREE_3373", "restart_kind": "adaptive_dt", "restart_source_index": 1, "restart_state_release": "s33"}
 
     def s33_fixture(name, *, record=None, child=None, edit=None):
         case, src = s34_pair(root(name), PRE_S34_LOG, control=ADAPTIVE)
@@ -1194,7 +1267,7 @@ def fdr_warmup(mod, label: str, tmp: Path, want_code: int | None, want_text: str
     root.mkdir()
     case, src = make_case(root / "a", control=CONTROL + tail), make_case(root / "b", control=CONTROL + FDR_SRC_TAIL)
     make_full(src, "0.01", 1)
-    (case / "child.json").write_text(json.dumps({"child_id": "FD_W", "restart_kind": "fixed_dt", "fixed_delta_t_s": dt, "restart_source_index": 1}))
+    (case / "child.json").write_text(json.dumps({"child_id": "SYN_FD", "restart_kind": "fixed_dt", "fixed_delta_t_s": dt, "restart_source_index": 1}))
     return s34_expect(mod, f"fixed_dt warm-up, {label}", want_code, want_text, case, src)
 
 
@@ -1205,7 +1278,7 @@ def fdr_reader(mod, label: str, tmp: Path, want_code: int | None, want_text: str
     root.mkdir()
     case, src = s34_pair(root, S34_FCT_LOG, control=CONTROL + tail)
     (src / "system" / "controlDict").write_text(CONTROL + fdr_tail())
-    (case / "child.json").write_text(json.dumps({"child_id": "FD_8", "restart_kind": "fixed_dt", "fixed_delta_t_s": dt, "restart_source_index": 1, "write_every_step": True, "restart_state_release": "s34"}))
+    (case / "child.json").write_text(json.dumps({"child_id": "SYN_RD", "restart_kind": "fixed_dt", "fixed_delta_t_s": dt, "restart_source_index": 1, "write_every_step": True, "restart_state_release": "s34"}))
     return s34_expect(mod, f"fixed_dt reader, {label}", want_code, want_text, case, src)
 
 
@@ -1233,8 +1306,8 @@ def fixed_dt_cases(mod, tmp: Path) -> None:
         fdr_reader(mod, f"{key} {val} differs from the warm-up", tmp, 3, FDR_DIFFERS, rtail(writeInterval="1", **{key: val}))
     fdr_reader(mod, "adjustTimeStep yes", tmp, 3, "needs `adjustTimeStep no`", rtail(ats="yes"))
     fdr_reader(mod, "deltaT 5e-07 for child.json 2e-08", tmp, 3, "needs deltaT = child.json fixed_delta_t_s", rtail(dt="5e-07"))
-    # a reader at the warm-up's own dt (FD_8): the write keys alone are what the kind masks
-    rec = fdr_reader(mod, "FD_8 at the warm-up's dt", tmp, None, "", fdr_tail(writeControl="timeStep", writeInterval="1", purgeWrite="10"), dt=5e-08)
+    # a reader at the warm-up's own dt (SYN_RD): the write keys alone are what the kind masks
+    rec = fdr_reader(mod, "SYN_RD at the warm-up's dt", tmp, None, "", fdr_tail(writeControl="timeStep", writeInterval="1", purgeWrite="10"), dt=5e-08)
     assert set(k for k, v in rec["declared_differences"]["system/controlDict"].items() if v[0] != v[1]) == {"writeControl", "writeInterval", "purgeWrite"}, rec["declared_differences"]
 
 
@@ -1264,13 +1337,22 @@ def fixed_dt_mutants(tmp: Path) -> None:
 
 def stage_restart_s34(tmp: Path) -> None:
     """The runner's stage_restart (the session's start, minute 3) applies S34 section 5 per child before Allrun does (verification 14 B6): a source whose release is pre-S34 or cannot be decided from what it carries is refused unless the child's
-    restart_kind is fixed_dt. Run through the runner's own function and the REAL controls (FD_W is the fixed_dt warm-up restarting MCA_NT; MCA_NT itself has no kind). Each negative asserts its own words; the guard is then deleted in a scratch copy of the runner."""
+    restart_kind is fixed_dt. Run through the runner's own function and SYNTHETIC controls by role (SYN_FD is a fixed_dt child restarting SYN_BASE; SYN_BASE has no kind; SYN_RD is a fixed_dt reader declaring s34). Each negative asserts its own words; the guard is then deleted in a scratch copy of the runner."""
     sys.path.insert(0, str(ROOT / "scripts"))
     import check_notebook_batch_selector as nbsel
     runner_text = nbsel.RUNNER.read_text()
     guard = "            driver.s34_state_refusal(source / child, kinds[child], declared[child], indexes[child])"
     assert runner_text.count(guard) == 1, "the runner's S34 line moved"
-    driver_path = CASE_SCRIPTS / "restart_driver.py"
+    # the controls are SYNTHETIC, by role (no live child needs these kinds): a copy of the driver beside its own constant/mainCaseControls.json, which is where the driver reads them
+    sc = tmp / "s34_roles"
+    (sc / "scripts").mkdir(parents=True)
+    (sc / "constant").mkdir()
+    driver_path = sc / "scripts" / "restart_driver.py"
+    shutil.copyfile(CASE_SCRIPTS / "restart_driver.py", driver_path)
+    (sc / "constant" / "mainCaseControls.json").write_text(json.dumps({"children": [
+        {"child_id": "SYN_BASE"},
+        {"child_id": "SYN_FD", "restart_kind": "fixed_dt", "restart_source_child": "SYN_BASE", "restart_source_index": 3373},
+        {"child_id": "SYN_RD", "restart_kind": "fixed_dt", "restart_source_child": "SYN_FD", "restart_source_index": 3948, "restart_state_release": "s34"}]}))
     ns = nbsel.runner_namespace()
     mutant = {"__name__": "runner_without_s34", "__file__": str(nbsel.RUNNER)}
     exec(compile(runner_text.replace(guard, "            pass"), str(nbsel.RUNNER), "exec"), mutant)
@@ -1278,7 +1360,7 @@ def stage_restart_s34(tmp: Path) -> None:
     exec(compile(runner_text.replace(guard, "            driver.s34_state_refusal(source / child, kinds[child])"), str(nbsel.RUNNER), "exec"), mutant_decl)
     n = [0]
 
-    def source(log: str | None, as_tarball: bool, child: str = "MCA_NT", index: int = 1):
+    def source(log: str | None, as_tarball: bool, child: str = "SYN_BASE", index: int = 1):
         """a source of `child` with one full write at 0.01 and the log `log` (None: no log); a directory <d>/<child> or a case-after-run tarball of it."""
         n[0] += 1
         r = tmp / f"stage34_{n[0]}"
@@ -1306,285 +1388,46 @@ def stage_restart_s34(tmp: Path) -> None:
             return
         raise AssertionError(f"{label}: ACCEPTED, must be refused ({want!r})")
     drv = load(driver_path, "restart_driver_kinds")
-    assert drv.restart_kinds(["FD_W", "FD_8", "MCA_NT"]) == {"FD_W": "fixed_dt", "FD_8": "fixed_dt", "MCA_NT": None}, drv.restart_kinds(["FD_W", "FD_8", "MCA_NT"])
+    assert drv.restart_kinds(["SYN_FD", "SYN_RD", "SYN_BASE"]) == {"SYN_FD": "fixed_dt", "SYN_RD": "fixed_dt", "SYN_BASE": None}, drv.restart_kinds(["SYN_FD", "SYN_RD", "SYN_BASE"])
     broken = tmp / "controls_broken.json"
     broken.write_text("{not json")
-    assert drv.restart_kinds(["FD_W"], broken) == {"FD_W": None}      # an unreadable controls file is the strictest reading: no exempt kind
+    assert drv.restart_kinds(["SYN_FD"], broken) == {"SYN_FD": None}      # an unreadable controls file is the strictest reading: no exempt kind
     saved = os.environ.get("AM2020_RESTART_FROM")
     try:
         for as_tar, where in ((False, "directory"), (True, "tarball")):
             src_, dest = source(S34_FCT_LOG, as_tar)
-            assert stage(ns, src_, dest, ["MCA_NT"])["chosen"] == {"MCA_NT": "0.01"}, where
+            assert stage(ns, src_, dest, ["SYN_BASE"])["chosen"] == {"SYN_BASE": "0.01"}, where
             src_, dest = source(PRE_S34_LOG, as_tar)
-            refused(ns, f"{where}, a pre-S34 log, MCA_NT (no kind)", src_, dest, ["MCA_NT"], "a release before S34")
+            refused(ns, f"{where}, a pre-S34 log, SYN_BASE (no kind)", src_, dest, ["SYN_BASE"], "a release before S34")
             src_, dest = source(None, as_tar)
-            refused(ns, f"{where}, NO log, MCA_NT (no kind)", src_, dest, ["MCA_NT"], "cannot be decided")
-            fd_child = "MCA_NT" if as_tar else "FD_W"        # a tarball is read under the child's restart_source_child (MCA_NT); a directory is laid out by the REQUESTED child
+            refused(ns, f"{where}, NO log, SYN_BASE (no kind)", src_, dest, ["SYN_BASE"], "cannot be decided")
+            fd_child = "SYN_BASE" if as_tar else "SYN_FD"        # a tarball is read under the child's restart_source_child (SYN_BASE); a directory is laid out by the REQUESTED child
             src_, dest = source(PRE_S34_LOG, as_tar, fd_child, 3373)
-            assert stage(ns, src_, dest, ["FD_W"])["chosen"] == {"FD_W": "0.01"}, where                # fixed_dt, no declaration: the exception
+            assert stage(ns, src_, dest, ["SYN_FD"])["chosen"] == {"SYN_FD": "0.01"}, where                # fixed_dt, no declaration: the exception
             src_, dest = source(None, as_tar, fd_child, 3373)
-            assert stage(ns, src_, dest, ["FD_W"])["chosen"] == {"FD_W": "0.01"}, where                # fixed_dt from a state of unknown release
-            rd_child = "FD_W" if as_tar else "FD_8"          # the reader FD_8 restarts from the tarball's FD_W write (restart_source_child); a directory is laid out by the requested child
+            assert stage(ns, src_, dest, ["SYN_FD"])["chosen"] == {"SYN_FD": "0.01"}, where                # fixed_dt from a state of unknown release
+            rd_child = "SYN_FD" if as_tar else "SYN_RD"          # the reader SYN_RD restarts from the tarball's SYN_FD write (restart_source_child); a directory is laid out by the requested child
             src_, dest = source(S34_FCT_LOG, as_tar, rd_child, 3948)
-            assert stage(ns, src_, dest, ["FD_8"])["chosen"] == {"FD_8": "0.01"}, where                 # FD_8 declares restart_state_release s34: an S34 state is admitted
+            assert stage(ns, src_, dest, ["SYN_RD"])["chosen"] == {"SYN_RD": "0.01"}, where                 # SYN_RD declares restart_state_release s34: an S34 state is admitted
             src_, dest = source(PRE_S34_LOG, as_tar, rd_child, 3948)
-            refused(ns, f"{where}, a pre-S34 log, FD_8 (declares s34)", src_, dest, ["FD_8"], "declares restart_state_release 's34'")
+            refused(ns, f"{where}, a pre-S34 log, SYN_RD (declares s34)", src_, dest, ["SYN_RD"], "declares restart_state_release 's34'")
             src_, dest = source(None, as_tar, rd_child, 3948)
-            refused(ns, f"{where}, NO log, FD_8 (declares s34)", src_, dest, ["FD_8"], "declares restart_state_release 's34'")
+            refused(ns, f"{where}, NO log, SYN_RD (declares s34)", src_, dest, ["SYN_RD"], "declares restart_state_release 's34'")
         # the guard deleted in a scratch copy of the runner: the undecided and the pre-S34 state are then ACCEPTED at the session's start
         for log, label in ((None, "undecided"), (PRE_S34_LOG, "pre-S34")):
             src_, dest = source(log, False)
-            assert stage(mutant, src_, dest, ["MCA_NT"])["chosen"] == {"MCA_NT": "0.01"}, label
+            assert stage(mutant, src_, dest, ["SYN_BASE"])["chosen"] == {"SYN_BASE": "0.01"}, label
             print(f"  can fail: without the runner's S34 line a {label} directory is ACCEPTED at the session's start")
         for log, label in ((None, "undecided"), (PRE_S34_LOG, "pre-S34")):
-            src_, dest = source(log, False, "FD_8", 3948)
-            assert stage(mutant_decl, src_, dest, ["FD_8"])["chosen"] == {"FD_8": "0.01"}, label
-            print(f"  can fail: without the declaration passed on, a {label} state is ACCEPTED for FD_8 at the session's start")
+            src_, dest = source(log, False, "SYN_RD", 3948)
+            assert stage(mutant_decl, src_, dest, ["SYN_RD"])["chosen"] == {"SYN_RD": "0.01"}, label
+            print(f"  can fail: without the declaration passed on, a {label} state is ACCEPTED for SYN_RD at the session's start")
     finally:
         if saved is None:
             os.environ.pop("AM2020_RESTART_FROM", None)
         else:
             os.environ["AM2020_RESTART_FROM"] = saved
-    print("  stage_restart (the session's start): a directory or a tarball whose log is pre-S34, or that carries no log, is refused for MCA_NT (no kind); the fixed_dt warm-up FD_W is admitted from both, and its reader FD_8 (declares restart_state_release s34) is admitted only from a state whose log carries the S34 markers")
-
-
-FDW_DICTIONARIES = ROOT / "scripts" / "fixtures" / "fdw_returned_dictionaries"      # the seven dictionaries FD_W returned in run 20261120-205355 (PROVENANCE.txt there)
-FDW_INDEX = 3948                                                                      # FD_W's last write there (0.0104025408); FD_8 / FD_7 / FD_6 restart from it
-FDW_KEYS = {"adjustTimeStep", "deltaT", "writeControl", "writeInterval", "purgeWrite"}   # the only controlDict entries the three readers may declare as different (restart_kind fixed_dt, reading)
-
-
-def b_real(driver, tmp: Path) -> None:
-    """B-REAL (probe design rev. 3, R3.5 row 15; a release gate): the REAL generator writes FD_8, FD_7 and FD_6, and `restart` (no apply) of each, against the seven dictionaries FD_W returned, must exit 0 with the
-    declared differences limited to the controlDict entries the fixed_dt reader frees. Any other dictionary line the release changed is exit 3 ('a restart under other dictionaries is another experiment')."""
-    import subprocess
-    controls = json.loads((CASE_SCRIPTS.parent / "constant" / "mainCaseControls.json").read_text())["children"]
-    kids = [c["child_id"] for c in controls if c.get("restart_source_child") == "FD_W" and c.get("restart_kind") == "fixed_dt" and c.get("restart_state_release")]
-    assert kids == ["FD_8", "FD_7", "FD_6", "S37_8", "S37_7", "S37_2", "S37_6"], f"the fixed_dt readers of FD_W's returned write in the controls are {kids} (BATCH 94's three, then BATCH 95's four on the S37 build: same dictionaries)"
-    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "runs", "postProcessing", "log.*")
-    root_of = {}
-    for n_, launch in enumerate((kids[:3], kids[3:])):      # one launch set per fresh case copy: both together are over the 8 GiB per-launch cap, and the generator refuses an existing runs/
-        cases = tmp / "b_real" / f"cases{n_}"
-        cases.mkdir(parents=True)
-        for name in (CASE_SCRIPTS.parent.name, "AM2020_straight_tube_growth_mechanics_smoke", "AM2020_mural_geometry_gate"):
-            shutil.copytree(CASE_SCRIPTS.parent.parent / name, cases / name, ignore=ignore)
-        root = cases / CASE_SCRIPTS.parent.name
-        done = subprocess.run([sys.executable, "-B", str(root / "scripts" / "create_cases.py"), *launch], capture_output=True, text=True, cwd=root)
-        assert done.returncode == 0, f"the generator refused {launch} (exit {done.returncode}): {(done.stdout + done.stderr)[-600:]}"
-        root_of.update({k_: root for k_ in launch})
-    src = tmp / "b_real" / "FD_W"
-    shutil.copytree(FDW_DICTIONARIES, src, ignore=shutil.ignore_patterns("PROVENANCE.txt"))
-    for rel in driver.DICTIONARIES:
-        assert (src / rel).is_file(), f"the fixture lacks {rel}"
-    make_full(src, "0.0104025408", FDW_INDEX)
-    (src / "log.phaseClotAxisymmetricFluid").write_text(S34_FCT_LOG)           # FD_W ran under S34 (the readers declare it): the state carries the markers
-    for kid in kids:
-        rec = driver.restart(root_of[kid] / "runs" / kid, src, False)
-        assert rec["chosen"] == "0.0104025408" and rec["chosen_index"] == FDW_INDEX and rec["restart_kind"] == "fixed_dt" and rec["fixed_dt_reading"] is True, (kid, rec)
-        assert rec["dictionaries_differ_and_were_accepted"] == [], (kid, rec["dictionaries_differ_and_were_accepted"])
-        shown = {rel: sorted(k for k, v in d.items() if v[0] != v[1]) for rel, d in rec["declared_differences"].items()}
-        assert set(shown) == {"system/controlDict"} and set(shown["system/controlDict"]) <= FDW_KEYS, (kid, shown)
-        assert {"writeControl", "writeInterval", "purgeWrite"} <= set(shown["system/controlDict"]), (kid, shown)
-        print(f"  {kid}: restart of FD_W's returned write {rec['chosen']} (index {FDW_INDEX}) accepted; differs from the returned dictionaries only in {shown['system/controlDict']}")
-    # the negative that must fire: one extra line in a returned dictionary is another experiment (exit 3, naming the file)
-    for rel in ("constant/phaseClotProperties", "system/fvSchemes"):
-        bad = tmp / "b_real" / "bad" / Path(rel).name
-        shutil.copytree(src, bad)
-        (bad / rel).write_text((bad / rel).read_text() + "\nextraLine 1;\n")
-        expect(f"one extra line in the returned {rel}", driver, 3, rel, root_of[kids[0]] / "runs" / kids[0], source=bad)
-        print(f"  can fail: one extra line in the returned {rel} is refused (exit 3)")
-    shutil.rmtree(tmp / "b_real")
-
-
-D_DICTIONARIES = ROOT / "scripts" / "fixtures" / "d_returned_dictionaries"      # the seven dictionaries fork run D (MCA_TT_S36_R18, run 20261120-205849) returned (PROVENANCE.txt there)
-D_INDEX, D_WRITE = 1370, "0.0242"                                                # D's write the six probe_arm children restart from (t 0.0242 s, uniform/time index 1370)
-PROBE_KIDS = {"CTRL37_G": set(), "A_FT0_G": {"tearIndicatorMin"}, "CTRL37": set(), "A_FT0": {"tearIndicatorMin"}, "B_TV2": {"networkViscosityTau"}, "CTRL36": set()}      # child -> the declared differences it adds to the movieSet0 objects
-
-
-def probe_real_generate(tmp: Path) -> dict:
-    """The REAL generator writes the six probe_arm children (one fresh case copy per launch of BATCH 96: a set together is over the 8 GiB per-launch cap). -> {child: its runs/<child> directory}."""
-    import subprocess
-    controls = json.loads((CASE_SCRIPTS.parent / "constant" / "mainCaseControls.json").read_text())["children"]
-    kids = [c["child_id"] for c in controls if c.get("restart_kind") == "probe_arm"]
-    assert kids == list(PROBE_KIDS), f"the probe_arm children in the controls are {kids}, the check names {list(PROBE_KIDS)}"
-    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "runs", "postProcessing", "log.*")
-    out = {}
-    for n_, launch in enumerate((kids[:2], kids[2:4], kids[4:5], kids[5:])):
-        cases = tmp / "probe_real" / f"cases{n_}"
-        cases.mkdir(parents=True)
-        for name in (CASE_SCRIPTS.parent.name, "AM2020_straight_tube_growth_mechanics_smoke", "AM2020_mural_geometry_gate"):
-            shutil.copytree(CASE_SCRIPTS.parent.parent / name, cases / name, ignore=ignore)
-        root = cases / CASE_SCRIPTS.parent.name
-        done = subprocess.run([sys.executable, "-B", str(root / "scripts" / "create_cases.py"), *launch], capture_output=True, text=True, cwd=root)
-        assert done.returncode == 0, f"the generator refused {launch} (exit {done.returncode}): {(done.stdout + done.stderr)[-600:]}"
-        out.update({k_: root / "runs" / k_ for k_ in launch})
-    return out
-
-
-def probe_real_source(tmp: Path, name: str = "D") -> Path:
-    """D's returned dictionaries + a full write 0.0242 at index 1370 whose log carries the S34 markers (D ran under S34)."""
-    src = tmp / "probe_real" / name
-    shutil.copytree(D_DICTIONARIES, src, ignore=shutil.ignore_patterns("PROVENANCE.txt"))
-    make_full(src, D_WRITE, D_INDEX)
-    (src / "log.phaseClotAxisymmetricFluid").write_text(S34_FCT_LOG)
-    return src
-
-
-def probe_real_clone(case: Path, tmp: Path, label: str) -> Path:
-    """A scratch copy of a generated child (its dictionaries, child.json), to be edited by one negative."""
-    dst = tmp / "probe_real" / "neg" / label
-    shutil.copytree(case, dst, ignore=shutil.ignore_patterns("0", "postProcessing"))
-    (dst / "0").mkdir(exist_ok=True)
-    return dst
-
-
-def probe_real_cases(driver, tmp: Path, roots: dict, src: Path, negatives: bool = True) -> None:
-    """G0 (design 2026-11-24-probe-late-slide.md section 5, rev. 1a items 2 and 4): `restart` (no apply) of each of the six children against D's returned dictionaries exits 0, and the declared differences are EXACTLY
-    the movieSet0 objects (the source's list + child.json movie_extra_fields) plus, for A, tearIndicatorMin (case only, 0.5) and, for B, networkViscosityTau (tau_v_s x time_scale); a controls child (CTRL37_G, CTRL37, CTRL36)
-    passes through the objects mask alone. Each negative then fires for its own words, exit 3."""
-    for kid, extra in PROBE_KIDS.items():
-        rec = driver.restart(roots[kid], src, False)
-        assert rec["chosen"] == D_WRITE and rec["chosen_index"] == D_INDEX and rec["restart_kind"] == "probe_arm", (kid, rec)
-        assert rec["dictionaries_differ_and_were_accepted"] == [], (kid, rec["dictionaries_differ_and_were_accepted"])
-        shown = {rel: sorted(d) for rel, d in rec["declared_differences"].items()}
-        want = {"system/controlDict": ["functions/movieSet0/objects"]}
-        if extra:
-            want["constant/phaseClotProperties"] = sorted(extra)
-        assert shown == want, (kid, shown, want)
-        objs = rec["declared_differences"]["system/controlDict"]["functions/movieSet0/objects"]
-        assert objs[0].split()[-3:] == ["Dg", "ruptured", "be"] and objs[1] == "q thetaC thetaH Vs U p clotDrag poroPerm Gfield", (kid, objs)      # case = D's list + the three declared fields; D's list as returned
-        print(f"  {kid}: restart of D's returned write {rec['chosen']} (index {rec['chosen_index']}) accepted; declared differences exactly {shown}")
-    if not negatives:
-        return
-    n = [0]
-
-    def bad(kid: str, label: str, want_text: str, edit, *, source: Path | None = None):
-        n[0] += 1
-        case = probe_real_clone(roots[kid], tmp, f"{n[0]}_{kid}")
-        edit(case)
-        expect(f"{kid}: {label}", driver, 3, want_text, case, source=source or src)
-
-    def sub(rel: str, old: str, new: str, count: int = 1):
-        def f(case: Path):
-            t = (case / rel).read_text()
-            assert t.count(old) == count, (rel, old, t.count(old))
-            (case / rel).write_text(t.replace(old, new))
-        return f
-
-    def child_json(**over):
-        def f(case: Path):
-            spec = json.loads((case / "child.json").read_text())
-            for k_, v_ in over.items():
-                spec.pop(k_, None) if v_ is None else spec.__setitem__(k_, v_)
-            (case / "child.json").write_text(json.dumps(spec))
-        return f
-
-    def both(*fs):
-        return lambda case: [f(case) for f in fs]
-    PCP, CD = "constant/phaseClotProperties", "system/controlDict"
-    tau_line = re.search(r"networkViscosityTau\s+[^;]+;", (src / PCP).read_text()).group(0)
-    tau_src = tau_line.split()[1].rstrip(";")
-    # every child: one extra line in a returned dictionary is another experiment (G0's release-stopping row)
-    for rel in (PCP, "system/fvSchemes"):
-        bad("CTRL37", f"one extra line in the returned {rel}", rel, lambda case, rel=rel: None, source=_extra_line_source(tmp, src, rel))
-        print(f"  can fail: one extra line in D's returned {rel} is refused (exit 3)")
-    # networkViscosityTau (rule): a changed tau without child.json tau_v_s is another experiment; B's own tau must be tau_v_s x time_scale and must differ from the source's
-    bad("CTRL37", "networkViscosityTau changed, child.json names no tau_v_s", PCP, sub(PCP, tau_src, "0.002", 1))
-    bad("A_FT0", "networkViscosityTau changed, child.json names no tau_v_s", PCP, sub(PCP, tau_src, "0.002", 1))
-    bad("B_TV2", "networkViscosityTau x3 instead of x2 of the source", "networkViscosityTau", sub(PCP, re.search(r"networkViscosityTau\s+([^;]+);", (roots["B_TV2"] / PCP).read_text()).group(1), "0.00294604249", 1))
-    bad("B_TV2", "child.json tau_v_s equals the source's (the arm would be inert)", "networkViscosityTau", lambda case: None, source=_tau_source(tmp, src, roots["B_TV2"], PCP))
-    # tearIndicatorMin (added-key rule): only in the case, only 0.5, only with child.json tear_indicator_min
-    bad("CTRL37", "tearIndicatorMin 0.5 in the case without child.json tear_indicator_min", PCP, lambda case: (case / PCP).write_text((case / PCP).read_text().replace("networkViscosityTau", "tearIndicatorMin 0.5;\nnetworkViscosityTau", 1)))
-    bad("A_FT0", "tearIndicatorMin 0.4 (the solver refuses any value but 0.5)", "tearIndicatorMin", sub(PCP, "tearIndicatorMin 0.5;", "tearIndicatorMin 0.4;"))
-    bad("A_FT0", "tearIndicatorMin 0.4 in child.json AND in the case", "tearIndicatorMin", both(child_json(tear_indicator_min=0.4), sub(PCP, "tearIndicatorMin 0.5;", "tearIndicatorMin 0.4;")))
-    bad("A_FT0", "child.json tear_indicator_min but the case holds no tearIndicatorMin (a silently inert key)", "tearIndicatorMin", sub(PCP, "tearIndicatorMin 0.5;", ""))
-    bad("A_FT0", "tearIndicatorMin already in the source's dictionary", "tearIndicatorMin", lambda case: None, source=_tear_source(tmp, src, PCP))
-    # movieSet0 objects (nested mask): case = the source's list + child.json movie_extra_fields, exactly
-    obj_a, obj_b = "(q thetaC thetaH Vs U p clotDrag poroPerm Gfield Dg ruptured be)", "(q thetaC thetaH Vs U p clotDrag poroPerm Gfield"
-    bad("CTRL37", "a source field missing from the case's movieSet0 objects", "movieSet0 objects", sub(CD, " Gfield Dg ruptured be)", " Dg ruptured be)"))
-    bad("CTRL37", "an undeclared extra field in the case's movieSet0 objects", "movieSet0 objects", sub(CD, "Dg ruptured be)", "Dg ruptured be Dgg)"))
-    bad("CTRL37", "the declared fields in another order", "movieSet0 objects", sub(CD, "Dg ruptured be)", "ruptured Dg be)"))
-    bad("CTRL37", "a declared field dropped from the case", "movieSet0 objects", sub(CD, "Dg ruptured be)", "Dg ruptured)"))
-    # rev. 1a item 2: a probe_arm child with no movie_extra_fields and no arm key declares nothing, so the kind would be silently inert
-    bad("CTRL37", "no movie_extra_fields, no arm key (nothing declared)", "silently inert", both(child_json(movie_extra_fields=None), sub(CD, " Dg ruptured be)", ")")))
-    bad("CTRL37", "child.json movie_extra_fields empty", "must be a non-empty list", child_json(movie_extra_fields=[]))
-    # a movie_extra_fields the case does not bear out, and a case that bears fields the child.json does not name
-    bad("CTRL37", "child.json names Dgg, the case holds Dg", "movieSet0 objects", child_json(movie_extra_fields=["Dgg", "ruptured", "be"]))
-    # the kind needs its declaration: no restart_source_index is exit 4 elsewhere; here a wrong state release declaration
-    n[0] += 1
-    case = probe_real_clone(roots["CTRL37"], tmp, f"{n[0]}_s34")
-    child_json(restart_state_release=None)(case)
-    try:
-        driver.restart(case, _pre_s34_source(tmp, src), False)
-        raise AssertionError("a probe_arm child without restart_state_release was accepted from a state with no S34 markers")
-    except driver.RestartError as error:
-        assert error.code == 4 and "release" in str(error), error
-        print("  refuses  CTRL37: no restart_state_release declared, source without S34 markers            exit 4")
-
-
-def _extra_line_source(tmp: Path, src: Path, rel: str) -> Path:
-    dst = tmp / "probe_real" / "extra" / Path(rel).name
-    shutil.copytree(src, dst)
-    (dst / rel).write_text((dst / rel).read_text() + "\nextraLine 1;\n")
-    return dst
-
-
-def _tear_source(tmp: Path, src: Path, rel: str) -> Path:
-    dst = tmp / "probe_real" / "tear_in_source"
-    shutil.copytree(src, dst)
-    (dst / rel).write_text((dst / rel).read_text().replace("networkViscosityTau", "tearIndicatorMin 0.5;\nnetworkViscosityTau", 1))
-    return dst
-
-
-def _tau_source(tmp: Path, src: Path, case_b: Path, rel: str) -> Path:
-    """a source whose networkViscosityTau equals B's own (the child names tau_v_s, yet the arm differs from nothing)."""
-    dst = tmp / "probe_real" / "tau_equal"
-    shutil.copytree(src, dst)
-    mine = re.search(r"networkViscosityTau\s+([^;]+);", (case_b / rel).read_text()).group(1)
-    (dst / rel).write_text(re.sub(r"(networkViscosityTau\s+)[^;]+;", lambda m: f"{m.group(1)}{mine};", (dst / rel).read_text(), count=1))
-    return dst
-
-
-def _pre_s34_source(tmp: Path, src: Path) -> Path:
-    dst = tmp / "probe_real" / "pre_s34"
-    shutil.copytree(src, dst)
-    (dst / "log.phaseClotAxisymmetricFluid").write_text(PRE_S34_LOG)
-    return dst
-
-
-def probe_real_mutants(tmp: Path, roots: dict, src: Path) -> None:
-    """Each probe_arm rule of the driver deleted in a scratch copy (the anchors are unique): probe_real_cases must then FAIL (the controls pass alone, so each negative that lost its guard is the one that trips)."""
-    text = DRIVER.read_text()
-    edits = (("the probe_arm dispatch of mask_declared", '    if kind == "probe_arm":\n        ta, tb, more', '    if False:\n        ta, tb, more'),
-             ("the exactness of the movieSet0 objects", "if ea is None or eb is None or ea[2] != eb[2] + extras:", "if ea is None or eb is None:"),
-             ("the tearIndicatorMin value (child.json's and the case's, two readers of one rule)", "tear != PROBE_ARM_TEAR_VALUE or ea is None or eb is not None or ea[2] != repr(PROBE_ARM_TEAR_VALUE):", "ea is None or eb is not None:"),
-             ("the tearIndicatorMin absent-from-source rule", "or ea is None or eb is not None or ea[2]", "or ea is None or ea[2]"),
-             ("the tearIndicatorMin tie to child.json", "        if tear is not None:\n            ea, eb = _top_level_entry(ta, \"tearIndicatorMin\")", "        if True:\n            ea, eb = _top_level_entry(ta, \"tearIndicatorMin\")"),
-             ("the networkViscosityTau value", "abs(got - want) > 1e-12 * abs(want) or got == was", "got == was"),
-             ("the networkViscosityTau must-differ rule", "abs(got - want) > 1e-12 * abs(want) or got == was", "abs(got - want) > 1e-12 * abs(want)"),
-             ("the silently-inert refusal", "if kind is not None and not any(any(a != b", "if False and not any(any(a != b"))
-    for what, old, new in edits:
-        assert text.count(old) == 1, f"the probe_arm rule text for {what} moved ({text.count(old)} hits): {old!r}"
-        name = re.sub(r"\W+", "_", what)
-        scratch = tmp / f"driver_pa_no_{name}.py"
-        scratch.write_text(text.replace(old, new))
-        mod = load(scratch, f"restart_driver_pa_no_{name}")
-        scratch_root = tmp / "probe_real" / f"m_{name}"
-        scratch_root.mkdir(parents=True)
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                probe_real_cases(mod, scratch_root, roots, src)
-        except (AssertionError, mod.RestartError) as failure:
-            print(f"  can fail: without {what}, the probe_arm cases fail: {str(failure)[:110]!r}")
-        else:
-            raise AssertionError(f"the probe_arm cases still passed without {what}")
-
-
-def probe_real(driver, tmp: Path) -> None:
-    roots = probe_real_generate(tmp)
-    src = probe_real_source(tmp)
-    probe_real_cases(driver, tmp, roots, src)
-    probe_real_mutants(tmp, roots, src)
-    shutil.rmtree(tmp / "probe_real")
+    print("  stage_restart (the session's start): a directory or a tarball whose log is pre-S34, or that carries no log, is refused for SYN_BASE (no kind); the fixed_dt warm-up SYN_FD is admitted from both, and its reader SYN_RD (declares restart_state_release s34) is admitted only from a state whose log carries the S34 markers")
 
 
 def main() -> int:
@@ -1601,6 +1444,8 @@ def main() -> int:
         run_control_fos(driver, tmp)
         print("a restart probe restarts from another session's tarball child (S28 R5):")
         probe_alias(driver, tmp)
+        print("two children that share one source are staged from one read of each member (OI-143):")
+        shared_source_single_read(driver, tmp)
         print("a restart with a declared difference, kind step_halved (S33):")
         step_halved(driver, tmp)
         print("a numeric round-off of 1e-14 is not another experiment (OI-93):")
@@ -1618,10 +1463,6 @@ def main() -> int:
         fixed_dt_mutants(tmp)
         print("the runner's stage_restart applies the same rule at the session's start:")
         stage_restart_s34(tmp)
-        print("B-REAL, a release gate: FD_8 / FD_7 / FD_6 as the generator writes them restart from FD_W's returned dictionaries and write 3948:")
-        b_real(driver, tmp)
-        print("PROBE-REAL, a release gate (G0 of the late-slide probe): the six probe_arm children as the generator writes them restart from D's returned dictionaries and write 1370:")
-        probe_real(driver, tmp)
         print("the guards can fail:")
         guards_can_fail(tmp)
         print("real data: " + real_data(driver, tmp))

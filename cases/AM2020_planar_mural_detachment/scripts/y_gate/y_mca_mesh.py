@@ -14,8 +14,8 @@ Y_MCU (design research/designs/2026-11-12-case-y-mcu-unequal-daughters.md sectio
 constant/yGate/mcu_blockMeshDict_Bp_h1 (numerics 01 case Bp_s, 88 / 58 cells across); its daughters are held per series in WIDTHS_D0 and each is checked against its
 own width; a 1% change of either width is a negative that must be refused. y_mca's widths, header and dictionaries are unchanged.
 
-    y_mca_mesh.py derive <pinned dictionary> <out dictionary> [y_mca|y_mcu]   stdlib: writes the lengthened dictionary, prints its facts (JSON)
-    y_mca_mesh.py verify <pinned dictionary> <lengthened dictionary> [y_mca|y_mcu]   stdlib: re-derive, verify_pair, shape_gate on both, then every NEGATIVE (each must be refused);
+    y_mca_mesh.py derive <pinned dictionary> <out dictionary> [y_mca]   stdlib: writes the lengthened dictionary, prints its facts (JSON)
+    y_mca_mesh.py verify <pinned dictionary> <lengthened dictionary> [y_mca]   stdlib: re-derive, verify_pair, shape_gate on both, then every NEGATIVE (each must be refused);
                                                                        exit 0 / 1 (the series names the widths and the header; y_mca when absent)
     y_mca_mesh.py build  <lengthened dictionary> <out dir>             numpy + scipy (/usr/local/bin/python3): the replica arrays mca_*_ref and mca_facts (y_saddle_mesh.replica)
 """
@@ -36,8 +36,7 @@ DEFLECTIONS_DEG = {1: 42.9, 2: -52.5}             # design section 2 (source 164
 W_D0 = 0.7937                                     # 2^(-1/3) = 0.79370 to the 4 digits the priced shape used (probes/na02_batch.sh YW=0.7937)
 ANGLE_TOL_DEG = 0.05                              # 1/20 of the 1 deg negative; the written vertices carry 13 digits (angle error ~1e-9 deg)
 NODE_TOL_D0 = 1e-6
-WIDTHS_D0 = {"y_mca": {1: W_D0, 2: W_D0},
-             "y_mcu": {1: 0.8750, 2: 0.5833}}    # design 2026-11-12-case-y-mcu Amendment 1.1: the ratio 1.5 and the junction exponent 2.40 (librarian 04's cohorts)
+WIDTHS_D0 = {"y_mca": {1: W_D0, 2: W_D0}}        # per series; y_mcu (d1 0.8750 / d2 0.5833 D0, design 2026-11-12-case-y-mcu Amendment 1.1) retired with its children: revive it with its row
 WIDTH_NEGATIVE_REL = 0.01                         # design section 5 item 1: a 1% change of either width is refused (the gate's 1e-6 D0 is 1/5800 of it)
 DAUGHTER_BLOCKS = {1: ("Up3", "C3"), 2: ("C4", "Lo3")}
 NAMES = {14: "Qo1", 15: "Qi1", 16: "Qx1", 17: "Oo1", 18: "Oi1", 19: "Ox1", 20: "Qo2", 21: "Qi2", 22: "Qx2", 23: "Oo2", 24: "Oi2", 25: "Ox2",
@@ -46,9 +45,7 @@ HEADER = ("/* Y_MCA: the pinned measured-angle Y (mca_blockMeshDict_P1b_h1) with
           "   (design research/designs/2026-11-12-case-y-mca-stiff-clot.md section 5 item 1). Written by scripts/y_gate/y_mca_mesh.py derive; vertices 0-3/26-29 slide along -x by\n"
           "   {nx} cells of {dx:.6e} m; daughter 1 (+{th1} deg) slides {ns1} cells of {ds1:.6e} m, daughter 2 ({th2} deg) {ns2} cells of {ds2:.6e} m; the cell counts of\n"
           "   Up0 Ce0 Lo0 ({npar}), Up3 C3 ({n1}) and C4 Lo3 ({n2}) change accordingly. Nothing else differs from the pinned dictionary. */\n")
-HEADERS = {"y_mca": HEADER,
-           "y_mcu": HEADER.replace("Y_MCA: the pinned measured-angle Y (mca_blockMeshDict_P1b_h1)", "Y_MCU: the pinned unequal-daughter Y (mcu_blockMeshDict_Bp_h1, d1 0.8750 / d2 0.5833 D0)")
-                          .replace("research/designs/2026-11-12-case-y-mca-stiff-clot.md section 5 item 1", "research/designs/2026-11-12-case-y-mcu-unequal-daughters.md section 5 item 1")}
+HEADERS = {"y_mca": HEADER}
 
 
 def _labels(v: dict) -> None:

@@ -243,8 +243,8 @@ def s_neg_field_length():
 # ---- the routing ------------------------------------------------------------------------------------------------------------------------------------------------------------
 def s_route_flags():
     ok = (A.is_ax_child({"series": "ax_ret", "child_id": "AX_STEADY", "ax_role": "steady"}) and A.is_ax_child({"ax_role": "steady"}) and A.is_ax_child({"series": "ax_ret"})
-          and not A.is_ax_child({"series": "y_mm", "mm_role": "steady"}) and not A.is_ax_child({"series": "s25_ygate"}) and not A.is_ax_child({}) and not A.is_y_mm_child({"series": "ax_ret", "ax_role": "steady"}))
-    return ok, "is_ax_child: ax_ret / ax_role true; a y_mm, a Y gate and an empty spec false; is_y_mm_child is false for an ax child (no mm_role)"
+          and not A.is_ax_child({"series": "y_mca", "mm_role": "steady"}) and not A.is_ax_child({"series": "y_mca"}) and not A.is_ax_child({}) and not A.is_y_mm_child({"series": "ax_ret", "ax_role": "steady"}))
+    return ok, "is_ax_child: ax_ret / ax_role true; a y_mca steady, a y_mca and an empty spec false; is_y_mm_child is false for an ax child (no mm_role)"
 
 
 def s_route_before_y_mm():
@@ -264,7 +264,7 @@ def s_route_before_y_mm():
             return False, "the routing lines were not found: the mutation did not apply"
         # the planted defect: the Y route first (and claiming the ax child)
         bad = load_assess(source=swapped).assess_child(case, both, CONTROLS)
-    return 0 <= i < j and "ax" in good and "y_mm" not in good and "y_mm" in bad and "ax" not in bad, f"is_ax_child at {i} before is_y_mm_child at {j}; a spec with both marks routes to `ax` (keys {sorted(k for k in good if k in ('ax', 'y_mm'))}), with the Y route first to `y_mm` (keys {sorted(k for k in bad if k in ('ax', 'y_mm'))})"
+    return 0 <= i < j and "ax" in good and not any(k.startswith("y_") for k in good) and any(k.startswith("y_") for k in bad) and "ax" not in bad, f"is_ax_child at {i} before is_y_mm_child at {j}; a spec with both marks routes to `ax` (keys {sorted(k for k in good if k == 'ax' or k.startswith('y_'))}), with the Y route first to the Y block (keys {sorted(k for k in bad if k == 'ax' or k.startswith('y_'))})"
 
 
 def s_route_clot_roles_refused():
@@ -356,7 +356,7 @@ def with_case(fn):
 def s_file_pos(root):
     c = assess(build_case(root, "pos"))
     g = c["ax"]["gates"]
-    ok = c["ax_verdict"] == "PASS" and c["completed"] and c["admissible"] and set(g) == set(A.AX_GATE_NAMES) and "y_mm" not in c and c["ax"]["measures"]["time"] == 2000.0
+    ok = c["ax_verdict"] == "PASS" and c["completed"] and c["admissible"] and set(g) == set(A.AX_GATE_NAMES) and not any(k.startswith("y_") for k in c) and c["ax"]["measures"]["time"] == 2000.0
     return ok, f"a converged Poiseuille case on disk: verdict {c['ax_verdict']}, completed {c['completed']}, gates { {k: v['verdict'] for k, v in g.items()} }"
 
 

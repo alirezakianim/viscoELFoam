@@ -263,21 +263,21 @@ def files():
 def cases_mut(f):
     j = json.loads(f["J"])
     for ch in j["children"]:
-        if (ch.get("child_id") or ch.get("id")) == "D75_refI":
+        if (ch.get("child_id") or ch.get("id")) == "MCA_W86":
             ch.pop("time_scale")
     return {**f, "J": json.dumps(j)}
 
 
 def cases_mut_mm(f):
     j = json.loads(f["J"])
-    hit = [ch for ch in j["children"] if ch.get("child_id") == "MM_GATE"]
-    assert len(hit) == 1, "no MM_GATE child to plant the negative on"
+    hit = [ch for ch in j["children"] if ch.get("child_id") == "MCA_GATE"]
+    assert len(hit) == 1, "no MCA_GATE child to plant the negative on"
     hit[0].pop("time_scale")
     return {**f, "J": json.dumps(j)}
 
 
 TIME_SCALE_PROPS = [("every child states a positive time_scale", P_cases_time_scale, cases_mut),
-                    ("a y_mm clot child (MM_GATE) states a positive time_scale: only the steady stock child is exempt", P_cases_time_scale, cases_mut_mm)]
+                    ("a Y clot child (MCA_GATE) states a positive time_scale: only the steady stock child is exempt", P_cases_time_scale, cases_mut_mm)]
 
 
 def run(f, label):

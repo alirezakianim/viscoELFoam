@@ -237,20 +237,18 @@ def dp_dom(series: dict) -> float:
 G3_FORMS = ("dp", "split")      # the card's gates.g3: "dp" (y_mm, Amendment 3.1 C2; the default when the card has no gates block) or "split" (y_mca, design 2026-11-12 section 4)
 
 
-G3_SERIES = ("y_mm", "y_mca", "y_mcu")      # the card's optional `series`; y_mcu must carry gates.g3_split_ref (design 2026-11-12-case-y-mcu section 4 [RT03 C7])
+G3_SERIES = ("y_mca",)      # the card's optional `series` (y_mm and y_mcu retired with their children, docket 20261125-0435-release-time)
 
 
 def g3_split_ref(card):
-    """the re-registered G3-split's flow-independent reference s_ref (design 2026-11-12-case-y-mcu section 4): the card's gates.g3_split_ref, a number in (0, 1). None = the y_mm / y_mca form
-    (reference 0.5, Amendment 1.4 of design 2026-11-12-case-y-mca, its output unchanged). A y_mcu card without it, an unknown series, or a value that is not a number in (0, 1) is Refused."""
+    """the G3-split's flow-independent reference s_ref: the card's gates.g3_split_ref, a number in (0, 1). None = the y_mca form (reference 0.5, Amendment 1.4 of design 2026-11-12-case-y-mca, its output unchanged).
+    An unknown series, or a value that is not a number in (0, 1), is Refused."""
     c = card or {}
     series = c.get("series")
     if series is not None and series not in G3_SERIES:
         raise Refused(f"card series is {series!r}, not one of {G3_SERIES}")
     ref = (c.get("gates") or {}).get("g3_split_ref")
     if ref is None:
-        if series == "y_mcu":
-            raise Refused("a y_mcu card must carry gates.g3_split_ref (design 2026-11-12-case-y-mcu section 4: the unequal daughters' Poiseuille split; 0.5 is not defaulted for it)")
         return None
     if isinstance(ref, bool) or not isinstance(ref, (int, float)) or not math.isfinite(ref) or not 0.0 < ref < 1.0:
         raise Refused(f"card gates.g3_split_ref {ref!r} is not a number in (0, 1)")
@@ -267,8 +265,6 @@ def g3_form(card) -> str:
 YMCA_KEYS = ("core_median_dlam_sealed_max", "distal_strain_band", "whole_ruptured_fraction_max", "squeeze_centroid_offset_d0", "squeeze_front_speed_d0_per_t_tr",
              "front_stalled_d0_per_t_tr", "outlet_rule_d0")          # the card's ymca_pending block (design 2026-11-12 section 4, Amendment 1.6)
 YMCA_BANNER = ("G_sim_pa", "E1_sim_pa", "E2_sim_pa", "time_scale", "network_release_s", "network_viscosity_tau_s")   # Amendment 1.2: the banner the y_mca card carries
-YMCU_KEYS = ("daughter_median_dlam_max", "pass_rupt_fraction_max", "pass_smaller_content_max", "falsify_smaller_content_min", "falsify_pieces_min")
-# the y_mcu card's `ymcu` block (design 2026-11-12-case-y-mcu section 4 L72-88: 0.20, 0.05, 0.05, 0.50, 2); a y_mcu card (series y_mcu) without any of them is Refused
 
 
 def is_ymca(card) -> bool:
@@ -292,12 +288,6 @@ def limits(card) -> dict:
     if not (isinstance(band, list) and len(band) == 2 and all(num(v) for v in band) and band[0] < band[1]):
         raise Refused(f"y_mca card ymca_pending.distal_strain_band is {band!r}, not [low, high]")
     out = {"core_max": y["core_median_dlam_sealed_max"], "distal": (band[0], band[1]), "ymca": {k: y[k] for k in YMCA_KEYS}}
-    if card.get("series") == "y_mcu":
-        u = card.get("ymcu")
-        bad = YMCU_KEYS if not isinstance(u, dict) else [k for k in YMCU_KEYS if not num(u.get(k))]
-        if bad:
-            raise Refused(f"y_mcu card ymcu lacks {bad} (design 2026-11-12-case-y-mcu section 4: MCU_S29's lines are read from the card, never defaulted)")
-        out["ymcu"] = {k: u[k] for k in YMCU_KEYS}
     return out
 
 
@@ -332,37 +322,6 @@ def ymca_calls(y: dict, m: dict, verdict: str, hold_t_tr: float, sp) -> dict:
     words = [verdict] + (["WHOLE (the whole clot stuck)" if verdict == "CLOG" else "WHOLE"] if whole else []) + ([f"SQUEEZE into daughter {k}"] if squeeze else []) \
         + (["sealed, front stalled, rear compacting"] if wording else [])
     return {"whole": whole, "squeeze": squeeze, "squeeze_daughter": k if squeeze else None, "front_stalled": stalled, "stalled_wording": wording, "text": "; ".join(words)}
-
-
-def ymcu_calls(u: dict, m: dict, verdict: str, calls: dict) -> dict:
-    """MCU_S29 (design 2026-11-12-case-y-mcu section 4 L72-81) with the card's numbers (u = limits(card)['ymcu']); daughter 1 is the larger (+42.9 deg), 2 the smaller.
-    predicted: the passage clauses (True / False / None = NOT_MEASURED); met = False if any is False, None if any is None. falsified_by: the falsifiers, a RESULT (the model is
-    fine), never a FAIL. Amendment 3: 'on the apex side' (L76) is descriptive, not a clause (3.6); 'a lobe torn into the smaller daughter' (L80) = content in the smaller
-    daughter at the last scored frame > pass_smaller_content_max AND rupt_fraction_end > pass_rupt_fraction_max (3.7); the core-rupture line (L85) is a RESULT flag with its
-    population, never a FAIL (3.8): daughter_core_rupt = {new, pairs [t0, t1, new, eligible], result}, result None (NOT_MEASURED) when no pair has an eligible cell.
-    The in-daughter core clause (L76) is not a predicted clause (3.12): no_core_rupture already judges every core cell, and the flag above reports the daughter."""
-    cd = m.get("content_daughter_end") or [None, None]
-    pc, rf, cr = m.get("pieces"), m.get("rupt_fraction_end"), m.get("daughter_core_rupt_new")
-    nn = lambda v, fn: None if v is None else fn(v)
-    pred = {"squeeze_into_daughter_1": nn(calls["squeeze"], lambda s: s is True and calls["squeeze_daughter"] == 1),
-            "one_piece": nn(pc, lambda v: v == 1),
-            "rupt_fraction_at_most": nn(rf, lambda v: v <= u["pass_rupt_fraction_max"]),
-            "no_core_rupture": nn(m.get("core_rupt_cells_end"), lambda v: v == 0),
-            "smaller_content_below": nn(cd[1], lambda v: v < u["pass_smaller_content_max"])}
-    and3 = lambda *xs: False if any(x is False for x in xs) else (None if any(x is None for x in xs) else True)
-    vals = list(pred.values())
-    met = False if any(v is False for v in vals) else (None if any(v is None for v in vals) else True)
-    fals = {"clog_and_whole": (None if calls["whole"] is None else calls["whole"] is True) if verdict == "CLOG" else False,
-            "pieces_at_least": nn(pc, lambda v: v >= u["falsify_pieces_min"]),
-            "smaller_content_above": nn(cd[1], lambda v: v > u["falsify_smaller_content_min"]),
-            "lobe_torn_into_smaller": and3(nn(cd[1], lambda v: v > u["pass_smaller_content_max"]), nn(rf, lambda v: v > u["pass_rupt_fraction_max"]))}
-    hit = [k for k, v in fals.items() if v is True]
-    text = (f"RESULT: the call is falsified ({', '.join(hit)})" if hit else
-            {True: "the predicted passage is met", False: "the predicted passage is not met", None: "the predicted passage is NOT_MEASURED"}[met])
-    return {"predicted": pred, "predicted_met": met, "falsified_by": hit, "falsifiers": fals, "daughter_median_dlam_logged": m.get("daughter_median_dlam"),
-            "daughter_median_frames": m.get("daughter_median_frames"), "content_daughter_end": m.get("content_daughter_end"), "content_daughter_max": m.get("content_daughter_max"),
-            "J_min_logged": m.get("J_min"), "text": text, "daughter_core_rupt": {"new": cr, "pairs": (m.get("probe_detail") or {}).get("daughter_core_rupt_pairs"),
-                                                                   "result": nn(cr, lambda v: v > 0)}}
 
 
 def g3_split(split_gate: list, split_steady, q_gate=None, q_steady=None, t_tr: float = PINS["t_tr_sim_s"], s_ref=None) -> dict:
@@ -523,9 +482,7 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
     card = load_card(card, need=("drive.Q0_m3_s",))
     d = card["drive"]
     lim = limits(card)                                                       # y_mca: the card's numbers or Refused (Amendment 1.6)
-    y, o, u = lim["ymca"], m.get("outlet_rule"), lim.get("ymcu")
-    if (m.get("series") == "y_mcu") != (u is not None):
-        raise Refused(f"the measures are of a {m.get('series') or 'y_mm / y_mca'} case and the card is " + ("y_mcu" if u else "not y_mcu") + ": MCU_S29 is scored only with a y_mcu card")
+    y, o = lim["ymca"], m.get("outlet_rule")
     if y and o is not None and not math.isclose(o.get("d0", math.nan), y["outlet_rule_d0"], rel_tol=1e-12):
         raise Refused(f"the measures applied the outlet rule at {o.get('d0')!r} D0, the card says {y['outlet_rule_d0']!r} D0")
     cut = (o or {}).get("t_cut") if y else None                              # the outlet rule: the log and Q after the last scored frame are not judged
@@ -570,12 +527,7 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
                         fails.append(f"banner {k} {got:.6g} is not {'E1/2' if k == 'G' else 'the card' + chr(39) + 's'} {w:.6g}")
     for key, bad, why in probe_items(lim):
         item(key, bad, why)
-    if not u:                                                                # y_mcu: J <= 0.76 is UNABLE TO FAIL (be rescaled to det 1, OI-107): logged in ymcu, not judged
-        item("J_min", lambda v: v <= PINS["J_min_floor"], lambda v: f"J {v:.3g} <= 0.76")
-    else:
-        item("daughter_median_dlam", lambda v: v > u["daughter_median_dlam_max"],
-             lambda v: f"median lambda1 - 1 of the body in the straight larger daughter {v:.3g} > {u['daughter_median_dlam_max']:g}")
-        # daughter_core_rupt_new is a RESULT flag (Amendment 3.8: it could not fail and could fail falsely), reported in ymcu, never a FAIL item
+    item("J_min", lambda v: v <= PINS["J_min_floor"], lambda v: f"J {v:.3g} <= 0.76")
     item("core_rupt_cells_while_sealed", lambda v: v > 0, lambda v: f"{v} core cells flagged ruptured (lambda1 reached lambda_c) while sealed")
     item("clot_speed_max", lambda v: v > PINS["speed_over_vbar_max"] * vbar, lambda v: f"clot speed {v:.3g} m/s > 2 v_bar")
     if m.get("plug_speed_ratio") is not None:                                # S33: judged where the body is in a daughter (y_mca / y_mcu measures); None = not judged there, never INCOMPLETE (S32 7.2: 'not judged' with the body in the parent)
@@ -664,8 +616,6 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
     for key in ("whole", "squeeze"):
         if calls and calls[key] is None:
             nm.append(key)
-    if u and m.get("content_daughter_end") is None:
-        nm.append("content_daughter_end")
     out = {"verdict": verdict, "fails": fails, "not_measured": nm, "complete": not nm, "flags": flags,
            "extend": verdict == "UNDECIDED" and q_end is not None and (PINS["extend_q_lo"] < q_end <= PINS["extend_q_hi"] or rising),
            "logged": {"min_q_inlet_signed": min((q for _, q in m.get("q_series") or []), default=None), "q_over_q0_end": q_end, "q_hold_t_tr": q_tail / t_tr if qs else None,
@@ -674,8 +624,6 @@ def lt_verdict(card: dict, m: dict, log_text: str = "") -> dict:
         out["logged"]["plug_speed_ratio"] = m["plug_speed_ratio"]
     if y:                                                                    # y_mca only, so a y_mm verdict is unchanged key for key
         out["ymca"] = {**calls, "outlet_rule": o, "contact_layer_median": m.get("contact_layer_median"), "limits": y}
-    if u:
-        out["ymcu"] = {**ymcu_calls(u, m, verdict, calls), "limits": u}
     return out
 
 
@@ -754,88 +702,6 @@ def _mca_card(**pending) -> dict:
     c["ymca_pending"] = {"core_median_dlam_sealed_max": 0.065, "distal_strain_band": [0.05, 0.40], "whole_ruptured_fraction_max": 0.01, "squeeze_centroid_offset_d0": 0.1,
                          "squeeze_front_speed_d0_per_t_tr": 0.1, "front_stalled_d0_per_t_tr": 0.02, "outlet_rule_d0": 1.0, **pending}
     return c
-
-
-def _mcu_card(**lines) -> dict:
-    """a filled y_mcu card: _mca_card() + series y_mcu + gates.g3_split_ref 0.7715 + the ymcu block (design 2026-11-12-case-y-mcu section 4's numbers, overridable)"""
-    c = _mca_card()
-    c["series"] = "y_mcu"
-    c["gates"]["g3_split_ref"] = 0.7715
-    c["ymcu"] = {"daughter_median_dlam_max": 0.20, "pass_rupt_fraction_max": 0.05, "pass_smaller_content_max": 0.05, "falsify_smaller_content_min": 0.50, "falsify_pieces_min": 2, **lines}
-    return c
-
-
-def ymcu_self_test(check, refused, mgood, elog, tt, q0) -> None:
-    """MCU_S29's verdict lines (design 2026-11-12-case-y-mcu section 4 L72-88) on lt_verdict, read from the card: the predicted passage, the falsifiers (a RESULT), the two new
-    FAIL lines and J logged, each with a fixture that passes and one that fails, and the card moving each line"""
-    T = PINS["t_tr_sim_s"]
-    qo = [(t, -q0 * (1.0 if t < 3 * T else 0.5)) for t in tt]                # an open vessel: the clot passes, nothing is sealed
-    ok = {**mgood, "series": "y_mcu", "q_series": [(0.0, mgood["q_series"][0][1]), (6e-6, mgood["q_series"][1][1])] + qo, "lambda_sealed": None, "speed": (1e-3, 1e-4, 1.2e-3),
-          "centroid_y_D0": 0.15, "front_slope_D0_per_t_tr": [0.15, 0.0], "pieces": 1, "rupt_fraction_end": 0.03, "core_rupt_cells_end": 0, "J_min": 0.5,
-          "daughter_core_rupt_new": 0, "daughter_median_dlam": 0.08, "daughter_median_frames": 3, "content_daughter_end": [0.9, 0.02], "content_daughter_max": [0.9, 0.03]}
-    v = lambda card=None, **kw: lt_verdict(card or _mcu_card(), {**ok, **kw}, elog)
-    fail_of = lambda r, key: next((f for f in r["fails"] if f.startswith(key)), None)
-    r = v()
-    u = r["ymcu"]
-    check(not r["fails"] and r["verdict"] == "UNDECIDED" and all(x is True for x in u["predicted"].values()) and "rupture_on_apex_side" not in u["predicted"] and u["predicted_met"] is True
-          and u["text"] == "the predicted passage is met" and not u["falsified_by"] and u["daughter_median_dlam_logged"] == 0.08 and u["limits"]["daughter_median_dlam_max"] == 0.20,
-          f"MCU_S29 passing: every predicted clause met ('on the apex side' is descriptive, Amendment 3.6, not a clause): predicted_met True, nothing falsified, no FAIL ({u['text']})")
-    un = v(daughter_core_rupt_new=None)["ymcu"]
-    check("no_core_rupture_in_straight_daughter" not in un["predicted"] and un["predicted_met"] is True and un["daughter_core_rupt"]["result"] is None,
-          "the in-daughter core clause is not a predicted clause (Amendment 3.12): an unmeasured flag leaves predicted_met True and is reported NOT_MEASURED")
-    check(not fail_of(r, "J_min") and u["J_min_logged"] == 0.5 and fail_of(lt_verdict(_mca_card(), {**{k: x for k, x in ok.items() if k != "series"}}, elog), "J_min"),
-          "J on y_mcu: 0.5 is LOGGED, not judged (UNABLE TO FAIL, OI-107); a y_mca card still FAILS it")
-    for k, x, want in (("squeeze_into_daughter_1", dict(centroid_y_D0=-0.15, front_slope_D0_per_t_tr=[0.0, 0.15]), False), ("one_piece", dict(pieces=2), False),
-                       ("rupt_fraction_at_most", dict(rupt_fraction_end=0.051), False), ("no_core_rupture", dict(core_rupt_cells_end=1), False),
-                       ("smaller_content_below", dict(content_daughter_end=[0.9, 0.051]), False), ("smaller_content_below", dict(content_daughter_end=[0.9, 0.049]), True)):
-        got = v(**x)["ymcu"]
-        check(got["predicted"][k] is want and (got["predicted_met"] is False) == (want is False), f"predicted passage: {x} gives {k} {want}")
-    check(v(_mcu_card(pass_smaller_content_max=0.10), content_daughter_end=[0.9, 0.06])["ymcu"]["predicted"]["smaller_content_below"] is True
-          and v(_mcu_card(pass_rupt_fraction_max=0.02))["ymcu"]["predicted"]["rupt_fraction_at_most"] is False, "predicted passage: the card's 0.10 and 0.02 move the content and rupture clauses")
-    r = v(content_daughter_end=[0.4, 0.51])
-    check(r["ymcu"]["falsified_by"] == ["smaller_content_above"] and not r["fails"] and r["ymcu"]["text"].startswith("RESULT"), f"falsifier: 0.51 of the content in the smaller daughter is a RESULT, not a FAIL ({r['ymcu']['text']})")
-    check(not v(content_daughter_end=[0.4, 0.49])["ymcu"]["falsified_by"] and not v(_mcu_card(falsify_smaller_content_min=0.6), content_daughter_end=[0.4, 0.51])["ymcu"]["falsified_by"],
-          "falsifier bracket: 0.49 does not falsify; the card's 0.6 moves the line")
-    check(v(pieces=2)["ymcu"]["falsified_by"] == ["pieces_at_least"] and not v(_mcu_card(falsify_pieces_min=3), pieces=2)["ymcu"]["falsified_by"], "falsifier: two pieces; the card's 3 moves it")
-    r = lt_verdict(_mcu_card(), {**mgood, "series": "y_mcu", "daughter_core_rupt_new": 0, "daughter_median_dlam": None, "content_daughter_end": [0.0, 0.0]}, elog)
-    check(r["verdict"] == "CLOG" and r["ymcu"]["falsified_by"] == ["clog_and_whole"] and r["ymcu"]["falsifiers"]["clog_and_whole"] is True and not r["fails"],
-          "falsifier: CLOG AND WHOLE at the fork (outcome 1) is a RESULT; the verdict stays CLOG")
-    check(v(rupt_fraction_end=0.004)["ymcu"]["falsifiers"]["clog_and_whole"] is False and v(rupt_fraction_end=0.004)["verdict"] == "UNDECIDED", "falsifier: WHOLE without CLOG is not outcome 1")
-    lobe = lambda c=None, **kw: v(c, **kw)
-    r = lobe(content_daughter_end=[0.6, 0.051], rupt_fraction_end=0.051)
-    check(r["ymcu"]["falsifiers"]["lobe_torn_into_smaller"] is True and "lobe_torn_into_smaller" in r["ymcu"]["falsified_by"] and not r["fails"] and r["verdict"] != "FAIL"
-          and r["ymcu"]["text"].startswith("RESULT"), f"falsifier 3.7: 0.051 of the content in the smaller daughter AND rupturedContentFraction 0.051 is a lobe torn in, a RESULT, not a FAIL ({r['ymcu']['text']})")
-    for kw, want in ((dict(content_daughter_end=[0.6, 0.049], rupt_fraction_end=0.051), False), (dict(content_daughter_end=[0.6, 0.051], rupt_fraction_end=0.049), False),
-                     (dict(content_daughter_end=[0.6, 0.051], rupt_fraction_end=None), None), (dict(content_daughter_end=None, rupt_fraction_end=0.051), None),
-                     (dict(content_daughter_end=[0.6, 0.049], rupt_fraction_end=None), False)):
-        got = lobe(**kw)["ymcu"]
-        check(got["falsifiers"]["lobe_torn_into_smaller"] is want and "lobe_torn_into_smaller" not in got["falsified_by"], f"falsifier 3.7 bracket: {kw} gives {want}")
-    check(lobe(_mcu_card(pass_smaller_content_max=0.10), content_daughter_end=[0.6, 0.06], rupt_fraction_end=0.06)["ymcu"]["falsifiers"]["lobe_torn_into_smaller"] is False
-          and lobe(_mcu_card(pass_rupt_fraction_max=0.10), content_daughter_end=[0.6, 0.06], rupt_fraction_end=0.06)["ymcu"]["falsifiers"]["lobe_torn_into_smaller"] is False
-          and lobe(content_daughter_end=[0.6, 0.06], rupt_fraction_end=0.06)["ymcu"]["falsifiers"]["lobe_torn_into_smaller"] is True,
-          "falsifier 3.7: the card's pass_smaller_content_max 0.10 and pass_rupt_fraction_max 0.10 each move the line (0.06 / 0.06 is torn under 0.05 / 0.05)")
-    med = lambda x, **c: fail_of(v(_mcu_card(**c), daughter_median_dlam=x), "daughter_median_dlam")
-    check(med(0.21) and not med(0.19) and not med(0.21, daughter_median_dlam_max=0.25) and med(math.nan), "FAIL line: the daughter-body median 0.21 > 0.20 FAILS, 0.19 passes, the card's 0.25 moves it, a NaN FAILS")
-    r = v(daughter_median_dlam=None)
-    check("daughter_median_dlam" in r["not_measured"] and not r["complete"], "FAIL line: an unjudged daughter-body median (under 20% of the body there) is NOT_MEASURED")
-    cr = lambda x: v(daughter_core_rupt_new=x, probe_detail={"daughter_core_rupt_pairs": [[0.02, 0.04, x, 40]]})
-    r1, r0, rn = cr(3), cr(0), cr(None)
-    check(not fail_of(r1, "daughter_core_rupt") and r1["verdict"] != "FAIL" and r1["ymcu"]["daughter_core_rupt"] == {"new": 3, "pairs": [[0.02, 0.04, 3, 40]], "result": True}
-          and r0["ymcu"]["daughter_core_rupt"]["result"] is False and rn["ymcu"]["daughter_core_rupt"]["result"] is None and "daughter_core_rupt_new" not in rn["not_measured"],
-          "RESULT 3.8: 3 core cells first flagged in the straight daughter is a RESULT flag with its pairs and eligible counts, never a FAIL; 0 is False; NOT_MEASURED is None (not judged)")
-    check("content_daughter_end" in v(content_daughter_end=None)["not_measured"], "content in a daughter unmeasured is NOT_MEASURED")
-    pz = (6.738 / 7.411) * (1.0 - 0.5)                                       # (P*/G0)(1 - Q/Q0) on `ok`'s final 2 t_tr (Q/Q0 0.5); sealed Lambda is judged unscoped (3.5)
-    check(not fail_of(v(lambda_sealed=pz), "sealed Lambda") and fail_of(v(lambda_sealed=0.9 * pz), "sealed Lambda") and "lambda_sealed" in v()["not_measured"],
-          "sealed Lambda on y_mcu (Amendment 3.5): judged as y_mca, the balance passes, 0.9 of it FAILS, absent is NOT_MEASURED")
-    for k in ("daughter_median_dlam_max", "pass_rupt_fraction_max", "pass_smaller_content_max", "falsify_smaller_content_min", "falsify_pieces_min"):   # the design's list, not YMCU_KEYS
-        c = _mcu_card()
-        del c["ymcu"][k]
-        refused(lambda c=c: lt_verdict(c, ok, elog), f"a y_mcu card without ymcu.{k} is Refused")
-    for bad_v in (None, True, "0.2", math.nan):
-        refused(lambda b=bad_v: lt_verdict(_mcu_card(daughter_median_dlam_max=b), ok, elog), f"ymcu.daughter_median_dlam_max {bad_v!r} is Refused")
-    c = _mcu_card()
-    del c["ymcu"]
-    refused(lambda: lt_verdict(c, ok, elog), "a y_mcu card with no ymcu block is Refused")
 
 
 def ymca_self_test(check, refused, good, mgood, log, elog, qlt, tt, q0) -> None:
@@ -965,8 +831,8 @@ def g3_wiring_self_test(check) -> None:
         check(g["gate"] == "G3-split" and g["verdict"] == PASS and math.isclose(g["r_flow"], 1.03, rel_tol=1e-12) and math.isclose(g["d"], 0.054, rel_tol=1e-9),
               f"G3-split through assess_dir: daughter 1 at 0.554 with r 1.03 PASSES (d {g['d']:.6g}, hi {g['hi']:.6g}); daughter 2 (0.446) or r swapped to 1/1.03 FAILS")
         check(assess_dir(gate_case("g2", 0.5555), "gate", card, steady_q=q, steady_split=s)["gates"]["G3"]["verdict"] == FAIL, "G3-split through assess_dir: 0.5555 at r 1.03 FAILS (hi 0.055045)")
-        gu = assess_dir(gate_case("gu", 0.554), "gate", {**card, "series": "y_mcu", "gates": {"g3": "split", "g3_split_ref": 0.7715}}, steady_q=q, steady_split=s)["gates"]["G3"]
-        check(gu["verdict"] == FAIL and gu.get("s_ref") == 0.7715 and "|a| |r^2 - 1|" in gu["why"], f"OI-109 (06 D1, L659): a y_mcu card's s_ref reaches assess_dir: the run that PASSES at 0.5 FAILS about 0.7715 ({gu['why'][:70]})")
+        gu = assess_dir(gate_case("gu", 0.554), "gate", {**card, "series": "y_mca", "gates": {"g3": "split", "g3_split_ref": 0.7715}}, steady_q=q, steady_split=s)["gates"]["G3"]
+        check(gu["verdict"] == FAIL and gu.get("s_ref") == 0.7715 and "|a| |r^2 - 1|" in gu["why"], f"OI-109 (06 D1, L659): a card's g3_split_ref reaches assess_dir as s_ref: the run that PASSES at 0.5 FAILS about 0.7715 ({gu['why'][:70]})")
         st = Path(td) / "st"
         its = range(1, 121)
         for nm_, col, val in (("inletFlux", "orientedSum(phi)", q), ("outletFlux1", "orientedSum(phi)", -0.55 * q), ("inletP", "areaAverage(p)", 8.6e-5), ("outletP", "areaAverage(p)", 0.0)):
@@ -1024,9 +890,9 @@ def self_test() -> int:
         bad.append(f"G3-split without s_ref is not the y_mca form: {legacy}")
     mca_card = {"gates": {"g3": "split"}}
     if g3_split_ref(mca_card) is not None or g3_split_ref({**mca_card, "series": "y_mca"}) is not None or g3_split_ref(None) is not None \
-            or g3_split_ref({"series": "y_mcu", "gates": {"g3": "split", "g3_split_ref": 0.7715}}) != 0.7715:
-        bad.append("g3_split_ref: a y_mm / y_mca card does not use 0.5 (None), or a y_mcu card's 0.7715 is not read")
-    for lbl, cd in (("a y_mcu card without g3_split_ref", {"series": "y_mcu", "gates": {"g3": "split"}}), ("g3_split_ref 1.2", {"series": "y_mcu", "gates": {"g3_split_ref": 1.2}}),
+            or g3_split_ref({"series": "y_mca", "gates": {"g3": "split", "g3_split_ref": 0.7715}}) != 0.7715:
+        bad.append("g3_split_ref: a y_mca card without the key does not use 0.5 (None), or a card's 0.7715 is not read")
+    for lbl, cd in (("g3_split_ref 0", {"gates": {"g3_split_ref": 0.0}}), ("g3_split_ref 1.2", {"series": "y_mca", "gates": {"g3_split_ref": 1.2}}),
                     ("g3_split_ref true", {"gates": {"g3_split_ref": True}}), ("series y_mcx", {"series": "y_mcx"})):
         try:
             g3_split_ref(cd)
@@ -1226,7 +1092,6 @@ def self_test() -> int:
     half = _card(); half["banner"]["E1_sim_pa"] = 49.9
     refused(lambda: lt_verdict(half, good, elog), "LT banner E: E1_sim_pa without E2_sim_pa is refused")
     ymca_self_test(check, refused, good, mgood, log, elog, qlt, tt, q0)
-    ymcu_self_test(check, refused, mgood, elog, tt, q0)
     check(lt_verdict(_card(), good, log + "PHASE_CLOT_DT step=999999 time=nan deltaT=nan x=1\n")["verdict"] == FAIL, "LT FAIL list: a NaN line")
     slow = ("".join(f"PHASE_CLOT_DT step={i} time={t!r} deltaT={(d if t < 2 * T else d / 20)!r} x=1\n" for i, (t, d) in enumerate(steps, 1)) + log[log.index("PHASE_CLOT_LAMBDA"):])
     r = lt_verdict(_card(), good, slow)

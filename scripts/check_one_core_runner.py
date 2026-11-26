@@ -110,9 +110,9 @@ def main() -> int:
         # Derived, not pinned (CE 2026-10-10): an empty filter selects EVERY child in the controls, in order.
         _all_ids = [c["child_id"] for c in json.loads(CONTROLS.read_text())["children"]]
         assert controls_kids == _all_ids and len(_all_ids) == len(set(_all_ids)), (len(controls_kids), len(_all_ids))
-        assert ns["selected_child_ids"]("S23v_G4_r3", CONTROLS) == ["S23v_G4_r3"]
+        assert ns["selected_child_ids"]("MCA_GATE", CONTROLS) == ["MCA_GATE"]
         d = tmp / "prev"
-        for child in ("P73_G4_r3_40", "D75_refI"):
+        for child in ("MCA_STEADY", "MCA_GATE"):
             c = d / child
             chk.make_case(tmp / f"mk_{child}")
             shutil.copytree(tmp / f"mk_{child}" / "case", c)
@@ -120,32 +120,32 @@ def main() -> int:
             chk.make_full(c, "0.01", 3)
             chk.make_frame(c, "0.0102")
         os.environ.pop("AM2020_RESTART_FROM", None)
-        rec = ns["stage_restart"](str(d), ["P73_G4_r3_40", "D75_refI"], CASE_SCRIPTS / "restart_driver.py", tmp / "dest")
-        assert rec["chosen"] == {"P73_G4_r3_40": "0.01", "D75_refI": "0.01"} and os.environ["AM2020_RESTART_FROM"] == str(d)
+        rec = ns["stage_restart"](str(d), ["MCA_STEADY", "MCA_GATE"], CASE_SCRIPTS / "restart_driver.py", tmp / "dest")
+        assert rec["chosen"] == {"MCA_STEADY": "0.01", "MCA_GATE": "0.01"} and os.environ["AM2020_RESTART_FROM"] == str(d)
         print("  a directory source: both children restart from 0.01 (a newer frame 0.0102 is passed over); AM2020_RESTART_FROM exported")
-        shutil.rmtree(d / "D75_refI" / "0.01")
+        shutil.rmtree(d / "MCA_GATE" / "0.01")
         try:
-            ns["stage_restart"](str(d), ["P73_G4_r3_40", "D75_refI"], CASE_SCRIPTS / "restart_driver.py", tmp / "dest")
+            ns["stage_restart"](str(d), ["MCA_STEADY", "MCA_GATE"], CASE_SCRIPTS / "restart_driver.py", tmp / "dest")
             raise AssertionError("a child with only frames was accepted")
         except RuntimeError as error:
             assert "no full intact write" in str(error) and "0.0002" in str(error), error
         print("  a child with only frames is refused at the start of the session, naming its directories")
         try:
-            ns["stage_restart"](str(d), ["P73_G4_r3_40", "S23v_G4_r3"], CASE_SCRIPTS / "restart_driver.py", tmp / "dest")
+            ns["stage_restart"](str(d), ["MCA_STEADY", "MCA_W86"], CASE_SCRIPTS / "restart_driver.py", tmp / "dest")
             raise AssertionError("a child absent from the source was accepted")
         except RuntimeError as error:
-            assert "holds no directory for child 'S23v_G4_r3'" in str(error), error
+            assert "holds no directory for child 'MCA_W86'" in str(error), error
         print("  a selected child absent from the source is refused")
         tar = tmp / "case-after-run-X.tar.gz"
         (tmp / "pk" / "case-after-run-X" / "runs").mkdir(parents=True)
-        shutil.copytree(tmp / "prev" / "P73_G4_r3_40", tmp / "pk" / "case-after-run-X" / "runs" / "P73_G4_r3_40")
+        shutil.copytree(tmp / "prev" / "MCA_STEADY", tmp / "pk" / "case-after-run-X" / "runs" / "MCA_STEADY")
         with tarfile.open(tar, "w:gz") as tf:
             tf.add(tmp / "pk" / "case-after-run-X", arcname="case-after-run-X")
-        rec = ns["stage_restart"](str(tar), ["P73_G4_r3_40"], CASE_SCRIPTS / "restart_driver.py", tmp / "dest_tar")
-        assert rec["chosen"] == {"P73_G4_r3_40": "0.01"} and rec["extracted"]["children"] == {"P73_G4_r3_40": ["0.01"]}
+        rec = ns["stage_restart"](str(tar), ["MCA_STEADY"], CASE_SCRIPTS / "restart_driver.py", tmp / "dest_tar")
+        assert rec["chosen"] == {"MCA_STEADY": "0.01"} and rec["extracted"]["children"] == {"MCA_STEADY": ["0.01"]}
         print("  a case-after-run tarball: extracted (full writes + dictionaries only), restarts from 0.01")
         try:
-            ns["stage_restart"](str(tmp / "nothing"), ["P73_G4_r3_40"], CASE_SCRIPTS / "restart_driver.py", tmp / "d")
+            ns["stage_restart"](str(tmp / "nothing"), ["MCA_STEADY"], CASE_SCRIPTS / "restart_driver.py", tmp / "d")
             raise AssertionError("a missing source was accepted")
         except RuntimeError as error:
             assert "neither a tarball nor a directory" in str(error)
@@ -154,12 +154,12 @@ def main() -> int:
 
         print("the runner's argparse takes the new flags:")
         argv = ["python3", "run_main_case_colab.py", "--run-id", "x"] + nbsel.FAKE_BASE + [
-            "--only", "P73_G4_r3_40", "--mkl-threads", "1", "--mkl-cbwr", "AVX2,STRICT", "--restart-from", "/content/drive/prev.tar.gz"]
+            "--only", "MCA_GATE", "--mkl-threads", "1", "--mkl-cbwr", "AVX2,STRICT", "--restart-from", "/content/drive/prev.tar.gz"]
         args = nbsel.runner_accepts(argv, CONTROLS)
         assert (args.mkl_threads, args.mkl_cbwr, args.restart_from) == (1, "AVX2,STRICT", "/content/drive/prev.tar.gz"), args
         for bad in (["--mkl-threads", "-1"], ["--mkl-cbwr", "AVX2 STRICT"]):
             try:
-                nbsel.runner_accepts(["python3", "run_main_case_colab.py", "--run-id", "x"] + nbsel.FAKE_BASE + ["--only", "P73_G4_r3_40"] + bad, CONTROLS)
+                nbsel.runner_accepts(["python3", "run_main_case_colab.py", "--run-id", "x"] + nbsel.FAKE_BASE + ["--only", "MCA_GATE"] + bad, CONTROLS)
                 raise AssertionError(f"{bad} was accepted")
             except nbsel.LaunchError as error:
                 assert "argparse rejects" in str(error), error
@@ -203,49 +203,50 @@ def main() -> int:
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         print("  s22_mkl_environment: the 1-core unpinned session records cpu_flags and mkl_cbwr.auto_branch; the 6-thread and the pinned sessions do not record an auto_branch")
 
-        print("the baseline reference library (solver_library baseline, B76_OFF_A):")
+        print("the baseline reference library flag (no active child names solver_library baseline):")
         assert ns["REFERENCE_LIBRARIES"]["baseline"][0] == "PHASE_CLOT_BASELINE_LIBBIN" and ns["REFERENCE_LIBRARIES"]["baseline"][4] == "baseline_solver"
         base = ["python3", "run_main_case_colab.py", "--run-id", "x"] + nbsel.FAKE_BASE + ["--mkl-threads", "1"]
-        args = nbsel.runner_accepts(base + ["--only", "B76_OFF_A", "--baseline-solver", nbsel.FAKE_SOLVER], CONTROLS)
-        assert args.baseline_solver == nbsel.FAKE_SOLVER and args.mkl_threads == 1 and args.mkl_cbwr == "", args      # no CNR pin (S25 12.1)
-        for argv_, words in ((base + ["--only", "B76_OFF_A"], "--baseline-solver was not passed"),
-                             (base + ["--only", "B76_OFF_B", "--baseline-solver", nbsel.FAKE_SOLVER], "built for nothing")):
-            try:
-                nbsel.runner_accepts(argv_, CONTROLS)
-                raise AssertionError(f"accepted: {argv_[-4:]}")
-            except nbsel.LaunchError as error:
-                assert words in str(error), (words, error)
-        nbsel.runner_accepts(base + ["--only", "B76_OFF_B"], CONTROLS)
-        print("  B76_OFF_A with --baseline-solver parses (and carries no --mkl-cbwr); without it the session is refused at its start; B76_OFF_B with it is refused as built for nothing")
+        try:
+            nbsel.runner_accepts(base + ["--only", "MCA_GATE", "--baseline-solver", nbsel.FAKE_SOLVER], CONTROLS)
+            raise AssertionError("--baseline-solver for a child that names no baseline library was accepted")
+        except nbsel.LaunchError as error:
+            assert "built for nothing" in str(error), error
+        nbsel.runner_accepts(base + ["--only", "MCA_GATE"], CONTROLS)
+        print("  MCA_GATE with --baseline-solver is refused as built for nothing; without it it parses")
         print("the S36 reference library (solver_library s36, the shipped arms of S37 run 1; release-ee3551ab, not the baseline of release-e2a57db1):")
         assert ns["REFERENCE_LIBRARIES"]["s36"][0] == "PHASE_CLOT_S36_LIBBIN" and ns["REFERENCE_LIBRARIES"]["s36"][4] == "s36_solver"
-        args = nbsel.runner_accepts(base + ["--only", "B_FREE", "--s36-solver", nbsel.FAKE_SOLVER], CONTROLS)
+        # No active child names a solver_library (BATCH 96 retired): the shipped runner's library check is exercised on a SYNTHETIC controls file (one child naming s36, one naming none)
+        syn = tmp / "syn_controls.json"
+        syn.write_text(json.dumps({"children": [{"child_id": "SYN_S36", "series": "syn_a", "solver_library": "s36"}, {"child_id": "SYN_PLAIN", "series": "syn_b"}]}))
+        args = nbsel.runner_accepts(base + ["--only", "SYN_S36", "--s36-solver", nbsel.FAKE_SOLVER], syn)
         assert args.s36_solver == nbsel.FAKE_SOLVER and args.baseline_solver == "" and args.mkl_threads == 1 and args.mkl_cbwr == "", args
-        for argv_, words in ((base + ["--only", "B_FREE"], "--s36-solver was not passed"),
-                             (base + ["--only", "B_FREE", "--baseline-solver", nbsel.FAKE_SOLVER], "--s36-solver was not passed"),
-                             (base + ["--only", "S37_FREE", "--s36-solver", nbsel.FAKE_SOLVER], "built for nothing")):
+        for argv_, words in ((base + ["--only", "SYN_S36"], "--s36-solver was not passed"),
+                             (base + ["--only", "SYN_S36", "--baseline-solver", nbsel.FAKE_SOLVER], "--s36-solver was not passed"),
+                             (base + ["--only", "SYN_PLAIN", "--s36-solver", nbsel.FAKE_SOLVER], "built for nothing"),
+                             (base + ["--only", "MCA_GATE", "--s36-solver", nbsel.FAKE_SOLVER], "built for nothing")):
             try:
-                nbsel.runner_accepts(argv_, CONTROLS)
+                nbsel.runner_accepts(argv_, syn if "SYN_" in " ".join(argv_) else CONTROLS)
                 raise AssertionError(f"accepted: {argv_[-4:]}")
             except nbsel.LaunchError as error:
                 assert words in str(error), (words, error)
-        nbsel.runner_accepts(base + ["--only", "S37_FREE"], CONTROLS)
-        print("  B_FREE with --s36-solver parses; without it (or with --baseline-solver instead) the session is refused at its start; S37_FREE with it is refused as built for nothing")
-        # BATCH 96 (the late-slide probe): CTRL36 is the one child of launch 4 that names solver_library s36 (the pinned library of BATCH 95's _B arms); CTRL37, A_FT0 and B_TV2 run the S37 build and clone none.
-        args = nbsel.runner_accepts(base + ["--only", "CTRL36", "--s36-solver", nbsel.FAKE_SOLVER], CONTROLS)
-        assert args.s36_solver == nbsel.FAKE_SOLVER and args.baseline_solver == "" and args.mkl_threads == 1 and args.mkl_cbwr == "", args
-        for argv_, words in ((base + ["--only", "CTRL36"], "--s36-solver was not passed"),
-                             (base + ["--only", "CTRL36", "--baseline-solver", nbsel.FAKE_SOLVER], "--s36-solver was not passed"),
-                             (base + ["--only", "CTRL37 A_FT0", "--s36-solver", nbsel.FAKE_SOLVER], "built for nothing"),
-                             (base + ["--only", "B_TV2", "--s36-solver", nbsel.FAKE_SOLVER], "built for nothing")):
+        # the baseline library on a SYNTHETIC controls file (no retired id): one child naming baseline, one naming s36, one naming none
+        synb = tmp / "syn_baseline_controls.json"
+        synb.write_text(json.dumps({"children": [{"child_id": "SYN_BASE", "series": "syn_c", "solver_library": "baseline"}, {"child_id": "SYN_S36", "series": "syn_a", "solver_library": "s36"}, {"child_id": "SYN_PLAIN", "series": "syn_b"}]}))
+        args = nbsel.runner_accepts(base + ["--only", "SYN_BASE", "--baseline-solver", nbsel.FAKE_SOLVER], synb)
+        assert args.baseline_solver == nbsel.FAKE_SOLVER and args.s36_solver == "", args
+        for argv_, words in ((base + ["--only", "SYN_BASE"], "--baseline-solver was not passed"),
+                             (base + ["--only", "SYN_BASE", "--s36-solver", nbsel.FAKE_SOLVER], "--baseline-solver was not passed"),
+                             (base + ["--only", "SYN_PLAIN", "--baseline-solver", nbsel.FAKE_SOLVER], "built for nothing"),
+                             (base + ["--only", "SYN_BASE", "--baseline-solver", nbsel.FAKE_SOLVER, "--s36-solver", nbsel.FAKE_SOLVER], "built for nothing")):
             try:
-                nbsel.runner_accepts(argv_, CONTROLS)
+                nbsel.runner_accepts(argv_, synb)
                 raise AssertionError(f"accepted: {argv_[-4:]}")
             except nbsel.LaunchError as error:
                 assert words in str(error), (words, error)
-        for only in ("CTRL37_G A_FT0_G", "CTRL37 A_FT0", "CTRL37", "B_TV2"):
+        print("  a synthetic baseline child with --baseline-solver parses; without it (or with --s36-solver instead) it is refused at the start; a baseline or s36 library no selected child names is refused as built for nothing")
+        for only in ("MCA_W86 MCA_W86_R", "MCA_GATE", "MCA_STEADY", "AX_STEADY"):
             nbsel.runner_accepts(base + ["--only", only], CONTROLS)
-        print("  BATCH 96: CTRL36 with --s36-solver parses; without it (or with --baseline-solver instead) it is refused at the start; the S37-build children (gate pair, CTRL37 + A_FT0, CTRL37, B_TV2) parse without a library and are refused as built for nothing with one")
+        print("  a synthetic s36 child with --s36-solver parses; without it (or with --baseline-solver instead) it is refused at the start; a library for a child that names none is refused as built for nothing; the active children parse without a library")
     print("ONE-CORE RUNNER OK")
     return 0
 

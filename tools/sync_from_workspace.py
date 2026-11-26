@@ -71,13 +71,10 @@ STEPS = [
 ]
 # Unit checks: each is one script, exit 0 = pass. (script, args)
 UNIT_CHECKS = [
-    ("s27_continuation_gates", ["--self-test"]),   # S27: the G1-G5 continuation scorer, synthetic chains
-    ("s27_continuation_gates", ["--plant"]),       # its 17 planted defects + the no-op
     ("check_s27_wiring", []),                      # OI-94: the S27 .C wiring (D, B, C, E, NO A pinned to pre-S27)
     ("check_s27_wiring", ["--self-test"]),         # verification 10's seven .C mutants, each must FAIL; the no-op passes
     ("check_s28_wiring", []),                      # S28: D-torn, NO A (R2 whole pins to pre-S28), R5 sites and keys
     ("check_s28_wiring", ["--self-test"]),         # S3a's .C mutants, each must FAIL in its clause; the no-op passes
-    ("s28_gates", ["--self-test"]),                # S28: the probe / dt / match / safe scorer's planted negatives
     ("check_b_transport_algebra", ["--self-test"]),
     ("check_b_transport_algebra", []),
     ("check_neohookean_algebra", ["--self-test"]),

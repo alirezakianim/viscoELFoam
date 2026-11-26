@@ -9,6 +9,7 @@ cases/AM2020_mural_geometry_gate/scripts/initialise_cases.py
 cases/AM2020_mural_geometry_gate/scripts/run_smoke_phase_colab.py
 cases/AM2020_paper_cylinder_platelet_initial_condition_gate/scripts/run_platelet_initial_condition_colab.py
 cases/AM2020_planar_mural_detachment/Allrun
+cases/AM2020_planar_mural_detachment/archive/retiredChildren.json
 cases/AM2020_planar_mural_detachment/constant/mainCaseControls.json
 cases/AM2020_planar_mural_detachment/constant/yGate/mca_blockMeshDict_P1b_L914
 cases/AM2020_planar_mural_detachment/constant/yGate/mca_blockMeshDict_P1b_h1
@@ -53,7 +54,6 @@ cases/AM2020_planar_mural_detachment/scripts/run_main_case_colab.py
 cases/AM2020_planar_mural_detachment/scripts/seed_stage2_content.py
 cases/AM2020_planar_mural_detachment/scripts/seed_theta_peak.py
 cases/AM2020_planar_mural_detachment/scripts/shrink_returned_run_colab.py
-cases/AM2020_planar_mural_detachment/scripts/slide_probe_gate.py
 cases/AM2020_planar_mural_detachment/scripts/step_stop_watcher.py
 cases/AM2020_planar_mural_detachment/scripts/y_gate/fixtures/YS794_cellinfo_2d.npy
 cases/AM2020_planar_mural_detachment/scripts/y_gate/fixtures/YS794_cellpts_2d.npy
@@ -119,6 +119,7 @@ cases/AM2020_straight_tube_growth_mechanics_smoke/template/system/fvSchemes
 cases/AM2020_straight_tube_growth_mechanics_smoke/template/system/fvSolution
 cases/ARCHIVED_CASES.json
 notebooks/AM2020_main_case_colab.ipynb
+scripts/active_set.py
 scripts/archive_openfoam_evidence.py
 scripts/check_ax_mesh.py
 scripts/check_ax_scoring.py
@@ -134,6 +135,8 @@ scripts/check_indicator_recentred_in_mag.py
 scripts/check_neohookean_algebra.py
 scripts/check_network_pressure_law.py
 scripts/check_notebook_batch_selector.py
+scripts/check_notebook_cell_order.py
+scripts/check_notebook_launch_cell.py
 scripts/check_oi62_platelet_ratio.py
 scripts/check_one_core_runner.py
 scripts/check_openfoam_integer_entries.py
@@ -181,6 +184,7 @@ scripts/fixtures/s28_s27_W_35_dtwindow.log
 scripts/fixtures/s28_s27_W_35_last50.log
 scripts/generate_whole_matrix.py
 scripts/na03_width.py
+scripts/retire_children.py
 scripts/run_digest.py
 scripts/s16_offline_checks.py
 scripts/s16_partition_kernel_test.cpp
@@ -202,7 +206,6 @@ scripts/s27_continuation_gates.py
 scripts/s27_dt_kernel_test.cpp
 scripts/s27_kernel_tests.py
 scripts/s28_dt_kernel_test.cpp
-scripts/s28_gates.py
 scripts/s28_kernel_tests.py
 user-applications/beTransport/beTransport.H
 user-applications/phaseClotAxisymmetricFluid.rc
