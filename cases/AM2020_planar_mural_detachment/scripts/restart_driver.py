@@ -336,7 +336,11 @@ def same_up_to_roundoff(ta: str, tb: str) -> bool:
 RESTART_KINDS = {"step_halved": {"system/controlDict": ("maxCo", "maxDeltaT"), "constant/phaseClotProperties": ("beAccuracyEpsilon",)},
                  # fixed_dt (probe design 2026-11-19-probe-held-clot-fixed-dt.md section 6): `adjustTimeStep no; deltaT <dt>` in controlDict and nothing else; nothing may be larger or smaller than the source's
                  # (the values are the case's own declaration, checked by fixed_dt_declaration), so no numeric ordering applies (LOWER_ONLY).
-                 "fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT")},
+                 "fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT", "endTime")},      # endTime: S41 Stage 0, a warm-up's end lies (steps + 1..2) dt past its source's (create_cases fixed_dt_end_refusal)
+                 # continuation (S41 W86_S41C, design 2026-11-27-S41-two-part-transient-bound.md rev. 2.1 sec. 7): another child's END write run on to this child's later endTime; only the run control differs
+                 # (endTime, writeInterval, and the movieSet*/beSet* write windows: _mask_write_windows, whose objects must stay equal). No index: the write is the source's last full write, and restart() refuses
+                 # it unless its time is the source session's last scheduled write (CONTINUATION_TIME_RTOL).
+                 "continuation": {"system/controlDict": ("endTime", "writeInterval")},
                  # adaptive_dt (S37 run 1, design 2026-11-21-S37-continuous-skeleton-lumen-transition.md rev. 2 section 7): a restart of a fixed_dt warm-up's write at the series' OWN adaptive step. The same two controlDict
                  # entries differ from the warm-up's (`adjustTimeStep yes` against its `no`); adaptive_dt_declaration checks that the case says yes.
                  "adaptive_dt": {"system/controlDict": ("adjustTimeStep", "deltaT")},
@@ -348,6 +352,7 @@ PROBE_ARM_DECLARED = ("functions/movieSet0/objects", "networkViscosityTau", "tea
 PROBE_ARM_TEAR_VALUE = 0.5
 # a READING child of fixed_dt (a tarball restart of the warm-up's returned write, child.json write_every_step true) differs from the warm-up in its write schedule too: a full write every step, purgeWrite 10.
 KIND_READER_KEYS = {"fixed_dt": {"system/controlDict": ("writeControl", "writeInterval", "purgeWrite")}}
+CONTINUATION_TIME_RTOL = 1e-9       # the chosen write's time against the source controlDict's endTime: the time name has timePrecision 10 digits, so a write at endTime reads back within 1e-10 relative
 LOWER_ONLY = ("step_halved",)      # (fixed_dt and adaptive_dt: no numeric ordering, the values are the case's own declaration)
 KIND_FREE_VALUE = "<declared-step-key>"
 # S34 design 2026-11-19-S34-content-passengers-and-realistic-damage.md section 5: a run must start from t = 0 (a restart from an earlier release's write imports its fringe ratios). The ONE deliberate
@@ -479,6 +484,45 @@ def _mask_probe_arm(rel: str, ta: str, tb: str, probe: dict) -> tuple[str, str, 
     return ta, tb, seen
 
 
+WINDOW_SET_NAME = r"(movie|be)Set\d+"                  # the wide series' write sets (create_cases y_wide_function_objects)
+WINDOW_KEYS = ("writeInterval", "startTime", "endTime")    # a write window; every other entry of a set block (type, libs, objects, writeOption, writeControl) is compared
+
+
+def _window_sets(text: str):
+    """{set prefix: [(line start, line end, entries)]} of the depth-1 movieSet<k>/beSet<k> blocks of the top-level `functions` dictionary, or None (functions absent or repeated, or a set block not flat)."""
+    blocks = _blocks(text)
+    funcs = [b for b in blocks if b["depth"] == 0 and b["name"] == "functions"]
+    if len(funcs) != 1:
+        return None
+    out = {}
+    for b in blocks:
+        if b["depth"] == 1 and funcs[0]["open"] < b["open"] < funcs[0]["close"] and re.fullmatch(WINDOW_SET_NAME, b["name"]):
+            entries = _block_entries(text[b["open"] + 1:b["close"]])
+            if entries is None:
+                return None
+            out.setdefault(b["name"].split("Set")[0], []).append((text.rfind("\n", 0, b["name_at"]) + 1, text.find("\n", b["close"]) + 1 or len(text), entries))
+    return out
+
+
+def _mask_write_windows(ta: str, tb: str) -> tuple[str, str, dict]:
+    """restart_kind continuation (S41 W86_S41C, report 07b): the case and its source may differ in the NUMBER and the windows (WINDOW_KEYS) of their movieSet*/beSet* blocks, as create_cases CONTINUATION_FREE frees
+    write_schedule. Every other entry of every set block must be the same on both sides, and both must hold the same sets; else exit 3 (a continuation would write other fields). Without a functions dictionary
+    on either side, nothing is masked (a difference stays a difference). -> (case text, source text without those blocks, {"functions/(movie|be)Set*": (case windows, source windows)})."""
+    wa, wb = _window_sets(ta), _window_sets(tb)
+    if wa is None or wb is None:
+        return ta, tb, {}
+    fixed = lambda sets: {p: {json.dumps({k: v for k, v in e.items() if k not in WINDOW_KEYS}, sort_keys=True) for _a, _z, e in w} for p, w in sets.items()}
+    fa, fb = fixed(wa), fixed(wb)
+    if set(fa) != set(fb) or any(len(fa[p] | fb[p]) != 1 for p in fa):
+        raise RestartError(3, f"system/controlDict: the write sets of the restarted case {fa} and of its source {fb} differ beyond their windows ({', '.join(WINDOW_KEYS)}): a continuation writes the source's fields")
+    shown = lambda sets: "; ".join(f"{p} " + " ".join(f"[{e.get('startTime')}, {e.get('endTime')}, {e.get('writeInterval')}]" for _a, _z, e in w) for p, w in sorted(sets.items()))
+    def cut(text, sets):
+        for a, z in sorted(((a, z) for w in sets.values() for a, z, _e in w), reverse=True):
+            text = text[:a] + text[z:]
+        return text
+    return cut(ta, wa), cut(tb, wb), {"functions/(movie|be)Set*": (shown(wa), shown(wb))}
+
+
 def mask_declared(rel: str, ta: str, tb: str, kind: str, reading: bool = False, probe: dict | None = None) -> tuple[str, str, dict]:
     """Mask the kind's entries of dictionary `rel` in both texts (case ta, source tb) -> (ta', tb', {key: (case value, source value)}); RestartError(3) when a case value exceeds the source's (the kinds
     in LOWER_ONLY). `reading`: a fixed_dt reading child, whose write schedule is masked too (KIND_READER_KEYS)."""
@@ -499,6 +543,9 @@ def mask_declared(rel: str, ta: str, tb: str, kind: str, reading: bool = False, 
         tb = tb[:eb[0]] + KIND_FREE_VALUE + tb[eb[1]:]
     if kind == "probe_arm":
         ta, tb, more = _mask_probe_arm(rel, ta, tb, probe or {})
+        seen.update(more)
+    if kind == "continuation" and rel == "system/controlDict":
+        ta, tb, more = _mask_write_windows(ta, tb)
         seen.update(more)
     return ta, tb, seen
 
@@ -724,7 +771,9 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     # a fixed_dt READING child is told by child.json `write_every_step` (the generator refuses it on a warm-up and demands it on a reader), NOT by a sibling source: the sibling-reader role is deleted, every
     # fixed_dt child restarts from a tarball write named by restart_source_index (rev. 3, R3.5 row 10).
     reading = kind == "fixed_dt" and reading_child
-    if kind is not None and (kind not in RESTART_KINDS or src == case or type(want_index) is not int):
+    if kind == "continuation" and want_index is not None:
+        raise RestartError(4, f"{spec_path} restart_kind continuation names restart_source_index {want_index!r}: a continuation restarts the source's END write, not an indexed probe write")
+    if kind is not None and (kind not in RESTART_KINDS or src == case or (type(want_index) is not int and kind != "continuation")):
         raise RestartError(4, f"{spec_path} restart_kind {kind!r}: it must be one of {sorted(RESTART_KINDS)} and names a restart probe of ANOTHER session's write (restart_source_index); "
                               f"in place, or without the index, the kind would be silently inert")
     if kind == "fixed_dt":
@@ -748,6 +797,14 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     end = re.search(r"(?m)^\s*endTime\s+([^;\s]+)\s*;", ctl)
     if end is None:
         raise RestartError(4, f"{control} has no endTime")
+    if kind == "continuation":
+        _sc = src / "system" / "controlDict"
+        _st = _sc.read_text() if _sc.is_file() else ""
+        _se, _sw = re.search(r"(?m)^\s*endTime\s+([^;\s]+)\s*;", _st), re.search(r"(?m)^writeInterval\s+([^;\s]+)\s*;", _st)
+        _last = math.floor(float(_se.group(1)) / float(_sw.group(1)) + 1e-9) * float(_sw.group(1)) if _se and _sw else None      # the source's last SCHEDULED write before its endTime
+        if _last is None or not math.isclose(float(chosen.name), _last, rel_tol=CONTINUATION_TIME_RTOL, abs_tol=0.0):
+            raise RestartError(4, f"restart_kind continuation: the last full write of {src} is {chosen.name}, not the source session's last scheduled write before its endTime "
+                                  f"{_se.group(1) if _se else '(no system/controlDict endTime in the source)'}: the source did not reach its end, so this is not its continuation")
     if not float(chosen.name) < float(end.group(1)):
         raise RestartError(4, f"the last full write {chosen.name} is not before endTime {end.group(1)}: nothing to run")
     declared = {}

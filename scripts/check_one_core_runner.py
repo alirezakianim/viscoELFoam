@@ -131,10 +131,10 @@ def main() -> int:
             assert "no full intact write" in str(error) and "0.0002" in str(error), error
         print("  a child with only frames is refused at the start of the session, naming its directories")
         try:
-            ns["stage_restart"](str(d), ["MCA_STEADY", "S40_NEW"], CASE_SCRIPTS / "restart_driver.py", tmp / "dest")
+            ns["stage_restart"](str(d), ["MCA_STEADY", "W86_S41"], CASE_SCRIPTS / "restart_driver.py", tmp / "dest")
             raise AssertionError("a child absent from the source was accepted")
         except RuntimeError as error:
-            assert "holds no directory for child 'S40_NEW'" in str(error), error
+            assert "holds no directory for child 'W86_S41'" in str(error), error
         print("  a selected child absent from the source is refused")
         tar = tmp / "case-after-run-X.tar.gz"
         (tmp / "pk" / "case-after-run-X" / "runs").mkdir(parents=True)
@@ -244,25 +244,25 @@ def main() -> int:
             except nbsel.LaunchError as error:
                 assert words in str(error), (words, error)
         print("  a synthetic baseline child with --baseline-solver parses; without it (or with --s36-solver instead) it is refused at the start; a baseline or s36 library no selected child names is refused as built for nothing")
-        for only in ("S40_NEW", "MCA_GATE", "MCA_STEADY", "AX_STEADY"):
+        for only in ("W86_S41", "MCA_GATE", "MCA_STEADY", "AX_STEADY"):
             nbsel.runner_accepts(base + ["--only", only], CONTROLS)
         print("  a synthetic s36 child with --s36-solver parses; without it (or with --baseline-solver instead) it is refused at the start; a library for a child that names none is refused as built for nothing; the active children that name no library parse without one")
-        print("the S37 reference library (solver_library s37: S40_REF_A and S40_REF_B of BATCH 98, release-ce33af99), on the REAL controls:")
+        print("the S37 reference library (solver_library s37: S0_7 and S0_6 of BATCH 99 (S41 Stage 0), release-ce33af99), on the REAL controls:")
         assert ns["REFERENCE_LIBRARIES"]["s37"][0] == "PHASE_CLOT_S37_LIBBIN" and ns["REFERENCE_LIBRARIES"]["s37"][1] == "s37_libbin" and ns["REFERENCE_LIBRARIES"]["s37"][4] == "s37_solver"
-        gate = "S40_REF_A S40_REF_B S40_NEW"
+        gate = "S0_7 S0_6 W86_S41"
         args = nbsel.runner_accepts(base + ["--only", gate, "--s37-solver", nbsel.FAKE_SOLVER], CONTROLS)
         assert args.s37_solver == nbsel.FAKE_SOLVER and args.s36_solver == "" and args.baseline_solver == "" and args.mkl_threads == 1 and args.mkl_cbwr == "", args
         for argv_, words in ((base + ["--only", gate], "--s37-solver was not passed"),
                              (base + ["--only", gate, "--s36-solver", nbsel.FAKE_SOLVER], "--s37-solver was not passed"),
-                             (base + ["--only", "S40_NEW", "--s37-solver", nbsel.FAKE_SOLVER], "built for nothing"),
+                             (base + ["--only", "W86_S41", "--s37-solver", nbsel.FAKE_SOLVER], "built for nothing"),
                              (base + ["--only", gate, "--s37-solver", nbsel.FAKE_SOLVER, "--s36-solver", nbsel.FAKE_SOLVER], "built for nothing"),
-                             (base + ["--only", "S40_REF_B", "--s37-solver", nbsel.FAKE_SOLVER, "--baseline-solver", nbsel.FAKE_SOLVER], "built for nothing")):
+                             (base + ["--only", "S0_6", "--s37-solver", nbsel.FAKE_SOLVER, "--baseline-solver", nbsel.FAKE_SOLVER], "built for nothing")):
             try:
                 nbsel.runner_accepts(argv_, CONTROLS)
                 raise AssertionError(f"accepted: {argv_[-4:]}")
             except nbsel.LaunchError as error:
                 assert words in str(error), (words, error)
-        print("  the gate's three children with --s37-solver parse; without it (or with --s36-solver instead) they are refused at the start; S40_NEW alone with --s37-solver, or an s36 / baseline library beside it, is refused as built for nothing")
+        print("  the gate's three children with --s37-solver parse; without it (or with --s36-solver instead) they are refused at the start; W86_S41 alone with --s37-solver, or an s36 / baseline library beside it, is refused as built for nothing")
     print("ONE-CORE RUNNER OK")
     return 0
 

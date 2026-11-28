@@ -224,7 +224,8 @@ def p_binders(t):
                                                "beAccShare1", "beAccShare2", "dtTransport", "transportRate", "transportShare0",
                                                "transportShare1", "transportShare2", "dtTransient", "transientRate",
                                                "transientNum", "transientD", "transientVsNorm", "transientVsOldNorm",
-                                               "transientUNorm", "transientDt"))
+                                               "transientUNorm", "transientDt", "transientDPeak", "transientCoh",
+                                               "transientRateF0"))
             and "beAccPhiSG" not in b and "beAccTwoSigma" not in b)
 
 
@@ -256,7 +257,11 @@ def p_persist(t):
           and 's26ElasticRate_=d.lookup<scalar>("s26ElasticRate");' in rs
           # S26.1 F1: the lagged transient rate, in the same all-or-none table
           and '"s261TransientRate"' in arr and 'd.set("s261TransientRate",s261TransientRate_);' in st
-          and 's261TransientRate_=d.lookup<scalar>("s261TransientRate");' in rs)
+          and 's261TransientRate_=d.lookup<scalar>("s261TransientRate");' in rs
+          # S41 (design 2026-11-27-S41 section 6): the running peak DPeak, in the same all-or-none table
+          and '"s41TransientDPeak"' in arr and 'd.set("s41TransientDPeak",s41TransientDPeak_);' in st
+          and 's41TransientDPeak_=d.lookup<scalar>("s41TransientDPeak");' in rs
+          and '<<"s41TransientDPeak="<<s41TransientDPeak_' in rs)
     # the round trip of a kernel-produced rate > 0 at writePrecision 17 (what d.set writes and d.lookup reads)
     rc, out = _kernel_run(t, ["-O2"])
     m = re.search(r"RESTART_RATE (\S+) (\S+)", out or "")
@@ -345,23 +350,26 @@ def p_elastic_block_pinned(t):
 
 
 # Every write of the four S26 members, in source order: the constructor's primes, maxDeltaT's three, the block's store and
-# the restore. A scale or floor written anywhere else (outside the pinned blocks) changes this list.
+# the restore. A scale or floor written anywhere else (outside the pinned blocks) changes this list. S41 (verification 09
+# V5): DPeak's cold seed 0, restore and running max are in it too, so a dropped seed (an uninitialised peak) FAILs.
 S26_WRITES = (
     "s26ElasticRate_=0;", "s26DtElastic_=great;", "s26DtBe_=great;", "s26DtBeAcc_=great;", "s261TransientRate_=0;",
-    "s261DtTransient_=great;", "s261DtTransport_=great;",
+    "s41TransientDPeak_=0;", "s261DtTransient_=great;", "s261DtTransport_=great;",
     "s26DtElastic_=s26ElasticRate_>vSmall?1.0/s26ElasticRate_:great;", "s26DtBe_=rateMaxS26>vSmall?1.0/rateMaxS26:great;",
     "s26DtBeAcc_=dtBoundKernel::beAccuracyWeightedDt(sumWS261,sumWSigS261,beAccuracyEpsilon_,dtWS261,sigmaWS261)?dtWS261:great;",
     "s261DtTransport_=dtBoundKernel::transportDt(sumAdvS261,sumSS261,beAccuracyEpsilon_,dtTS261,rateTS261)?dtTS261:great;",
     "s261DtTransient_=dtBoundKernel::transientDt(s261TransientRate_,dtBoundKernel::transientEpsilon(beAccuracyEpsilon_),"
     "dtCS261)?dtCS261:great;",
     "s26ElasticRate_=rateMaxS26;", 's26ElasticRate_=d.lookup<scalar>("s26ElasticRate");',
-    's261TransientRate_=d.lookup<scalar>("s261TransientRate");', "s261TransientRate_=rateT;",
+    's261TransientRate_=d.lookup<scalar>("s261TransientRate");', 's41TransientDPeak_=d.lookup<scalar>("s41TransientDPeak");',
+    "s41TransientDPeak_=max(s41TransientDPeak_,denT);", "s261TransientRate_=rateS41;",
 )
 
 
 def p_writers(t):
     c = ns(t["C"])
-    names = r"(?<![\w.])(?:s26ElasticRate_|s26DtElastic_|s26DtBe_|s26DtBeAcc_|s261TransientRate_|s261DtTransient_|s261DtTransport_)"
+    names = (r"(?<![\w.])(?:s26ElasticRate_|s26DtElastic_|s26DtBe_|s26DtBeAcc_|s261TransientRate_|s261DtTransient_|s261DtTransport_"
+             r"|s41TransientDPeak_)")
     writes = tuple(m.group(0) for m in re.finditer(names + r"=(?!=)[^;]*;", c))
     compound = re.findall(names + r"(?:[-+*/]=|\+\+|--)", c) + re.findall(r"(?:\+\+|--)" + names, c)
     return writes == S26_WRITES and not compound
@@ -483,7 +491,15 @@ def p_s261_transient(t):
         "constintstT=dtBoundKernel::transientRate(s261TransientNum_,s261TransientVsNorm_,s261TransientVsOldNorm_,"
         "s261TransientUNorm_,s261TransientDt_,rateT,denT);",
         "if(stT!=dtBoundKernel::transientOk){FatalErrorInFunction",
-        "s261TransientRate_=rateT;s261TransientInputsKnown_=true;"))
+        # S41 (design 2026-11-27-S41 section 3): DPeak = running max of D, S37's F2, the two-part kernel, its refusal
+        "constvectordVsS41=vsNewT[celli]-vsOldT[celli];sumWS41+=wT;sumWdS41+=wT*dVsS41;",
+        "reduce(sumWS41,sumOp<scalar>());reduce(sumWdS41,sumOp<vector>());",
+        "s261TransientD_=denT;s41TransientDPeak_=max(s41TransientDPeak_,denT);"
+        "s41TransientF2_=sumWS41>0?mag(sumWdS41)/std::sqrt(sumWS41):scalar(0);s41TransientRateF0_=rateT;",
+        "constintstS41=dtBoundKernel::transientRateTwoPart(s261TransientNum_,s41TransientF2_,denT,s41TransientDPeak_,"
+        "s261TransientDt_,rateS41);",
+        "if(stS41!=dtBoundKernel::transientOk){FatalErrorInFunction",
+        "s261TransientRate_=rateS41;s261TransientInputsKnown_=true;"))
         and "updateTransientRate();" in post and post.index("updateTransientRate();") < post.index("storeRestartState();")
         and c.count("Vs_.oldTime();") == 1 and len(ctor_tail) == 2 and ctor_tail[1].startswith("restoreRestartState();}"))
 
@@ -539,7 +555,7 @@ def p_s261_log(t):
 
 
 PREDICATES = PREDICATES + (
-    ("S26.1 F1: the transient rate's sums, kernel and refusal; postSolve order; Vs.oldTime primed", p_s261_transient),
+    ("S26.1 F1 + S41: the transient rate's sums, kernels and refusals; postSolve order; Vs.oldTime primed", p_s261_transient),
     ("S26.1 F2: the content-weighted beAccuracy sums; the max form logged only", p_s261_weighted),
     ("S26.1 F3: s = theta G dev(be) and its Gauss-linear advection face loop", p_s261_transport),
     ("S26.1 F4: the strict bounds /1.01 only; setTimeStep refused", p_s261_margin),
@@ -573,7 +589,18 @@ MUTATIONS = MUTATIONS + (
     ("C", "        // set this limit). S26.1 (design F5): Time::adjustDeltaT (OpenFOAM-13\n",
      "        // set this limit). Time::adjustDeltaT only lowers it (OpenFOAM-13\n", 23),
     ("C", '    d.set("s261TransientRate", s261TransientRate_);\n', "", 11),
+    # S41 (design 2026-11-27-S41 sections 3, 6, 7): the kernel's refusal and terms (the kernel test FAILs), the running
+    # peak replaced by the current D, the coherent sum unweighted, the DPeak store dropped
+    ("K", "    if (!(D > 0) || !(dPeak >= D) || !(dt > 0))\n", "    if (!(D > 0) || !(dt > 0))\n", 0),
+    ("K", "    rate = std::fmax(num/dPeak, f2/D)/dt;\n", "    rate = std::fmax(num/D, f2/D)/dt;\n", 0),
+    ("K", "    rate = std::fmax(num/dPeak, f2/D)/dt;\n", "    rate = std::fmax(num/dPeak, 2.0*f2/D)/dt;\n", 0),
+    ("C", "    s41TransientDPeak_ = max(s41TransientDPeak_, denT);\n", "    s41TransientDPeak_ = denT;\n", 19),
+    ("C", "        sumWdS41 += wT*dVsS41;\n", "        sumWdS41 += dVsS41;\n", 19),
+    ("C", '    d.set("s41TransientDPeak", s41TransientDPeak_);\n', "", 11),
     ("C", "            dt = min(dt, s261DtTransient_);\n", "", 4),
+    # verification 09 V5: the DPeak cold seed dropped (an uninitialised peak), its RESTART print dropped
+    ("C", "    s41TransientDPeak_ = 0;\n", "", 17),
+    ("C", '        << " s41TransientDPeak=" << s41TransientDPeak_\n', "", 11),
 )
 
 

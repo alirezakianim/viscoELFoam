@@ -161,10 +161,9 @@ that read returned runs (`s19b_e1_score.py`, `s26_smoke_compare.py`,
 `run_digest.py`), the evidence archiver used by the Colab runner
 (`archive_openfoam_evidence.py`), further checks that the clean room does not
 run (`check_restart_driver.py`, `check_one_core_runner.py`,
-`check_s21_config_equivalence.py`, `check_s25_5a_table.py`,
+`check_s25_5a_table.py`,
 `check_s25_restart_cap_refusals.py`, `check_saddle_mesh.py`,
-`check_phase_clot_time_scale.py`), a helper imported by another check
-(`check_content_consumer_map.py`), a mesh-width probe (`na03_width.py`) and a
+`check_phase_clot_time_scale.py`), a mesh-width probe (`na03_width.py`) and a
 C++ query tool that needs a compilation database of the author's
 environment (`cxx_query.py`). The suite does not exercise them, and they are
 not guaranteed to run in a fresh clone.

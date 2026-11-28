@@ -840,7 +840,7 @@ def guards_can_fail(tmp: Path) -> None:
         ("the step_halved masking", "        ta = ta[:ea[0]] + KIND_FREE_VALUE + ta[ea[1]:]\n", "        pass\n"),
         ("the step_halved key list (widened to writeInterval)", '"system/controlDict": ("maxCo", "maxDeltaT")', '"system/controlDict": ("maxCo", "maxDeltaT", "deltaT")'),
         ("the step_halved inert-kind refusal", "if kind is not None and not any(any(a != b for a, b in v.values()) for v in declared.values()):", "if False:"),
-        ("the step_halved kind check", "if kind is not None and (kind not in RESTART_KINDS or src == case or type(want_index) is not int):", "if False:"),
+        ("the step_halved kind check", "if kind is not None and (kind not in RESTART_KINDS or src == case or (type(want_index) is not int and kind != \"continuation\")):", "if False:"),
     )
     for what, old, new in edits:
         assert text.count(old) == 1, f"the guard text for {what} moved: {old!r}"
@@ -1261,11 +1261,11 @@ def fdr_tail(*, ats: str | None = "no", dt: str | None = "5e-08", **over: str) -
 FDR_SRC_TAIL = fdr_tail(ats="yes", dt="1e-06")      # the source's own free step
 
 
-def fdr_warmup(mod, label: str, tmp: Path, want_code: int | None, want_text: str, tail: str, *, dt=5e-08):
-    """The WARM-UP: a restart probe of another session's write (source index 1). Returns the record when accepted."""
+def fdr_warmup(mod, label: str, tmp: Path, want_code: int | None, want_text: str, tail: str, *, dt=5e-08, head: str = CONTROL):
+    """The WARM-UP: a restart probe of another session's write (source index 1); `head` is the case's controlDict head (the source's is CONTROL). Returns the record when accepted."""
     root = tmp / f"fdr_w_{len(list(tmp.iterdir()))}"
     root.mkdir()
-    case, src = make_case(root / "a", control=CONTROL + tail), make_case(root / "b", control=CONTROL + FDR_SRC_TAIL)
+    case, src = make_case(root / "a", control=head + tail), make_case(root / "b", control=CONTROL + FDR_SRC_TAIL)
     make_full(src, "0.01", 1)
     (case / "child.json").write_text(json.dumps({"child_id": "SYN_FD", "restart_kind": "fixed_dt", "fixed_delta_t_s": dt, "restart_source_index": 1}))
     return s34_expect(mod, f"fixed_dt warm-up, {label}", want_code, want_text, case, src)
@@ -1287,7 +1287,10 @@ def fixed_dt_cases(mod, tmp: Path) -> None:
     # the declaration: the free step, a missing entry, a wrong or missing deltaT
     rec = fdr_warmup(mod, "declared", tmp, None, "", fdr_tail())
     assert rec["restart_kind"] == "fixed_dt" and "fixed_dt_reading" not in rec, rec
-    assert set(rec["declared_differences"]["system/controlDict"]) == {"adjustTimeStep", "deltaT"}, rec["declared_differences"]       # the warm-up frees these two keys and no others
+    assert set(rec["declared_differences"]["system/controlDict"]) == {"adjustTimeStep", "deltaT", "endTime"}, rec["declared_differences"]       # the warm-up frees these three keys and no others
+    # S41 Stage 0 (report 07): a warm-up's endTime lies (steps + 1..2) dt past its source's, so endTime is freed (create_cases fixed_dt_end_refusal holds its value)
+    rec = fdr_warmup(mod, "endTime 0.0400256 against the source's 0.04", tmp, None, "", fdr_tail(), head=CONTROL.replace("endTime 0.04;", "endTime 0.0400256;"))
+    assert rec["declared_differences"]["system/controlDict"]["endTime"] == ["0.0400256", "0.04"], rec["declared_differences"]
     fdr_warmup(mod, "adjustTimeStep yes", tmp, 3, "needs `adjustTimeStep no`", fdr_tail(ats="yes"))
     fdr_warmup(mod, "no adjustTimeStep entry", tmp, 3, "needs `adjustTimeStep no`", fdr_tail(ats=None))
     fdr_warmup(mod, "deltaT 5e-07 for child.json 5e-08", tmp, 3, "needs deltaT = child.json fixed_delta_t_s", fdr_tail(dt="5e-07"))
@@ -1299,7 +1302,7 @@ def fixed_dt_cases(mod, tmp: Path) -> None:
     # a reader frees the write schedule too, and still nothing else (its own step 2e-08 against the warm-up's 5e-08)
     rtail = lambda **kw: fdr_tail(**{"dt": "2e-08", **kw})
     rec = fdr_reader(mod, "write schedule and step differ", tmp, None, "", rtail(writeControl="timeStep", writeInterval="1", purgeWrite="10"))
-    assert rec["fixed_dt_reading"] is True and set(rec["declared_differences"]["system/controlDict"]) == {"adjustTimeStep", "deltaT", "writeControl", "writeInterval", "purgeWrite"}, rec
+    assert rec["fixed_dt_reading"] is True and set(rec["declared_differences"]["system/controlDict"]) == {"adjustTimeStep", "deltaT", "endTime", "writeControl", "writeInterval", "purgeWrite"}, rec
     for key, val in (("writeControl", "timeStep"), ("writeInterval", "1"), ("purgeWrite", "10")):          # each schedule key alone is freed
         fdr_reader(mod, f"only {key} differs", tmp, None, "", rtail(**{key: val}))
     for key, val in (("maxCo", "0.15"), ("maxDeltaT", "2.5e-05")):
@@ -1317,7 +1320,8 @@ def fixed_dt_mutants(tmp: Path) -> None:
     edits = (("the adjustTimeStep no requirement", '    if ats is None or ats[2] != "no":', "    if False:"),
              ("the deltaT = child.json requirement", "    if got is None or got != float(dt):", "    if False:"),
              ("the maxCo difference (reader masks it)", '("writeControl", "writeInterval", "purgeWrite")}}', '("writeControl", "writeInterval", "purgeWrite", "maxCo")}}'),
-             ("the maxDeltaT difference (fixed_dt masks it)", '"fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT")},', '"fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT", "maxDeltaT")},'),
+             ("the maxDeltaT difference (fixed_dt masks it)", '"fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT", "endTime")},', '"fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT", "endTime", "maxDeltaT")},'),
+             ("the endTime mask (S41 Stage 0)", '"fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT", "endTime")},', '"fixed_dt": {"system/controlDict": ("adjustTimeStep", "deltaT")},'),
              ("the warm-up/reader split", 'reading = kind == "fixed_dt" and reading_child', 'reading = kind == "fixed_dt"'))
     for what, old, new in edits:
         assert text.count(old) == 1, f"the fixed_dt rule text for {what} moved: {old!r}"
@@ -1333,6 +1337,65 @@ def fixed_dt_mutants(tmp: Path) -> None:
             print(f"  can fail: without {what}, the fixed_dt cases fail: {str(failure)[:110]!r}")
         else:
             raise AssertionError(f"the fixed_dt cases still passed without {what}")
+
+
+# S41 W86_S41C (report 07b): restart_kind continuation restarts another session's END write and runs on to a later endTime, under its own writeInterval and its own movieSet*/beSet* windows.
+def cont_control(end: str, wi: str, windows: dict, *, extra_obj: str = "", top: str = "") -> str:
+    """A wide child's controlDict: endTime, writeInterval and the write sets {prefix: [(start, end, interval), ...]} in create_cases' writeObjects shape."""
+    fo = "".join(f"    {p}Set{k}\n    {{\n        type writeObjects;\n        libs {LIBS};\n        objects (w U{extra_obj if p == 'movie' else ''});\n        writeOption autoWrite;\n"
+                 f"        writeControl adjustableRunTime;\n        writeInterval {iv};\n        startTime {a};\n        endTime {b};\n    }}\n"
+                 for p, wins in windows.items() for k, (a, b, iv) in enumerate(wins))
+    return CONTROL.replace("endTime 0.04;", f"endTime {end};") + f"writeInterval {wi};\n{top}functions\n{{\n{fo}}}\n"
+
+
+CONT_SRC = cont_control("0.02155", "0.0215", {"movie": [("0", "0.0187", "0.0011"), ("0.01935", "0.0215", "0.00215")], "be": [("0", "0.0121", "0.0121")]})     # W86_S41
+CONT_CASE_WINDOWS = {"movie": [("0", "0.0484", "0.0011")], "be": [("0", "0.0484", "0.0121")]}                                                                    # W86_S41C = MCA_W86's
+
+
+def cont_pair(mod, label: str, tmp: Path, want_code: int | None, want_text: str, *, case_control: str | None = None, write: str = "0.0215", child: dict | None = None):
+    root = tmp / f"cont_{len(list(tmp.iterdir()))}"
+    root.mkdir()
+    case, src = make_case(root / "a", control=case_control or cont_control("0.04845", "0.0242", CONT_CASE_WINDOWS)), make_case(root / "b", control=CONT_SRC)
+    make_full(src, write, 1)
+    if child is not False:
+        (case / "child.json").write_text(json.dumps(child or {"child_id": "SYN_C", "restart_kind": "continuation"}))
+    return s34_expect(mod, f"continuation, {label}", want_code, want_text, case, src)
+
+
+def continuation_cases(mod, tmp: Path) -> None:
+    rec = cont_pair(mod, "W86_S41C from W86_S41's 0.0215 write", tmp, None, "")
+    got = rec["declared_differences"]["system/controlDict"]
+    assert rec["chosen"] == "0.0215" and set(got) == {"endTime", "writeInterval", "functions/(movie|be)Set*"}, got
+    assert got["functions/(movie|be)Set*"][0] == "be [0, 0.0484, 0.0121]; movie [0, 0.0484, 0.0011]", got
+    cont_pair(mod, "a movie set writes one field more", tmp, 3, "differ beyond their windows", case_control=cont_control("0.04845", "0.0242", CONT_CASE_WINDOWS, extra_obj=" p"))
+    cont_pair(mod, "no be set", tmp, 3, "differ beyond their windows", case_control=cont_control("0.04845", "0.0242", {"movie": CONT_CASE_WINDOWS["movie"]}))
+    cont_pair(mod, "another top-level key (maxCo)", tmp, 3, "in system/controlDict", case_control=cont_control("0.04845", "0.0242", CONT_CASE_WINDOWS, top="maxCo 0.15;\n"))
+    cont_pair(mod, "the source stopped at 0.0121 (not its last scheduled write 0.0215)", tmp, 4, "not the source session's last scheduled write", write="0.0121")
+    cont_pair(mod, "naming restart_source_index", tmp, 4, "names restart_source_index", child={"child_id": "SYN_C", "restart_kind": "continuation", "restart_source_index": 1})
+    cont_pair(mod, "no kind: the windows stay a difference", tmp, 3, "in system/controlDict", child=False)
+    print("  continuation: W86_S41C's shape is accepted (endTime, writeInterval, windows declared); an extra or missing write set, another key, a source short of its end, an index, and the same windows with no kind are refused")
+
+
+def continuation_mutants(tmp: Path) -> None:
+    """Each continuation rule deleted in a scratch copy of the driver: continuation_cases must then FAIL."""
+    text = DRIVER.read_text()
+    edits = (("the window mask", '    if kind == "continuation" and rel == "system/controlDict":\n        ta, tb, more = _mask_write_windows(ta, tb)', '    if False:\n        ta, tb, more = _mask_write_windows(ta, tb)'),
+             ("the equal-objects rule", "    if set(fa) != set(fb) or any(len(fa[p] | fb[p]) != 1 for p in fa):", "    if False:"),
+             ("the last-scheduled-write rule", "        if _last is None or not math.isclose(float(chosen.name), _last, rel_tol=CONTINUATION_TIME_RTOL, abs_tol=0.0):", "        if _last is None:"))
+    for what, old, new in edits:
+        assert text.count(old) == 1, f"the continuation rule text for {what} moved: {old!r}"
+        name = what.replace(" ", "_").replace("-", "_")
+        scratch = tmp / f"driver_cont_no_{name}.py"
+        scratch.write_text(text.replace(old, new))
+        mod = load(scratch, f"restart_driver_cont_no_{name}")
+        root = tmp / f"mcont_{name}"
+        root.mkdir()
+        try:
+            continuation_cases(mod, root)
+        except (AssertionError, mod.RestartError) as failure:
+            print(f"  can fail: without {what}, the continuation cases fail: {str(failure)[:110]!r}")
+        else:
+            raise AssertionError(f"the continuation cases still passed without {what}")
 
 
 def stage_restart_s34(tmp: Path) -> None:
@@ -1461,6 +1524,9 @@ def main() -> int:
         print("the fixed_dt rules, by behaviour (F3 of the fork-probe verification): the declaration, the keys the kind frees, a reader's write schedule:")
         fixed_dt_cases(driver, tmp)
         fixed_dt_mutants(tmp)
+        print("restart_kind continuation (S41 W86_S41C): the end write, the run control and the write windows it frees:")
+        continuation_cases(driver, tmp)
+        continuation_mutants(tmp)
         print("the runner's stage_restart applies the same rule at the session's start:")
         stage_restart_s34(tmp)
         print("the guards can fail:")

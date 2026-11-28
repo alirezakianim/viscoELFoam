@@ -1827,6 +1827,15 @@ class phaseClotAxisymmetricFluid
     scalar s261TransientVsOldNorm_;
     scalar s261TransientUNorm_;
     scalar s261TransientDt_;
+    //  S41 (research/designs/2026-11-27-S41-two-part-transient-bound.md
+    //  rev. 2.1, section 3): s261TransientRate_ is the two-part rate
+    //  max(Num/DPeak, F2/D)/dt. DPeak = the running max of D, persisted in
+    //  uniform/phaseClotState (all-or-none), cold seed 0; F2 = |sum w dVs|/
+    //  sqrt(sum w) (S37's transientF2, bitwise) and today's Num/(D dt): the
+    //  DT line's transientCoh and transientRateF0, log-only, NOT persisted.
+    scalar s41TransientDPeak_;
+    scalar s41TransientF2_;
+    scalar s41TransientRateF0_;
     //  S37 (research/designs/2026-11-21-S37-continuous-skeleton-lumen-
     //  transition.md rev. 2, sections 3 and 7): the ramp weight s each
     //  cell's skeleton row carried in this step's block solve (set by

@@ -324,10 +324,12 @@ def y_family_key() -> str:
     return keys[0]
 
 
-def _series_edit(controls: dict, series: str, _add: tuple = (), roles: tuple = Y_REFUSAL_ROLES, **changes) -> list:
+def _series_edit(controls: dict, series: str, _add: tuple = (), roles: tuple = Y_REFUSAL_ROLES, _warmups: bool = True, **changes) -> list:
     """_s16 on EVERY child of `series` whose mm_role is in `roles` (the gate and its clot children): the same bad value everywhere, so the rules that compare a child with its gate and its source stay silent
-    and the key's own refusal speaks. A key not in _add must exist on at least one of them (12 C8), and is set only where it exists; a key in _add is introduced on all of them. Returns the ids edited."""
-    kids = [c for c in controls["children"] if c["series"] == series and c.get("mm_role") in roles]
+    and the key's own refusal speaks. A key not in _add must exist on at least one of them (12 C8), and is set only where it exists; a key in _add is introduced on all of them. Returns the ids edited.
+    _warmups False leaves the fixed_dt warm-ups out: for a key they hold under their OWN rule (create_cases.py fixed_dt_refusal, run in rt1_refusal before the wide-child rules), which would answer first."""
+    kids = [c for c in controls["children"] if c["series"] == series and c.get("mm_role") in roles
+            and (_warmups or not (c.get("restart_kind") == "fixed_dt" and "write_every_step" not in c))]
     assert kids, f"series {series} has no child with mm_role in {roles}"
     for key, value in changes.items():
         carriers = [c for c in kids if key in c]
@@ -377,7 +379,8 @@ S23_REFUSALS = (
     ("a string volumetric_tear_ratio", dict(volumetric_tear_ratio="21.95"), ("volumetric_tear_ratio",), "volumetric_tear_ratio '21.95' must be a number"),
     ("a marker value other than tanDelta0 (sensitivityLimit tanDelta1)", dict(sensitivity_limit="tanDelta1"), ("sensitivity_limit",), "sensitivity_limit 'tanDelta1' is not one of tanDelta0"),
     ("nOuterCorrectors 2 on the S23 build", dict(n_outer_correctors=2), ("n_outer_correctors",), "n_outer_correctors 2 is refused on the S23 build"),
-    ("a solver_library on a wide-series child (silently inert or overriding)", dict(solver_library="s22"), ("solver_library",), "solver_library is not a wide-series key"),
+    # the fixed_dt warm-ups (S41 Stage 0) carry solver_library s37 under their own rule ("a fixed_dt warm-up may name solver_library only in", its negative in _s41_b99_refusals_section), so they are left out here
+    ("a solver_library on a wide-series child (silently inert or overriding)", dict(solver_library="s22", _warmups=False), ("solver_library",), "solver_library is not a wide-series key"),
     ("S25: a child without time_scale", dict(time_scale=None), (), "time_scale is None, the derivation says"),
     ("S25: time_scale 0", dict(time_scale=0), (), "time_scale is 0, the derivation says"),
     ("S25: time_scale negative", dict(time_scale=-8.33), (), "time_scale is -8.33, the derivation says"),
@@ -482,20 +485,25 @@ class _Scratch:
 
 def _ov_edit(cid: str, pin="derive", **co):
     """a controls mutation on child `cid`: its clot_override updated with `co` (KeyError removes a key); its clot_length_phys_m follows the edited length_D0 x D0 (pin "derive": only the rule under test is
-    violated), is removed (KeyError) or is set to `pin`"""
+    violated), is removed (KeyError) or is set to `pin`. The edit carries to every child restarting from `cid` (and from those): a restart carries its source's clot unchanged (create_cases.py
+    restart_probe_refusal / the continuation rule), so a rule that runs after those (the row rule) is reached only when the source's restarts carry the same clot."""
     def m(c):
         d0 = c["series"]["y_mca"][y_family_key()]["units"]["D0_phys_m"]
-        x = next(k for k in c["children"] if k["child_id"] == cid)
-        for k, v in co.items():
-            x["clot_override"].pop(k) if v is KeyError else x["clot_override"].__setitem__(k, v)
-        ln = x["clot_override"].get("length_D0")
-        if pin == "derive":
-            if _is_plain_number(ln):
-                x["clot_length_phys_m"] = ln * d0
-        elif pin is KeyError:
-            x.pop("clot_length_phys_m")
-        else:
-            x["clot_length_phys_m"] = pin
+        family = [cid]
+        for k in c["children"]:              # controls order: a restart is listed after its source
+            if k.get("restart_source_child") in family:
+                family.append(k["child_id"])
+        for x in (k for k in c["children"] if k["child_id"] in family):
+            for k, v in co.items():
+                x["clot_override"].pop(k) if v is KeyError else x["clot_override"].__setitem__(k, v)
+            ln = x["clot_override"].get("length_D0")
+            if pin == "derive":
+                if _is_plain_number(ln):
+                    x["clot_length_phys_m"] = ln * d0
+            elif pin is KeyError:
+                x.pop("clot_length_phys_m")
+            else:
+                x["clot_length_phys_m"] = pin
     return m
 
 
@@ -504,8 +512,8 @@ def _is_plain_number(v) -> bool:
 
 
 def clot_override_checks(only: str | None = None) -> None:
-    """EVERY refusal of an lt child's clot_override (create_cases.py y_mm_lt_clot_refusal and the row rule under it), each asserted on its message on the active gate children (S40_REF_A, S40_REF_B, S40_NEW: the three carry the override), and the three
-    generating with the stadium they declare: the width range, length above width, the key set (a stray and a missing key), the numbers, the row rule, the length pin (wrong, missing, a string), and the pin
+    """EVERY refusal of an lt child's clot_override (create_cases.py y_mm_lt_clot_refusal and the row rule under it), each asserted on its message on the active clot children (every y_mca lt child of the controls carries the override), and each
+    generating with the stadium it declares: the width range, length above width, the key set (a stray and a missing key), the numbers, the row rule, the length pin (wrong, missing, a string), and the pin
     key with no override or on the gate. The width bounds and the pin come from the controls (the widest daughter, D0), never from a number typed here."""
     lts = [c["child_id"] for c in controls_children() if c["series"] == "y_mca" and c.get("mm_role") == "lt"]
     gate = role_child("y_mca", mm_role="gate")
@@ -577,6 +585,19 @@ def _edit_children(cids, **kw):
     return m
 
 
+def _end_edit(cids, et: float):
+    """a controls mutation: every child in `cids` ends at `et`, except a fixed_dt warm-up, whose end lies in its own window past its source's end (create_cases.py fixed_dt_end_refusal, run in rt1_refusal
+    before the wide-child rules): it moves with its source's end, so that window stays met and the end rule under test is what answers"""
+    def m(c):
+        by = {k["child_id"]: k for k in c["children"]}
+        old = {i: by[i]["end_time_s"] for i in cids}
+        for i in cids:
+            k = by[i]
+            warm = k.get("restart_kind") == "fixed_dt" and "write_every_step" not in k
+            k["end_time_s"] = old[i] + et - old[k["restart_source_child"]] if warm else et
+    return m
+
+
 def _y_series_edit(path: tuple, v):
     """a mutation of the y_mca series block at `path` (v None removes the key)"""
     def m(c):
@@ -601,7 +622,8 @@ def ymca_series_refusal_checks(only: str | None = None) -> None:
     try:
         c0 = sc.controls()
         assert "ax_ret" in c0["series"] and "y_gate" in c0["series"]["y_mca"], list(c0["series"])
-        probe = dict(restart_source_index=10, restart_probe_steps=60, stop_after_step=70, wall_budget_h=0.5)      # a restart probe is a dry-run child: a short wall budget (the gate children carry no price_basis, so there is none to drop)
+        # a restart probe is a dry-run child: a short wall budget and no price_basis ("price_basis is not a dry-run key"); W, a production clot child, carries one, so the variant drops it (KeyError removes)
+        probe = dict(restart_source_index=10, restart_probe_steps=60, stop_after_step=70, wall_budget_h=0.5, price_basis=KeyError)
         fixed = dict(restart_kind="fixed_dt", fixed_delta_t_s=1e-5, restart_price={"full_bytes": 1000, "constant_bytes": 100, "source": "scratch variant"})
         same_series = "must be another child_id of the same series"
         rows = (
@@ -611,8 +633,8 @@ def ymca_series_refusal_checks(only: str | None = None) -> None:
             ("write_every_n_steps on the gate and the clot children", _edit_children(clot, write_every_n_steps=163), None, "write_every_n_steps is read by nothing"),
             # the old Y-child key refusals "end_time_s / write_interval_s is not a Y-child key" do not reach y_mca (a per-child end_time_s and write_interval_s are read keys of a wide child: create_cases.py
             # y_wide_price, the movie windows), so the two rows below are what answers an own end_time_s there; an own write_interval_s is ACCEPTED by design and has no row
-            ("an end_time_s of its own (0.0092 s) on the gate and the clot children: the movie windows must end by the child's end time", _edit_children(clot, end_time_s=0.0092), None, "and end by the child end time"),
-            ("an end_time_s of its own equal to the series' (0.04845 s): past the last movie mark", lambda c: _edit_children(clot, end_time_s=c["series"]["y_mca"]["end_time_s"])(c), None, "s past the last movie mark"),
+            ("an end_time_s of its own (0.0092 s) on the gate and the clot children: the movie windows must end by the child's end time", _end_edit(clot, 0.0092), None, "and end by the child end time"),
+            ("an end_time_s of its own equal to the series' (0.04845 s): past the last movie mark", lambda c: _end_edit(clot, c["series"]["y_mca"]["end_time_s"])(c), None, "s past the last movie mark"),
             ("a wall budget above one session (12 h) on the gate and the clot children", _edit_children(clot, wall_budget_h=12.0), None, "needs wall_budget_h in (0, 11] h"),
             ("the mesh dictionary is not the pinned file", _y_series_edit(("y_gate", "mesh", "blockMeshDict_sha256"), "0" * 64), None, "is not the pinned file"),
             ("the expected cell count is not the dictionary's (1)", _y_series_edit(("geometry_override", "expected_cell_count"), 1), None, "expected_cell_count 1 != the mesh's"),
@@ -1105,7 +1127,7 @@ def s33_tooling_checks(only: str | None = None) -> None:
 #   units     R11: y_gate/y_mm_units.py exits 0; four defects planted in a copy (E1 = G0, a child_material that ignores G0, the table at 29.3 kPa, the E2 ratio dropped) each make it exit 1.
 #   preempt   the s32 negative "the source edited, the probe not" with the three ids absent from its tuple is pre-empted by the pairs rule ("differs from its gate"), and with them present it fails on "differs from its source".
 #   batch91   the notebook's BATCH 91: BATCHES / LAUNCHES / seeds / restarts / launch_plan refusals; every launch's filter generates by itself, one child, 4.321 GiB.
-S40_DESIGN = "research/designs/2026-11-26-S40-cleanup-toward-3d.md"
+S41_DESIGN = "research/designs/2026-11-27-S41-two-part-transient-bound.md"     # (re-aimed from the S40 design at the S41 build, BATCH 99)
 
 
 def _s34tt_edit(pid, **kw):
@@ -1129,33 +1151,89 @@ def s34tt_child() -> str:
 def _s34tt_expect_section() -> None:
     """The three S40 gate children carry the pre-registration of design 2026-11-26-S40-cleanup-toward-3d.md Amendment 1 (the bullets from "- **The run:**" to the end of the amendment) verbatim: the expectation
     IS that text, character for character, on all three. Three plants must each be refused; a controls text that is not an exact slice of the design makes THIS section fail (it never edits either)."""
+    # RE-AIMED at the S41 build (BATCH 99; S40's three gate children retired 2026-11-27): each BATCH 99 child's expectation ENDS with its stage of S41_DESIGN sec. 7 verbatim (Stage 0 for the four
+    # fixed-dt readers, Stage 1 for W86_S41 and W86_S41C), after one heading and one 'This child feeds' line. Three plants (a line removed, 2 SE -> 3 SE, a clause added) are refused.
     controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
     kids = {c["child_id"]: c for c in controls["children"]}
-    gate_kids = [c["child_id"] for c in controls["children"] if c["series"] == "y_mca" and c.get("mm_role") == "lt"]
-    d = (S262_REPO / S40_DESIGN).read_text()
-    amend = d[d.index("## Amendment 1 (CE, 2026-11-26"):]
-    amend = amend[:amend.index("\n## ", 5)] if "\n## " in amend[5:] else amend
-    reg = amend[amend.index("- **The run:**"):].rstrip("\n")
-    lines = [l for l in reg.split("\n") if l.strip()]
-    assert len(gate_kids) == 3 and len(lines) == 8 and len(reg) > 1800 and "S40_REF_A" in reg and "OI-147" in reg, (gate_kids, len(lines), len(reg))
+    d = (S262_REPO / S41_DESIGN).read_text()
+    stage = {"0": d[d.index("### Stage 0"):d.index("### Stage 1")].rstrip("\n"), "1": d[d.index("### Stage 1"):d.index("## 8. What S41 loosens")].rstrip("\n")}
+    want = {"S0_7": "0", "S0_6": "0", "S0_2": "0", "S0_5": "0", "W86_S41": "1", "W86_S41C": "1"}
+    assert set(want) <= set(kids) and "O1: Num/D(5e-5) < 0.01" in stage["0"] and "G41-5 peak sanity" in stage["1"] and len(stage["0"]) > 6000 and len(stage["1"]) > 4000, {k: len(v) for k, v in stage.items()}
 
     def defects(texts: dict) -> list:
         out = []
         for who, t in texts.items():
-            if t != reg:
+            reg = stage[want[who]]
+            head = t[:-len(reg)] if t.endswith(reg) else None
+            if head is None or head.count("\n") != 3 or "**This child feeds:**" not in head:
+                lines = [l for l in reg.split("\n") if l.strip()]
                 missing = [l for l in lines if l not in t]
-                out.append(f"{who}: the expectation is not design Amendment 1 verbatim ({len(missing)} lines missing" + (f", first {missing[0][:60]!r}" if missing else ", or text added") + ")")
+                out.append(f"{who}: the expectation does not end with design sec. 7 Stage {want[who]} verbatim after one heading and one feeds line ({len(missing)} lines missing" + (f", first {missing[0][:60]!r}" if missing else ", or text added") + ")")
         return out
-    good = {cid: kids[cid]["expectation"] for cid in gate_kids}
+    good = {cid: kids[cid]["expectation"] for cid in want}
     assert defects(good) == [], defects(good)
-    for cid in gate_kids:
+    for cid in want:
         for key in ("role", "_what_a_failing_run_looks_like"):
             assert isinstance(kids[cid][key], str) and len(kids[cid][key]) > 200, (cid, key)
-    N = gate_kids[-1]
-    for label, texts in ((f"a line removed from {N}", {N: good[N].replace(lines[2], "")}), (f"a word altered in {N} (17-digit -> 16-digit)", {N: good[N].replace("17-digit", "16-digit")}),
-                         (f"a clause added to {N}", {N: good[N] + " (REF_A and REF_B may differ in the last digit.)"})):
-        assert good[N] != texts[N] and defects(texts), label
-    print(f"   s40 expect: {gate_kids} carry design Amendment 1 verbatim ({len(lines)} bullets, {len(reg)} characters); 3 plants refused")
+    for N in ("S0_5", "W86_S41C"):
+        line2 = [l for l in stage[want[N]].split("\n") if l.strip()][2]
+        for label, texts in ((f"a line removed from {N}", {N: good[N].replace(line2, "")}), (f"a word altered in {N} (2 SE -> 3 SE / 1e-12 -> 1e-11)", {N: good[N].replace("2 SE", "3 SE").replace("beyond 1e-12", "beyond 1e-11")}),
+                             (f"a clause added to {N}", {N: good[N] + " (the band may be widened after the run.)"})):
+            assert good[N] != texts[N] and defects(texts), label
+    print(f"   s41 expect: {sorted(want)} carry design sec. 7 Stage 0 / Stage 1 verbatim ({len(stage['0'])} / {len(stage['1'])} characters); 6 plants refused")
+
+
+def _s41_b99_refusals_section() -> None:
+    """S41 BATCH 99 (design 2026-11-27 rev. 2.1 sec. 7): the six children pass create_cases' restart refusals on the REAL controls, and each planted defect is refused for its own words
+    (fixed_dt: the source's dtMax cap, the end-time window, the library; continuation: the source's end write, a probe key, a physics key, an earlier end)."""
+    import copy
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cc_s41", CASE / "scripts" / "create_cases.py")
+    cc = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(CASE / "scripts"))
+    spec.loader.exec_module(cc)
+    controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
+    by = {c["child_id"]: c for c in controls["children"]}
+    ser = controls["series"]["y_mca"]
+
+    def run(cid, mutate=None):
+        b = copy.deepcopy(by)
+        if mutate:
+            mutate(b)
+        cc.rt1_refusal(b[cid], ser, b)
+        cc.restart_probe_refusal(b[cid], ser, b)
+    for cid in ("S0_7", "S0_6", "S0_2", "S0_5", "W86_S41", "W86_S41C"):
+        run(cid)
+    plants = [("S0_5", lambda b: b["S0_5"].update(fixed_delta_t_s=6e-5), "the max_delta_t_s its source ran under"),
+              ("S0_2", lambda b: b["S0_2"].update(end_time_s=0.04845), "must lie in"),
+              ("S0_7", lambda b: b["S0_7"].update(solver_library="s36"), "may name solver_library only in"),
+              ("S0_6", lambda b: b["S0_6"].update(network_critical_stretch=2.0), "differs from its source"),
+              ("W86_S41C", lambda b: b["W86_S41"].update(write_interval_s=0.0242), "whole number of its write_interval_s"),
+              ("W86_S41C", lambda b: b["W86_S41C"].update(restart_source_index=1015), "would make it a probe"),
+              ("W86_S41C", lambda b: b["W86_S41C"].update(tau_v_s=0.003), "differs from its source"),
+              ("W86_S41C", lambda b: b["W86_S41C"].update(end_time_s=0.0215), "must be later")]
+    for cid, mut, words in plants:
+        try:
+            run(cid, mut)
+        except ValueError as error:
+            assert words in str(error), (cid, words, str(error)[:300])
+        else:
+            raise AssertionError(f"{cid}: a planted defect was accepted (expected {words!r})")
+    # report 07b: a continuation may name its own write_schedule (CONTINUATION_FREE), and the end rule still holds every child, continuation or not: frames that stop before the end are refused
+    for cid in ("W86_S41", "W86_S41C"):
+        cc.y_wide_child_refusal(copy.deepcopy(by[cid]), ser)
+    ends = [("W86_S41", lambda c: c.update(end_time_s=0.04845)),                                       # a production child whose frames end 0.0215, run to 0.04845
+            ("W86_S41C", lambda c: c.update(write_schedule=copy.deepcopy(by["W86_S41"]["write_schedule"])))]   # report 07's refusal: W86_S41C on W86_S41's schedule
+    for cid, mut in ends:
+        c = copy.deepcopy(by[cid])
+        mut(c)
+        try:
+            cc.y_wide_child_refusal(c, ser)
+        except ValueError as error:
+            assert "past the last movie mark 0.0215" in str(error), (cid, str(error)[:300])
+        else:
+            raise AssertionError(f"{cid}: frames that end 27 ms before endTime were accepted")
+    print(f"   s41 b99 refusals: 6 children pass on the real controls; {len(plants)} plants refused for their own words; the end rule refuses {len(ends)} children whose frames stop at 0.0215 s")
 
 
 def _s34tt_refusals_section() -> None:
@@ -1242,7 +1320,7 @@ def _s34tt_units_section() -> None:
 
 
 def s34tt_checks(only: str | None = None) -> None:
-    sections = (("expect", _s34tt_expect_section), ("refusals", _s34tt_refusals_section), ("patched", _s34tt_patched_section), ("units", _s34tt_units_section))
+    sections = (("expect", _s34tt_expect_section), ("s41_b99", _s41_b99_refusals_section), ("refusals", _s34tt_refusals_section), ("patched", _s34tt_patched_section), ("units", _s34tt_units_section))
     ran = 0
     for name, fn in sections:
         if only is not None and only != name:
@@ -1378,15 +1456,17 @@ def ymca_checks(only: str | None = None) -> None:
 
 # ---- S27 (research/designs/2026-10-20-S27-ghost-network.md rev. 2 + 2.1 + the CE's E ruling R-E1..R-E3, APPROVED by Alireza 2026-10-20;
 # docket research/investigations/20261020-0606-20261019-b86-l23-session1/, solver-engineer 06 and 07) ----
-# Run alone: python3 -B -c "import dry_run; dry_run.s27_checks('<section>')"   (sections: kernel, keys, refuse, s37ctor)
+# Run alone: python3 -B -c "import dry_run; dry_run.s27_checks('<section>')"   (sections: kernel, keys, refuse, s37ctor, s41keys)
 #   kernel   scripts/s27_kernel_tests.py (K1-D, K1-B, K2-C against UMFPACK, E under FE traps, every planted negative FAILS), exit 0 with
 #            "S27 KERNEL TESTS: N of N".
 #   keys     the solver prints E's five keys after transientDt and S37's five (transientF2, transientF7, transientNum2Ramp, transientNum2S1,
-#            nRampCells) LAST on PHASE_CLOT_DT; on a real eefa7263 line (W_281 step 2000) with the five keys appended, and with S37's five
+#            nRampCells) after them, then S41's three (transientDPeak, transientCoh, transientRateF0) LAST on PHASE_CLOT_DT; on a real eefa7263 line (W_281 step 2000) with the five keys appended, and with S37's five
 #            appended after them (numeric, `none`, mixed), every PHASE_CLOT_DT reader returns what it returns on the line without them (the keys
 #            are appended, never positional), the key=value readers carry the keys verbatim, and G3's reader
 #            (s27_continuation_gates.is_ghost, R-E3) reads a ghost, a theta <= 0 cell (-1) and a cell-less binder (-1) as designed.
 #   refuse   each of the four keys G3 reads, removed from the line, is REFUSED by is_ghost with the key named.
+#   s41keys  S41 (design 2026-11-27-S41 rev. 2.1 sections 4, 7): the solver prints S41's three keys last; assess_case S26-DT PASSES consistent S41 records
+#            and an S40 record (today's identity) and FAILS each planted record, first a row with DPeak > D and today's rate.
 #   s37ctor  the solver's constructor refuses a skeleton ramp that has no positive x0 (residualChi and residualPhiS both not positive), naming both keys;
 #            the same check on the source with the refusal planted away FAILS.
 S27_E_KEYS = ("carrierCell", "minBoundCell", "minBoundQ", "minBoundThetaIRC", "minBoundRefTheta")
@@ -1412,6 +1492,12 @@ S37_TAILS = (" transientF2=1.2345678901234567e-05 transientF7=3.4567890123456789
              " transientF2=none transientF7=none transientNum2Ramp=none transientNum2S1=none nRampCells=none",
              " transientF2=none transientF7=3.4567890123456789e-07 transientNum2Ramp=2.5e-30 transientNum2S1=0 nRampCells=0")
 S27_E_TAIL = " carrierCell=36269 minBoundCell=-1 minBoundQ=-1 minBoundThetaIRC=-1 minBoundRefTheta=-1"
+# S41 (design 2026-11-27-S41 rev. 2.1 section 4): transientDPeak (always a number), transientCoh (= S37's transientF2), transientRateF0 (today's
+# Num/(D dt)), appended LAST after S37's five; Coh and RateF0 print `none` where the inputs do. On the eefa7263 record: an S37 tail whose F2 is
+# <= transientNum (Cauchy-Schwarz), and the start-up S41 tail (DPeak = D, so the two-part rate is today's 147.06824270637424)
+S41_KEYS = ("transientDPeak", "transientCoh", "transientRateF0")
+S41_S37_TAIL = " transientF2=9.0000000000000003e-15 transientF7=none transientNum2Ramp=0 transientNum2S1=2.8179309335431218e-28 nRampCells=0"
+S41_TAIL = " transientDPeak=1.6281983265652477e-11 transientCoh=9.0000000000000003e-15 transientRateF0=147.06824270637424"
 # a ghost-bound record (binder carrier; R-E3: q >= 0.999, thetaI < RC, theta > 0, ref >= 10 theta; 1e+300 is R-E2's cap, a ghost)
 S27_GHOST_TAIL = " carrierCell=36269 minBoundCell=36269 minBoundQ=0.99987 minBoundThetaIRC=0.00080000000000000004 minBoundRefTheta=1e+300"
 S27_THETA0_TAIL = " carrierCell=36269 minBoundCell=36269 minBoundQ=0.99987 minBoundThetaIRC=0.00080000000000000004 minBoundRefTheta=-1"
@@ -1444,8 +1530,12 @@ def _s27_keys_section(src: str) -> None:
     s37_keys = re.findall(r"(\w+)=", " ".join(re.findall(r'"([^"]*)"', seg)))
     assert sq.rfind('" transientDt="', 0, i) >= 0 and j > 0 and sq.find('Info<<', i + len(pr)) == sq.find('Info<< " transientF2="', i + len(pr)) > 0, \
         "S27 E's keys are not followed directly by S37's keys (after transientDt, E's five, then S37's block)"
-    assert tuple(s37_keys[:len(S37_KEYS)]) == S37_KEYS and set(s37_keys) == set(S37_KEYS), \
-        f"S37's keys are not the LAST keys of PHASE_CLOT_DT, in the order {S37_KEYS}: the solver prints {s37_keys}"
+    # S41 (design 2026-11-27-S41 rev. 2.1 section 4) appends its three keys after S37's block: S41's are now the LAST keys
+    k41 = s37_keys.index(S41_KEYS[0]) if S41_KEYS[0] in s37_keys else -1
+    assert tuple(s37_keys[:len(S37_KEYS)]) == S37_KEYS and k41 > 0 and set(s37_keys[:k41]) == set(S37_KEYS), \
+        f"S37's keys do not follow E's, in the order {S37_KEYS}, before S41's: the solver prints {s37_keys}"
+    assert tuple(s37_keys[k41:k41 + len(S41_KEYS)]) == S41_KEYS and set(s37_keys[k41:]) == set(S41_KEYS), \
+        f"S41's keys are not the LAST keys of PHASE_CLOT_DT, in the order {S41_KEYS}: the solver prints {s37_keys}"
     ac = _s26b_load("assess_case_s27", Path(__file__).resolve().parent / "assess_case.py")
     s26sc = _s26b_load("s26_smoke_compare_s27", ROOT_SCRIPTS_S26 / "s26_smoke_compare.py")
     s261 = _s26b_load("s261_smoke_compare_s27", ROOT_SCRIPTS_S26 / "s261_smoke_compare.py")
@@ -1473,7 +1563,7 @@ def _s27_keys_section(src: str) -> None:
     def strip_e(x):
         """A reader's output with the five E keys and the five S37 keys taken out of every key=value row it carries."""
         if isinstance(x, dict):
-            return {k: strip_e(v) for k, v in x.items() if k not in S27_E_KEYS and k not in S37_KEYS}
+            return {k: strip_e(v) for k, v in x.items() if k not in S27_E_KEYS and k not in S37_KEYS and k not in S41_KEYS}
         if isinstance(x, (list, tuple)):
             return type(x)(strip_e(v) for v in x)
         return x
@@ -1488,6 +1578,10 @@ def _s27_keys_section(src: str) -> None:
         for name, rows in (("s262_wideclot_compare.parse_log", s262.parse_log(new37)["dt"]), ("s26_do_nothing_check.dt_lines", dn.dt_lines(new37)),
                            ("s261_smoke_compare.parse_log", s261.parse_log(new37)["dt"]), ("s26_smoke_compare._pairs", [s26sc._pairs(S27_EEFA_LINE + S27_E_TAIL + s37_tail)])):
             assert len(rows) == 1 and {k: rows[0].get(k) for k in S37_KEYS} == s37_vals, (name, rows)
+    # S41: its three keys after S37's (a consistent start-up row: DPeak = D, Coh = F2 <= Num) change nothing any reader reads
+    new41 = head + S27_EEFA_LINE + S27_E_TAIL + S41_S37_TAIL + S41_TAIL + "\n"
+    for name, fn in readers:
+        assert fn(old) == strip_e(fn(new41)), f"{name}: the S41 keys change what it reads from PHASE_CLOT_DT"
     e_tail = dict(kv.split("=") for kv in S27_E_TAIL.split())
     for name, rows in (("s262_wideclot_compare.parse_log", s262.parse_log(new)["dt"]), ("s26_do_nothing_check.dt_lines", dn.dt_lines(new)),
                        ("s261_smoke_compare.parse_log", s261.parse_log(new)["dt"]), ("s26_smoke_compare._pairs", [s26sc._pairs(S27_EEFA_LINE + S27_E_TAIL)])):
@@ -1497,7 +1591,7 @@ def _s27_keys_section(src: str) -> None:
     assert g.is_ghost(row(S27_GHOST_TAIL)) is True, "R-E3: a lumen cell with thetaI < RC and ref/theta 1e+300 (the cap) is a ghost"
     assert g.is_ghost(row(S27_THETA0_TAIL)) is False, "R-E3: minBoundRefTheta -1 (theta <= 0) is NOT a ghost"
     assert g.is_ghost(row(S27_E_TAIL)) is False, "R-E1: minBoundCell -1 (writeAlign: no cell) is NOT a ghost"
-    print(f"   s27 keys: the five E keys print before S37's five, which print last; {len(readers)} PHASE_CLOT_DT readers read the eefa7263 line the same with E's and S37's ({len(S37_TAILS)} tails) appended, "
+    print(f"   s27 keys: the five E keys print before S37's five, then S41's three last; {len(readers)} PHASE_CLOT_DT readers read the eefa7263 line the same with E's, S37's ({len(S37_TAILS)} tails) and S41's appended, "
           "the key=value readers carry them verbatim; is_ghost: ghost True, theta <= 0 False, no cell False")
 
 
@@ -1540,10 +1634,66 @@ def _s37_ctor_section(src: str) -> None:
     print("   s37ctor: the constructor refuses residualChi and residualPhiS both not positive, naming both; planted away FAILS the check")
 
 
+def _s41_keys_section(src: str) -> None:
+    """S41 (design 2026-11-27-S41 rev. 2.1 sections 4 and 7, G41-1): the solver prints DPeak always and Coh/RateF0 or `none` LAST; assess_case
+    S26-DT checks rate = max(Num/DPeak, Coh/D)/Dt on a record with transientDPeak and today's identity on one without; each planted row FAILS."""
+    sq = _squash(src)
+    for pr in ('Info<< " transientDPeak=" << s41TransientDPeak_; if (s261TransientInputsKnown_) { Info<< " transientCoh=" << s41TransientF2_ '
+               '<< " transientRateF0=" << s41TransientRateF0_; } else { Info<< " transientCoh=none transientRateF0=none"; } Info<< endl;',):
+        assert sq.count(pr) == 1, "the solver no longer prints S41's three keys (DPeak always; Coh, RateF0 or `none`) right before the DT line's endl"
+    ac = _s26b_load("assess_case_s41", Path(__file__).resolve().parent / "assess_case.py")
+    head = "PHASE_CLOT_S26_CONFIG beAccuracyEpsilon=0.01 appliedElasticBounds=elastic,be,beAccuracy loggedNotApplied=dtWave,dtKV,dtKVTangent\n"
+    nm, dd, dtn, r0 = 1.6786992114899376e-14, 1.6281983265652477e-11, 7.0104626404936254e-06, "147.06824270637424"
+    coh = 9.0000000000000003e-15
+    dt0 = " dtTransient=6.7995644851521575e-05 transientRate=147.06824270637424 "
+    assert dt0 in S27_EEFA_LINE and f"transientNum={nm!r} " in S27_EEFA_LINE and f"transientD={dd!r} " in S27_EEFA_LINE
+
+    def swap(rate):
+        """The eefa7263 record with transientRate = rate and dtTransient = 2 eps_C1/rate (eps 0.01), so only the identity under test moves."""
+        return S27_EEFA_LINE.replace(dt0, f" dtTransient={0.01 / float(rate)!r} transientRate={rate} ")
+
+    def rec(dp, rate=None, co=coh, f0=r0, f2=coh, inputs=True):
+        """The eefa7263 record with E's, S37's (F2 = f2) and S41's keys; rate = the two-part rate of (dp, co) unless given."""
+        rate = repr(max(nm / dp, co / dd) / dtn) if rate is None else rate
+        line = swap(rate)
+        if not inputs:
+            line = re.sub(r" transient(Num|D|VsNorm|VsOldNorm|UNorm|Dt)=\S+", lambda m: f" transient{m.group(1)}=none", line)
+        return (line + S27_E_TAIL + S41_S37_TAIL.replace("transientF2=9.0000000000000003e-15", f"transientF2={f2!r}")
+                + f" transientDPeak={dp!r} transientCoh={co if isinstance(co, str) else repr(co)} transientRateF0={f0}")
+
+    def gate(*lines):
+        rep = ac.s26_report(head + "".join(f"Time = 0.025988783259775213\n{x}\n" for x in lines), {})
+        return rep["gates"]["S26-DT"], " | ".join(str(w[-1]) for w in rep["dt_above_applied"])
+
+    passing = (("an S40-or-older record (no S41 keys): today's identity", (S27_EEFA_LINE + S27_E_TAIL,)),
+               ("start-up, DPeak = D: the two-part rate is today's", (S27_EEFA_LINE + S27_E_TAIL + S41_S37_TAIL + S41_TAIL,)),
+               ("DPeak = 4 D: the coherent term binds", (rec(4 * dd),)),
+               ("DPeak rising row to row", (rec(dd), rec(4 * dd))),
+               ("a restored record: inputs, Coh and RateF0 `none`, DPeak a number", (rec(4 * dd, rate=r0, co="none", f0="none", inputs=False),)))
+    for what, lines in passing:
+        g, why = gate(*lines)
+        assert g == "PASS", f"S26-DT {g} on {what}: {why}"
+    planted = (("DPeak > D with today's rate (the S40 rule under S41's keys)", (rec(4 * dd, rate=r0),), "transientRate != max(transientNum/transientDPeak"),
+               ("an S40-or-older record with a wrong rate", (swap("150.0") + S27_E_TAIL,),
+                "transientRate != transientNum/(transientD transientDt)"),
+               ("DPeak falling row to row", (rec(4 * dd), rec(dd)), "transientDPeak decreased"),
+               ("DPeak < D", (rec(0.5 * dd, rate=r0),), "transientDPeak < transientD"),
+               ("Coh != transientF2", (rec(4 * dd, f2=0.5 * coh),), "transientCoh != transientF2"),
+               ("Coh > Num", (rec(4 * dd, co=2 * nm, f2=2 * nm),), "transientCoh > transientNum"),
+               ("RateF0 != Num/(D dt)", (rec(4 * dd, f0="150.0"),), "transientRateF0 != transientNum/(transientD transientDt)"),
+               ("a restored record with Coh printed", (rec(4 * dd, rate=r0, f0="none", inputs=False),), "not `none` with the transient inputs `none`"))
+    for what, lines, reason in planted:
+        g, why = gate(*lines)
+        assert g == "FAIL" and reason in why, f"S26-DT {g} on the planted {what} (expected FAIL naming {reason!r}): {why}"
+    print(f"   s41 keys: the solver prints {', '.join(S41_KEYS)} LAST; S26-DT PASSES {len(passing)} consistent records (old identity on an S40 record) "
+          f"and FAILS each of {len(planted)} planted ones, first the design's: DPeak > D with today's rate")
+
+
 def s27_checks(only: str | None = None) -> None:
     assert S23_SOLVER_C.is_file(), f"the solver source is absent: {S23_SOLVER_C}"
     src = S23_SOLVER_C.read_text()
-    sections = (("kernel", _s27_kernel_section), ("keys", lambda: _s27_keys_section(src)), ("refuse", _s27_refuse_section), ("s37ctor", lambda: _s37_ctor_section(src)))
+    sections = (("kernel", _s27_kernel_section), ("keys", lambda: _s27_keys_section(src)), ("refuse", _s27_refuse_section), ("s37ctor", lambda: _s37_ctor_section(src)),
+                ("s41keys", lambda: _s41_keys_section(src)))
     ran = 0
     for name, fn in sections:
         if only is not None and only != name:
@@ -1852,7 +2002,7 @@ def _ax_batch_section() -> None:
     assert r.returncode == 0 and "notebook batch selector self-test OK" in r.stdout, f"the selector's self-test exit {r.returncode}: {(r.stdout + r.stderr)[-300:]}"
     refused = [ln for ln in r.stdout.splitlines() if ln.strip().startswith("refused: BATCH 93") or "ax_ret child" in ln]
     assert len(refused) >= 13, f"the selector's self-test names {len(refused)} BATCH 93 refusals, expected at least 13: {refused}"
-    for reason in ("BATCH 93 is a COLD start", f"SEED_FROM is read only by BATCH {max(names['BATCHES'])}", "has launches [1]", "ONE child on the 1-core runtime", "lacks it", "hours 3.0 is not the child's wall budget",
+    for reason in ("BATCH 93 is a COLD start", "SEED_FROM is read only by a SEEDED launch", "has launches [1]", "ONE child on the 1-core runtime", "lacks it", "hours 3.0 is not the child's wall budget",
                    "the series ax_ret has the one child AX_STEADY", "does not print 'at most 15,000 SIMPLE iterations'", "does not print 'BEFORE foamRun'", "a second ax_ret child"):
         assert any(reason in ln for ln in refused), f"the selector's self-test has no BATCH 93 refusal for {reason!r}"
     print(f"   ax batch: BATCH 93 = {{1: {AX_CHILD} 2.0 h}} on the 1-core runtime, cold (no seed, no restart), argv --mkl-threads 1 --only {AX_CHILD}; the launch filter generates; the selector's self-test exit 0 with {len(refused)} BATCH 93 refusals "
@@ -2341,21 +2491,41 @@ def reference_library_wiring() -> None:
     cell = nbsel.launch_cell(root / "notebooks" / "AM2020_main_case_colab.ipynb")
     records = nbsel.check_launches(cell, controls, batch)
     assert records and {r["batch"] for r in records} == set(res["pending"]), (sorted({r["batch"] for r in records}), res["pending"])
-    pinned = {c["child_id"] for c in controls_children() if c.get("solver_library")}
-    live = [c["child_id"] for c in controls_children() if c["series"] == "y_mca" and c.get("mm_role") == "lt" and not c.get("solver_library")]
-    assert len(pinned) == 2 and len(live) == 1 and all(c.get("solver_library") == "s37" for c in controls_children() if c["child_id"] in pinned), (pinned, live)      # two reference children, ONE live-build child
+    kids = {c["child_id"]: c for c in controls_children()}
+    pinned = {i for i, c in kids.items() if c.get("solver_library")}
+    assert library_shape_defects(kids, records, batch) == [], library_shape_defects(kids, records, batch)
     for r in records:
         a = r["argv"]
         assert "--mkl-cbwr" not in a and a[a.index("--mkl-threads") + 1] == "1", (r["batch"], r["launch"], a)       # the 1-core runtime: no CNR pin, one MKL thread
         assert a[a.index("--only") + 1].split() == r["children"], (r["batch"], r["launch"], a)
         gate_launch = bool(set(r["children"]) & pinned)
-        assert not gate_launch or (r["batch"], r["launch"]) == (batch, 1), (r["batch"], r["launch"], r["children"])      # the pinned children are the default batch's one launch
         assert "--s36-solver" not in a, (r["batch"], r["launch"], a)
         assert r["library_passed"] == (["s37"] if gate_launch else []) and ("--s37-solver" in a) == gate_launch, (r["batch"], r["launch"], r["library_passed"], a)
-        if gate_launch:
-            assert set(r["children"]) == pinned | set(live), (r["children"], pinned, live)            # the live-build child runs in the SAME session as its references
         assert need(" ".join(r["children"]), controls) == set(r["library_passed"]), (r["batch"], r["launch"])
     assert any(set(r["children"]) & pinned for r in records), "no launch passes the s37 library: the pinned children would fail their child.env after the session"
+    # the shape rule can fail: each plant on a copy of the real controls / records is a defect
+    import copy
+    ref, idle = sorted(pinned)[0], sorted({kids[i]["restart_source_child"] for i in pinned})[0]
+    lib_l = next(r["launch"] for r in records if r["batch"] == batch and r["library_passed"])
+    live_r = next(r for r in records if r["batch"] == batch and not r["library_passed"])
+    live = live_r["children"][0]
+
+    def plant(edit_kids, edit_records):
+        k, rs = copy.deepcopy(kids), copy.deepcopy(records)
+        edit_kids(k)
+        edit_records(rs)
+        return library_shape_defects(k, rs, batch)
+    same = lambda x: None
+    plants = (
+        (f"{live} names s37 (a live-build child on the reference arm)", lambda k: k[live].update(solver_library="s37"), same),
+        (f"{ref} loses its library (it would run the live build)", lambda k: k[ref].pop("solver_library"), same),
+        (f"{ref} names s36", lambda k: k[ref].update(solver_library="s36"), same),
+        (f"launch {live_r['launch']} passes s37 too", same, lambda rs: [r.update(library_passed=["s37"]) for r in rs if r["batch"] == batch and r["launch"] == live_r["launch"]]),
+        (f"launch {lib_l} drops {ref}", same, lambda rs: [r.update(children=[i for i in r["children"] if i != ref]) for r in rs if r["batch"] == batch and r["launch"] == lib_l]),
+        (f"{idle}, the reference arm's restart source, is launched", same, lambda rs: [r.update(children=r["children"] + [idle]) for r in rs if r["batch"] == batch and r["launch"] == live_r["launch"]]),
+    )
+    for label, ek, er in plants:
+        assert plant(ek, er), f"the library shape rule MISSED: {label}"
     seen = nbsel.negatives(cell, controls, batch)
     print("   the reference-library wiring agrees: notebook pins, batch table, generator children, runner flags; "
           f"8 start-of-session cases seen both ways; {len(records)} launch argvs accepted by the runner's own parser "
@@ -2363,54 +2533,82 @@ def reference_library_wiring() -> None:
           "for its stated reason")
 
 
-# ---- THE S40 GATE CHILDREN'S LIBRARY AND STOP (BATCH 98; design 2026-11-26-S40-cleanup-toward-3d.md Amendment 1 "The run"; docket 20261126-1104 build 08) ----
-# Two things hold the gate. The GENERATOR refuses what it has a rule for (below: four rows, each asserted on its message and shown to be what refuses by a generator copy with that guard off). The rules it does NOT
-# have are held HERE, on the controls, because the generator ACCEPTS them (each plant below is generated and accepted, so this pin is the only guard): the generator checks that a solver_library child is a step-count
-# child and that the library is in its list, never WHICH child names it (S40_NEW naming s37 would run the reference build and the gate would compare a binary with itself), never that the step count is 100, never
-# that the three share one clot and one seed. Run alone:  python3 -B -c "import dry_run; dry_run.gate_children_checks()"
-GATE_STOP_STEPS = 60             # Amendment 1: "60 steps each"
+def library_shape_defects(kids: dict, records: list, batch: int) -> list:
+    """The reference-library shape of the default batch (S41, BATCH 99: design 2026-11-27-S41-two-part-transient-bound.md rev. 2.1 sec. 7) against the controls `kids` (child_id -> child) and the notebook's
+    launch records (check_notebook_batch_selector.check_launches): the children naming a solver_library are the reference arm, all on s37, and exactly the children of the ONE launch that passes a library flag;
+    every other child the batch launches runs the live build and is a y_mca clot child; a y_mca clot child the batch does not launch is the restart source of a reference child (MCA_W86: ACTIVE by closure, its
+    returned write is the tarball) and is launched by nothing. Every count is read from the two, never spelt. [] = none."""
+    out = []
+    pinned = {i for i, c in kids.items() if c.get("solver_library")}
+    mine = [r for r in records if r["batch"] == batch]
+    launched = {i for r in mine for i in r["children"]}
+    lib_launches = sorted({r["launch"] for r in mine if r["library_passed"]})
+    on_lib = {i for r in mine if r["library_passed"] for i in r["children"]}
+    live = launched - pinned
+    sources = {kids[i].get("restart_source_child") for i in pinned if i in kids}
+    clot = {i for i, c in kids.items() if c.get("series") == "y_mca" and c.get("mm_role") == "lt"}
+    if not pinned & launched or not live:
+        out.append(f"BATCH {batch} launches the reference children {sorted(pinned & launched)} and the live-build children {sorted(live)}; S41 runs both arms")
+    if len(lib_launches) != 1 or on_lib != pinned:
+        out.append(f"the launches passing a library are {lib_launches}, running {sorted(on_lib)}; the reference children are {sorted(pinned)}: ONE launch holds them all and nothing else")
+    out += [f"{i}: a reference child names solver_library {kids[i]['solver_library']!r}, not s37 (release ce33af99)" for i in sorted(pinned) if kids[i]["solver_library"] != "s37"]
+    out += [f"{i}: launched on the live build but not a y_mca clot child" for i in sorted(live - clot)]
+    out += [f"{i}: a clot child BATCH {batch} does not launch and no reference child restarts from" for i in sorted(clot - launched - sources)]
+    out += [f"{i}: the reference arm's restart source is launched (its returned write is the tarball the references restart from)" for i in sorted(sources & launched)]
+    return out
+
+
+# ---- THE S41 REFERENCE ARM: ITS LIBRARY AND THE RULES ONLY THE CONTROLS PIN HOLDS (BATCH 99; design 2026-11-27-S41-two-part-transient-bound.md rev. 2.1 sec. 7) ----
+# Two things hold it. The GENERATOR refuses what it has a rule for (below: four rows, each asserted on its message and shown to be what refuses by a generator copy with that guard off): a warm-up's library outside
+# FIXED_DT_GATE_LIBRARIES, a library on a production child (the live-build children and the warm-ups' source). The rules it does NOT have are held HERE, on the controls, because the generator ACCEPTS them (a plant
+# with a generation target is generated and accepted, so this pin is the only guard): it never requires a fixed_dt warm-up to NAME the library (one without it would run the live build in the reference arm), never that
+# the warm-ups read ONE write of ONE source for ONE step count, never that their steps differ. Run alone:  python3 -B -c "import dry_run; dry_run.gate_children_checks()"
+def _is_warmup(c: dict) -> bool:
+    return c.get("restart_kind") == "fixed_dt" and "write_every_step" not in c
 
 
 def gate_children_defects(controls: dict) -> list:
-    """The defects of the three S40 gate children in `controls` against Amendment 1: two reference children naming s37 and one live-build child naming no library, all three the same clot, seed and drive, and each
-    stopped after GATE_STOP_STEPS steps with no restart key. [] = none."""
+    """The defects of the S41 Stage 0 reference arm in `controls`: the y_mca clot children that are fixed_dt warm-ups each name solver_library s37, read the same write (restart_source_child, restart_source_index)
+    for the same restart_probe_steps, and differ in fixed_delta_t_s (the one variable); their source is a production clot child naming no library; at least one other clot child runs the live build, naming no
+    library. Counts are read from the controls. [] = none."""
     kids = [c for c in controls["children"] if c["series"] == "y_mca" and c.get("mm_role") == "lt"]
-    refs = [c for c in kids if "solver_library" in c]
-    live = [c for c in kids if "solver_library" not in c]
-    out = []
-    if len(kids) != 3 or len(refs) != 2 or len(live) != 1:
-        return [f"expected 2 reference children and 1 live-build child, found {[(c['child_id'], c.get('solver_library')) for c in kids]}"]
-    for c in refs:
-        if c["solver_library"] != "s37":
-            out.append(f"{c['child_id']}: a reference child names solver_library {c['solver_library']!r}, not s37 (release ce33af99)")
-    for c in kids:
-        if c.get("stop_after_step") != GATE_STOP_STEPS or isinstance(c.get("stop_after_step"), bool):
-            out.append(f"{c['child_id']}: stop_after_step is {c.get('stop_after_step')!r}, Amendment 1 runs {GATE_STOP_STEPS} steps")
-        if any(k in c for k in ("restart_source_child", "restart_source_index", "write_every_step", "restart_from_child", "restart_index")):
-            out.append(f"{c['child_id']}: a restart key on a cold-start gate child")
-        for key in ("clot_override", "clot_length_phys_m", "mm_seed_child", "end_time_s", "write_schedule", "G0_phys_pa"):
-            if c.get(key) != kids[0].get(key):
-                out.append(f"{c['child_id']}: {key} differs from {kids[0]['child_id']}'s ({c.get(key)!r} vs {kids[0].get(key)!r}): the three share one clot, seed and run control")
+    refs = [c for c in kids if _is_warmup(c)]
+    srcs = {c.get("restart_source_child") for c in refs}
+    live = [c for c in kids if not _is_warmup(c) and c["child_id"] not in srcs]
+    if not refs or not live:
+        return [f"expected the fixed_dt warm-ups (the reference arm) and at least one live-build clot child, found warm-ups {[c['child_id'] for c in refs]} and live {[c['child_id'] for c in live]}"]
+    out = [f"{c['child_id']}: a reference warm-up names solver_library {c.get('solver_library')!r}, not s37 (without it the reference arm runs the live build)" for c in refs if c.get("solver_library") != "s37"]
+    for key in ("restart_source_child", "restart_source_index", "restart_probe_steps"):
+        if len({json.dumps(c.get(key)) for c in refs}) != 1:
+            out.append(f"the warm-ups differ in {key}: {[(c['child_id'], c.get(key)) for c in refs]}; they read ONE write for ONE step count")
+    dts = [c.get("fixed_delta_t_s") for c in refs]
+    if len(set(dts)) != len(dts):
+        out.append(f"two warm-ups share a fixed_delta_t_s: {dts}; the step is the one variable")
+    by = {c["child_id"]: c for c in kids}
+    for s in sorted(srcs, key=str):
+        if s not in by or "solver_library" in by[s] or "restart_kind" in by[s]:
+            out.append(f"{s}: the warm-ups' source must be a production clot child naming no library")
+    out += [f"{c['child_id']}: a live-build child names solver_library {c['solver_library']!r}" for c in live if "solver_library" in c]
     return out
 
 
 def gate_children_checks(only: str | None = None) -> None:
-    import copy
     controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
     assert gate_children_defects(controls) == [], gate_children_defects(controls)
-    kids = [c["child_id"] for c in controls["children"] if c["series"] == "y_mca" and c.get("mm_role") == "lt"]
-    refs = [c["child_id"] for c in controls["children"] if c["child_id"] in kids and "solver_library" in c]
-    new = [k for k in kids if k not in refs][0]
-    A, B = refs
-    # (1) the controls pin: each plant is a defect AND the generator accepts it (the pin is the only guard)
+    kids = [c for c in controls["children"] if c["series"] == "y_mca" and c.get("mm_role") == "lt"]
+    refs = [c["child_id"] for c in kids if _is_warmup(c)]
+    src = next(c["restart_source_child"] for c in kids if _is_warmup(c))
+    live = [c["child_id"] for c in kids if not _is_warmup(c) and c["child_id"] != src]
+    A, B = refs[0], refs[1]
+    new, cont = live[0], next((c["child_id"] for c in kids if c.get("restart_source_child") in live), live[-1])
+    by = {c["child_id"]: c for c in kids}
+    # (1) the controls pin: each plant is a defect; one with a generation target is also ACCEPTED by the generator (the pin is the only guard)
     plants = (
-        (f"{new} names s37 (it would run the reference build)", _edit_children((new,), solver_library="s37"), new),
-        (f"{new} names s36", _edit_children((new,), solver_library="s36"), new),
         (f"{B} loses its library (it would run the live build)", _edit_children((B,), solver_library=KeyError), B),
-        (f"{A} names s36", _edit_children((A,), solver_library="s36"), A),
-        (f"{new} stops after 99 steps", _edit_children((new,), stop_after_step=GATE_STOP_STEPS - 1), new),
-        (f"{A} stops after 101 steps", _edit_children((A,), stop_after_step=GATE_STOP_STEPS + 1), A),
-        (f"{B} has another clot", lambda c: next(k for k in c["children"] if k["child_id"] == B)["clot_override"].update(width_D0=0.84), None),
+        (f"{A} reads the write before (restart_source_index - 1, its stop one step earlier)", _edit_children((A,), restart_source_index=by[A]["restart_source_index"] - 1, stop_after_step=by[A]["stop_after_step"] - 1), A),
+        (f"{B} runs one step fewer", _edit_children((B,), restart_probe_steps=by[B]["restart_probe_steps"] - 1), None),
+        (f"{B} at {A}'s step", _edit_children((B,), fixed_delta_t_s=by[A]["fixed_delta_t_s"]), None),
+        (f"{B} restarts from {new}", _edit_children((B,), restart_source_child=new), None),
     )
     sc = _Scratch("gatelib")
     ran = accepted = 0
@@ -2434,13 +2632,13 @@ def gate_children_checks(only: str | None = None) -> None:
         gp = sc.root / "scripts" / "create_cases.py"
         gtext = gp.read_text()
         lib_guard = ('child[key] in ADAPTIVE_DT_LIBRARIES + GATE_LIBRARIES and "stop_after_step" in child and not reader)', 'True)')
-        price_guard = ('        if not isinstance(pb, dict) or sorted(k for k in pb if not k.startswith("_")) != sorted(WIDE_PRICE_KEYS):\n', '        if False:\n')
+        warm_guard = ("        if lib is not _MISSING and lib not in FIXED_DT_GATE_LIBRARIES:\n", "        if False:\n")
         wide = "solver_library is not a wide-series key"
         rows = (
-            (f"{A} names a library that does not exist (s99)", _edit_children((A,), solver_library="s99"), A, wide, lib_guard),
-            (f"{A} names s37 and has no stop_after_step (a library child is a step-count child)", _edit_children((A,), stop_after_step=KeyError), A, wide, lib_guard),
-            (f"{new}, the live-build child, names a library the gate list does not hold (s22)", _edit_children((new,), solver_library="s22"), new, wide, lib_guard),
-            (f"{new} has no stop_after_step (it is then priced as a production child and needs a price_basis)", _edit_children((new,), stop_after_step=KeyError), new, "price_basis must hold exactly", price_guard),
+            (f"{A} names a library that does not exist (s99)", _edit_children((A,), solver_library="s99"), A, "a fixed_dt warm-up may name solver_library only in", warm_guard),
+            (f"{new}, a live-build child, names s37 (a library child is a step-count child)", _edit_children((new,), solver_library="s37"), new, wide, lib_guard),
+            (f"{cont}, the continuation, names s37", _edit_children((cont,), solver_library="s37"), cont, wide, lib_guard),
+            (f"{src}, the warm-ups' source, names s37", _edit_children((src,), solver_library="s37"), src, wide, lib_guard),
         )
         refused = 0
         for label, mutate, filt, want, (old, rep) in rows:
@@ -2460,16 +2658,15 @@ def gate_children_checks(only: str | None = None) -> None:
             print(f"   gate child: can fail: guard off -> {'ACCEPTED' if rc == 0 else 'refused in other words: ...' + last[-80:]}")
             refused += 1
         assert refused > 0 or only is not None, "no generator row ran"
-        # the pristine gate children generate one at a time, the live child from the live build
-        for cid in kids:
+        # the pristine launched clot children generate one at a time, the reference arm with the s37 library and no other
+        for cid in refs + live:
             runs = sc.generate([cid])
             env = (runs / cid / "child.env").read_text() if (runs / cid / "child.env").exists() else ""
             assert ("PHASE_CLOT_S37_LIBBIN" in env) == (cid in refs), (cid, env)
     finally:
         sc.close()
-    print(f"   gate children: {ran} controls plants each a defect of the pin ({accepted} of them ACCEPTED by the generator: the pin is the only guard), {refused} generator refusals each shown to be what refuses; "
-          f"child.env names the s37 library on {refs} and on no other")
-
+    print(f"   reference arm: {ran} controls plants each a defect of the pin ({accepted} of them ACCEPTED by the generator: the pin is the only guard), {refused} generator refusals each shown to be what refuses; "
+          f"child.env names the s37 library on {refs} and on none of {live}")
 
 # ---- R5, the interval-pin closed set (docket 20261125-0435, report 16 L35 / L51): the 44 legacy children retired, so the generator's exemption table is EMPTY ----
 # Held here independently of create_cases.py (an edit of its table, count and sha together would otherwise pass): the table is read with ast.literal_eval (never executed) and must be {}, its canonical-json
@@ -3572,7 +3769,7 @@ def main() -> int:
         print(f"   1-core batches {sorted(argvs)}: argv carries --mkl-threads 1 and no MKL_CBWR pin; the filter builds exactly {filt} ({last})")
     run_direct("one_core_launch_filter_generates", one_core_launch)
     run_direct("reference_library_wiring", reference_library_wiring)
-    run_direct("s40_gate_children_library_stop_and_the_rules_only_the_controls_pin_holds", gate_children_checks)
+    run_direct("s41_reference_arm_library_and_the_rules_only_the_controls_pin_holds", gate_children_checks)
 
     # a filter naming a retired child is refused: the id is read from the archive, never spelt
     def launch_negatives():

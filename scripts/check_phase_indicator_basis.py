@@ -45,10 +45,50 @@ SRC = ROOT / "user-applications/phaseClotAxisymmetricFluid/phaseClotAxisymmetric
 HDR = ROOT / "user-applications/phaseClotAxisymmetricFluid/phaseClotAxisymmetricFluid.H"
 GEN = ROOT / "cases/AM2020_planar_mural_detachment/scripts/create_cases.py"
 
-sys.path.insert(0, str(ROOT / "scripts"))
-from check_content_consumer_map import (  # noqa: E402
-    INDICATOR, INDICATOR_ACCESSORS, call_sites, code_lines,
-    enclosing_functions)
+# The source scan below came from check_content_consumer_map.py, retired 2026-11-26 (its map had drifted).
+LEXEME = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*.*?\*/',
+                    re.S)
+
+
+def code_lines(text: str) -> list[str]:
+    """Source with comments and string bodies removed, line numbers preserved.
+
+    A consumer named only in a comment is not a consumer, and the solver's
+    comments name `solidFraction()` a dozen times while explaining why the
+    weights differ. Counting those would make the guard pass on prose.
+    """
+    stripped = LEXEME.sub(
+        lambda m: "\n" * m.group().count("\n")
+        if m.group().startswith(("//", "/*"))
+        else '""' + "\n" * m.group().count("\n"),
+        text,
+    )
+    return stripped.split("\n")
+
+
+DEFINITION = re.compile(
+    r"^(?:[\w:<>,&*\s]+\s)?(Foam::solvers::phaseClotAxisymmetricFluid::\w+)\s*\(")
+
+
+def enclosing_functions(lines: list[str]) -> list[str]:
+    """Owning member function for each line, by brace depth at column 0."""
+    current, owners, depth = "<file scope>", [], 0
+    for line in lines:
+        match = DEFINITION.match(line)
+        if match and depth == 0:
+            current = match.group(1).split("::")[-1]
+        owners.append(current)
+        depth = max(0, depth + line.count("{") - line.count("}"))
+    return owners
+
+
+INDICATOR = r"(?:max\s*\(\s*1\.0\s*-\s*q_|\bphaseIndicator\s*\()"
+
+# Owners that are the accessor rather than a consumer of it. solidFraction()
+# and phaseIndicator() each compute the thing they return; counting them would
+# make every inventory one row too long and would let a real site hide behind
+# the accessor's name.
+INDICATOR_ACCESSORS = {"solidFraction", "phaseIndicator"}
 
 
 def compact(text: str) -> str:
@@ -56,8 +96,8 @@ def compact(text: str) -> str:
 
 
 def sites_in(src: str, pattern: str) -> dict:
-    """call_sites() evaluated on the GIVEN text. check_content_consumer_map.call_sites reads the
-    live solver file whatever the caller passes, so a predicate built on it could not be mutated
+    """The call sites evaluated on the GIVEN text. A scan that reads the live solver file
+    whatever the caller passes could not be mutated
     (found in S25 V25-11: a planted extra indicator read left the census True)."""
     lines = code_lines(src)
     owners = enclosing_functions(lines)

@@ -416,6 +416,7 @@ enum transientStatus
 {
     transientOk = 0,
     transientBadDenominator = 5     // numerator > 0 but D or dt not > 0
+                                    // (S41: or dPeak < D)
 };
 
 
@@ -456,6 +457,38 @@ inline int transientRate
         return transientBadDenominator;
     }
     rate = (numerator/denominator)/dt;
+    return transientOk;
+}
+
+
+//- S41 (design 2026-11-27-S41 rev. 2.1, section 3): the two-part rate
+//  max(num/dPeak, f2/D)/dt -- the total change num against the run's peak
+//  speed dPeak = max over steps of D, and the coherent change f2 = |sum w
+//  dVs|/sqrt(sum w) <= num against the current speed D. rate = 0 (inactive)
+//  when num is not > 0. With num > 0 the status is a refusal unless D > 0,
+//  dPeak >= D and dt > 0, all tested before any division. Then f2 <= num and
+//  dPeak >= D give rate <= transientRate's num/(D dt), equal (bitwise) iff
+//  dPeak = D: S41 never tightens the step on the same inputs.
+inline int transientRateTwoPart
+(
+    const double num,
+    const double f2,
+    const double D,
+    const double dPeak,
+    const double dt,
+    double& rate
+)
+{
+    rate = 0;
+    if (!(num > 0))
+    {
+        return transientOk;
+    }
+    if (!(D > 0) || !(dPeak >= D) || !(dt > 0))
+    {
+        return transientBadDenominator;
+    }
+    rate = std::fmax(num/dPeak, f2/D)/dt;
     return transientOk;
 }
 

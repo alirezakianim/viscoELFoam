@@ -245,7 +245,7 @@
    "_the_request": "The stiffer clot and the realistic Y, 2026-11-12 (docket research/investigations/20261112-0025-case-y-mca-stiff/ CASE_SPEC.md and DECISIONS.md: 'Realistic Y only', '29.3 kPa', 'Off-centre tip').",
    "_design": "research/designs/2026-11-12-case-y-mca-stiff-clot.md rev. 3 (sections 2-5); everything it does not list is design 2026-11-09-case-y-mm-clot.md with its Amendments 2.1-3.3",
    "_docket": "research/investigations/20261112-0025-case-y-mca-stiff/ (case-engineer 05 = the mesh, the series and its children)",
-   "children": 5,
+   "children": 9,
    "core_shell": false,
    "growth": false,
    "adjust_time_step": true,
@@ -571,7 +571,7 @@
   },
   {
   "series": "y_mca",
-  "child_id": "S40_REF_A",
+  "child_id": "MCA_W86",
   "adhesive_strength_pa": 0.468,
   "be_div_scheme": "Gauss upwind",
   "bond_hold_dilation": 4,
@@ -619,11 +619,9 @@
   "be_accuracy_epsilon": 0.01,
   "delta_t_s": 5e-06,
   "max_delta_t_s": 5e-05,
-  "end_time_s": 0.0242,
+  "end_time_s": 0.04845,
   "write_interval_s": 0.0242,
-  "wall_budget_h": 0.5,
-  "stop_after_step": 60,
-  "solver_library": "s37",
+  "wall_budget_h": 9.72,
   "clot_override": {
    "width_D0": 0.86,
    "length_D0": 2.6666666666666665
@@ -647,23 +645,25 @@
     ]
    ]
   },
+  "price_basis": {
+   "steps_upper": 8634,
+   "clock_stop_sets": 8
+  },
   "child_cap_gib": 4.4,
-  "role": "S40 GATE G40-6 (BATCH 98; design research/designs/2026-11-26-S40-cleanup-toward-3d.md Amendment 1, APPROVED 2026-11-26, DECISIONS D2 of docket research/investigations/20261126-1104-s40-cleanup-toward-3d/): THE THREE CHILDREN OF THE DIGIT GATE, ONE 1-core runtime, run in the order S40_REF_A, S40_REF_B, S40_NEW; each is every key of MCA_W86 (clot 0.86 D0 x 8 mm, the MCA_GATE seed, the drive) but the run control: a SEEDED COLD start that stops after 100 steps (stop_after_step) with a 0.5 h backstop. S40_REF_A and S40_REF_B run the pinned release ce33af99 solver (solver_library s37, tag digest-2d2108224161), the same binary twice; S40_NEW runs the live build of this package (the S40 release's solver, no solver_library). REF_A against REF_B is the instrument check; S40_NEW against REF_A is the gate (scripts/s40_digit_gate.py reads the three logs). The three children differ in the child id and, for the two references, the library key; this text is the same in all three.",
-  "expectation": "- **The run:** ONE runtime, one thread, three short children that each start cold from the MCA_GATE seed (the gate tarball of run 20261112-121136, as run D and MCA_W86 did) with MCA_W86's clot (0.86 D0 x 8 mm; it has clot content in the wall row from t = 0), 60 steps each: `S40_REF_A` and `S40_REF_B` on the pinned ce33af99 solver (the reference library), `S40_NEW` on the S40 build.\n- **Instrument check first:** REF_A against REF_B, the same binary run twice: all compared digits identical on all 60 steps. If they are not, the gate is NOT READ (the instrument is not deterministic in that session) and nothing is concluded about S40.\n- **PASS:** S40_NEW against S40_REF_A: identical 17-digit `uMax`, `vsMax`, `pMax`, and `r3Power`, `r3Max`, on all 60 steps; with the precondition of section 4 (solverThreads 1, the same mklVersion, blockSolverReproducible true, the same CPU identity) read from all three children.\n- **A FAILING run:** any digit of S40_NEW differing from S40_REF_A at any step while REF_A equals REF_B. Then S40 is not neutral on the production compiler and its build carries no result until the step is explained.\n- **Why 60 steps and three children:** a swapped component or a reordered sum shows at the first step it is reached; 60 steps of a clot in transit reach the same kernel rows as 200. Sixty and not 100 (changed by the CE after verification 10, before the release): a child stopped by its step count carries a 0.5 h backstop budget (1800 s), and a step has cost 15 to 23 s on different Colab CPUs, so 100 steps could be cut short (2,320 s on the slowest) and the gate would then not be read; 60 steps cannot (1,392 s). The second reference child makes a FAIL readable (it separates \"S40 changed a digit\" from \"this session is not reproducible\"); the red team's evidence of reproducibility was for a restart pair, not for a cold start from the seed.\n- **What it does not reach:** the lodged, deformed clot (after 8.8 ms, about 740 steps). The local gates G40-1 and G40-2 carry the band, ramp and boundary rows.\n- **Cost:** 3 x 60 steps at about 15-23 s a step, plus building two solvers and seeding: about 1 Colab hour, one session.\n- **Build list changes:** no restart child and no restart tests (OI-147 stays open); the reference library for ce33af99 stays in the list; MCA_W86 and MCA_W86_R retire; the gate batch has ONE launch with the three children.",
-  "_what_a_failing_run_looks_like": "**A FAILING run or card (the build or the session is wrong; read with scripts/s40_digit_gate.py on the three logs):**\n- REF_A and REF_B differ in ANY compared digit (uMax, vsMax, pMax, r3Power, r3Max as printed) at ANY of the 100 steps: the instrument is not deterministic in that session, the gate is NOT READ and nothing is concluded about S40;\n- the solver of a REF child is not release ce33af99: no `s37_reference` in environment.json, or no child.env / the library of the s37_libbin directory in its log; the solver of S40_NEW is not the S40 release's;\n- fewer than 100 `PHASE_CLOT_S19 ... step=N` lines in a child's log.phaseClotAxisymmetricFluid (the 0.5 h clock stop, 1800 s, came before step 100: the real MCA_W86 log reaches its 100th ExecutionTime line at ClockTime 1476 s): the gate is NOT READ, not failed;\n- a `PHASE_CLOT_S19_CONFIG` line with solverThreads other than 1, blockSolverReproducible not true, an mklVersion or cpuModel that differs between the three children: the gate is NOT READ (a session that landed on another CPU is rerun, in one session if it keeps happening);\n- W3 seed: `log.mmStart` U or p sha256 other than MCA_W86's (e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2 and 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947: MCA_GATE's last state, the OLD gate tarball, run 20261112-121136), or clot cells (c < 0) other than 16,920;\n- a FatalError, or a stop that is not the step watcher's (log.stepWatcher, `stopAtFile ... stopping now after writing`).\n**What the gate does NOT reach:** the lodged, deformed clot (after 8.8 ms, about 740 steps); the local gates G40-1 and G40-2 carry the band, ramp and boundary rows.",
+  "role": "SMALLER-CLOT SERIES AT THE FORK, THE NARROWER-ONLY CHILD (series Y_MCA; design research/designs/2026-11-25-case-smaller-clot.md rev. 0, APPROVED 2026-11-25, DECISIONS D1 and D2 of docket research/investigations/20261125-1730-case-smaller-clot/): every key of MCA_TT_S36_R18 (run D, the sliding clot) but the clot's size: the same 8 mm length as D, 0.86 D0 wide: D -> W86 changes the width, the gap and the bypass at D's length. Front 1 D0 upstream of the apex tip as D (gap_D0 1.0, shift_D0 0.009228571429 D0), same mesh, drive, material, solver (the S37 build, no S39), seed (MCA_GATE) and write plan as D; wall budget 9.72 h and end time 48.45 ms as D, so the child costs at most one D. The question: does a clot with a wider gap to the wall hold at the fork, or move as D does (3.4 um in 24.2-46.2 ms)? It can say held / as D / faster / in between for THIS clot; it cannot say why D moves.",
+  "expectation": "## 5. Pre-registration (rev. 1: read at the child's last frame, against D at the same frame)\nMeasures (docket 20261125-1510 reports 01, 03, 06; reader `probes/06_refnum.py` of docket 20261125-1730): body = cells with clot indicator >= 0.5, weighted by clot content; V = body content-weighted Vs.x; s = body-centroid travel since 24.2 ms; R = V(T_end)/V(24.2); u1 = mean body speed over 24.2-35.2 ms; u2 = mean body speed over 35.2 ms to T_end; A_tip = content-weighted clot area past the tip plane x = 36.25 um (indicator x cell area over body cells; absolute um^2, not a share of the body: 04 E2); D's A_tip at 24.2 ms is 45.1 um^2, and what is compared is the GROWTH of A_tip since 24.2 ms, so a clot that starts with more or less of itself past the tip is not scored on that offset (red team 19 W5). Lodging time t_L = first frame with the body front at x >= 36.25 um (D: the 8.8 ms frame).\nT_end = the child's last 1.1 ms frame, at most 46.2 ms. D wrote its 46.2 ms frame 44 s before its clock stop, so a child may end one or two frames earlier; every threshold below is a fraction of D's own value at the SAME T_end (subscript D), measured from D's frames (report 14 of docket 20261125-1730):\n| T_end ms | s_D um | V_D um/ms | R_D | A_tip,D um^2 | growth of A_tip,D since 24.2 ms um^2 |\n|---|---|---|---|---|---|\n| 40.7 | 2.163 | 0.2069 | 1.924 | 96.3 | 51.2 |\n| 41.8 | 2.390 | 0.2160 | 2.009 | 103.0 | 57.9 |\n| 42.9 | 2.626 | 0.2241 | 2.084 | 109.7 | 64.6 |\n| 44.0 | 2.888 | 0.2405 | 2.237 | 117.8 | 72.7 |\n| 45.1 | 3.143 | 0.2372 | 2.206 | 126.9 | 81.8 |\n| 46.2 | 3.418 | 0.2469 | 2.296 | 134.6 | 89.5 |\nReplica spread between D, CTRL37 and CTRL36 at these frames (report 14): s 0.8-1.4 %, V and R 1.6-3.8 %, A_tip 0.6-1.7 %. The class boundaries (25 % in s, 35 % in R, a factor 2 in the growth of A_tip) are at least 6 times that.\n| outcome (classes are exclusive; checked in this order) | numbers (all must hold) |\n|---|---|\n| NOT READABLE: FATAL | FatalError, or any end that is neither the clock stop nor endTime, in the last session of the chain (a session Colab dropped and that was restarted is not an end; frames from a session restarted after a clock stop are not read) |\n| NOT READABLE: LATE | t_L is later than the 11.0 ms frame (no lodging, or a lodging so late that the budget ends the run before the window) |\n| NOT READABLE: DAUGHTER | > 50 % of the body content (indicator x area over all body cells) lies past the tip plane in one daughter at any frame before 24.2 ms |\n| NOT READABLE: BUDGET | T_end is earlier than the 40.7 ms frame |\n| HELD | s <= 0.25 x s_D; and V(T_end) <= 0.1 x V_D or R <= 0.5; and, only when the travel over 24.2-35.2 ms is >= 0.2 um, u2 <= 0.3 x u1 |\n| FASTER THAN D | s > 1.25 x s_D, or A_tip(T_end) - A_tip(24.2) > 2 x (A_tip,D(T_end) - 45.1 um^2) |\n| AS D | 0.75 x s_D <= s <= 1.25 x s_D and R >= 0.65 x R_D |\n| IN BETWEEN | anything else: read only as \"not held\" (B_TV2 sits here) |\n- At T_end = 46.2 ms: HELD s <= 0.85 um, FASTER s > 4.27 um or a growth of A_tip above 179 um^2, AS D 2.56 <= s <= 4.27 um and R >= 1.49 (0.65 x 2.296).\n- The 0.1 x V_D and 0.2 um in HELD keep a clot near rest from failing on a ratio of two small numbers (red team 13 C4). They are chosen above the replica spread; no held run exists to measure them on.\n- Reported beside every outcome: T_end, t_L, s scaled by body area, the gap and wall-row indicator measured from the child's own t = 0 field, the KV power split by wall distance (OI-145), where the damage sits, PHASE_CLOT_LAMBDA (the load ratio, AGENTS.md).\n- **What a FAILING run looks like for the idea \"a better-resolved gap stops the slide\":** any outcome but HELD. Then the gap resolution reachable on this mesh is not what makes D move.\n- **What HELD would mean:** this clot holds; it does NOT show D's slide is numerical (section 1).\n- **Cost (DECISIONS D1, R5):** one session of 9.72 h per child, as D ran. The notebook's restart of a later session exists only to recover a session Colab dropped (it then adds its wall time up to the drop); a child that stopped on its clock budget is NOT restarted (that would cost more than D).",
+  "_what_a_failing_run_looks_like": "**A FAILING run or card (the build or the card is wrong; a violation here is not a result):**\n- clot at t = 0: the generated 0/C field holds 16,920 clot cells (indicator >= 0.5), or the gap rows (q > 0.5 between the clot's 0.5 contour and the wall, upper / lower) are not 6 / 8, or the wall-row indicator is not about 0.103 / 0.053 (design sections 2-3; D's are 18,010 cells, 3 / 5 rows, 0.280 / 0.159): any one off by more than 2 % means the generator did not draw this clot;\n- W1 banner: G 31.091623850730134, E1 62.18324770146027, E2 37.13126112748116 Pa sim (36.5 kPa) on `PHASE_CLOT_S25_CONFIG ltE1 ltE2` and `PHASE_CLOT_LAMBDA G=`, as D;\n- W2 rule: a stretch event with lambdaTotal below this child's rupture stretch 1.80 (one event is a FAIL);\n- W3 seed: `log.mmStart` U and p sha256 other than D's (MCA_GATE's last state, the OLD gate tarball, run 20261112-121136);\n- the solver is not the S37 build of release 93bfa33a, or a FatalError, or the run ends before 40 ms (section 5: NOT READABLE, not a result);\n- a log that stops at the 9.72 h clock before 46.2 ms is NOT a build failure (D stopped near 46.4 ms at the same budget): it is read at the frames it wrote.\n**What a FAILING run looks like for the idea 'a better-resolved gap stops the slide':** any outcome but HELD (design section 5): then the gap resolution reachable on this mesh is not what makes D move.",
   "_every_number_and_its_source": {
-   "inherited": "Every key is MCA_W86's (the BATCH 97 child, release ce33af99) except: child_id, end_time_s, wall_budget_h, stop_after_step, price_basis (removed: a step-count child has none), solver_library (REF children only), role, expectation, _what_a_failing_run_looks_like and this key (design Amendment 1: 'MCA_W86's clot ... 100 steps each').",
-   "stop_after_step": "100 = design Amendment 1 ('100 steps each'; create_cases.wide_schedule_refusal: an integer >= 1; the step watcher stops the run after step 100, as START_B's 60 produced exactly 60 PHASE_CLOT_S19 lines in run 20261124-163835).",
-   "wall_budget_h": "0.5 h = the generator's dry-run maximum (S25_RT1_WALL_BUDGET_MAX_H): the clock stop, 1800 s. 100 steps take 1476 s of ClockTime on this clot cold-started from this seed (the 100th `ExecutionTime` line of runs/MCA_W86/log.phaseClotAxisymmetricFluid, run 20261126-054415); 14.5 s a step, 22 s of setup; margin 324 s (22 %). Three children: 1.5 h of backstop.",
-   "end_time_s, write_interval_s": "0.0242 s = START_B's backstop (a dry-run child's end time must lie below the series' 0.04845 s); step 100 of W86 is at t = 0.00132 s (`Time = 0.001320350087s`, the 100th `Time =` line), so the end time is never reached.",
-   "clot_override, clot_length_phys_m, mm_seed_child, write_schedule, material and drive keys": "as MCA_W86 (design Amendment 1: 'MCA_W86's clot (0.86 D0 x 8 mm)'; the seed is MCA_GATE's, the gate tarball of run 20261112-121136).",
-   "launch": "ONE 1-core runtime holds S40_REF_A, S40_REF_B, S40_NEW in this order, each a SEEDED cold start (SEED_FROM = the gate tarball; no restart); the notebook entry is BATCHES[98] / LAUNCHES[98].",
-   "solver_library": "s37 = release ce33af99 (tag digest-2d2108224161, repo digest 2d2108224161f0a9febf5e5a084387c8edb7e8c5fc3e4aac3646d51673e70427; RESEARCH_STATE stage 7.169): create_cases.SOLVER_LIBRARIES['s37'], run_main_case_colab.REFERENCE_LIBRARIES['s37'], notebook S37REF_TAG / S37REF_REPO_DIGEST."
+   "inherited": "Every key is MCA_TT_S36_R18's (run D, run 20261120-205849) except: child_id, clot_override, clot_length_phys_m, role, expectation, _what_a_failing_run_looks_like and this key (design section 3: 'every key of D inherited except the clot block').",
+   "clot_override": "width_D0 0.86 = 50.17 um sim = 2.58 mm physical (design section 3; numerics report 01 section 3: gap 3.55 / 4.62 um = 6.1 / 7.9 cells, 3.87 um over the daughter width 0.7937 D0); length_D0 2.6666666666666665 = D's 2.6666666666666665 (8 mm / 3 mm, the Riedel length of controls y_mm.units.clot_length_phys_m). gap_D0, shift_D0, anchors and shape are the series' (create_cases.y_mm_lt_clot_refusal admits exactly width_D0 and length_D0).",
+   "clot_length_phys_m": "0.008 m = length_D0 x D0_phys_m 0.003 (create_cases.y_mm_lt_clot_refusal pins them to 1e-9, as y_mm_series_refusal pins the series' 8 mm).",
+   "wall_budget_h, end_time_s": "9.72 h and 0.04845 s as D (design sections 3-4: a child cannot cost more than D; it can only end earlier in simulated time).",
+   "launch": "One 1-core session of its own, SEEDED from MCA_GATE (mm_seed_child) as D; the notebook batch entry is a separate step of the build."
   }
   },
   {
   "series": "y_mca",
-  "child_id": "S40_REF_B",
+  "child_id": "S0_7",
   "adhesive_strength_pa": 0.468,
   "be_div_scheme": "Gauss upwind",
   "bond_hold_dilation": 4,
@@ -711,11 +711,9 @@
   "be_accuracy_epsilon": 0.01,
   "delta_t_s": 5e-06,
   "max_delta_t_s": 5e-05,
-  "end_time_s": 0.0242,
+  "end_time_s": 0.04847575,
   "write_interval_s": 0.0242,
   "wall_budget_h": 0.5,
-  "stop_after_step": 60,
-  "solver_library": "s37",
   "clot_override": {
    "width_D0": 0.86,
    "length_D0": 2.6666666666666665
@@ -740,22 +738,35 @@
    ]
   },
   "child_cap_gib": 4.4,
-  "role": "S40 GATE G40-6 (BATCH 98; design research/designs/2026-11-26-S40-cleanup-toward-3d.md Amendment 1, APPROVED 2026-11-26, DECISIONS D2 of docket research/investigations/20261126-1104-s40-cleanup-toward-3d/): THE THREE CHILDREN OF THE DIGIT GATE, ONE 1-core runtime, run in the order S40_REF_A, S40_REF_B, S40_NEW; each is every key of MCA_W86 (clot 0.86 D0 x 8 mm, the MCA_GATE seed, the drive) but the run control: a SEEDED COLD start that stops after 100 steps (stop_after_step) with a 0.5 h backstop. S40_REF_A and S40_REF_B run the pinned release ce33af99 solver (solver_library s37, tag digest-2d2108224161), the same binary twice; S40_NEW runs the live build of this package (the S40 release's solver, no solver_library). REF_A against REF_B is the instrument check; S40_NEW against REF_A is the gate (scripts/s40_digit_gate.py reads the three logs). The three children differ in the child id and, for the two references, the library key; this text is the same in all three.",
-  "expectation": "- **The run:** ONE runtime, one thread, three short children that each start cold from the MCA_GATE seed (the gate tarball of run 20261112-121136, as run D and MCA_W86 did) with MCA_W86's clot (0.86 D0 x 8 mm; it has clot content in the wall row from t = 0), 60 steps each: `S40_REF_A` and `S40_REF_B` on the pinned ce33af99 solver (the reference library), `S40_NEW` on the S40 build.\n- **Instrument check first:** REF_A against REF_B, the same binary run twice: all compared digits identical on all 60 steps. If they are not, the gate is NOT READ (the instrument is not deterministic in that session) and nothing is concluded about S40.\n- **PASS:** S40_NEW against S40_REF_A: identical 17-digit `uMax`, `vsMax`, `pMax`, and `r3Power`, `r3Max`, on all 60 steps; with the precondition of section 4 (solverThreads 1, the same mklVersion, blockSolverReproducible true, the same CPU identity) read from all three children.\n- **A FAILING run:** any digit of S40_NEW differing from S40_REF_A at any step while REF_A equals REF_B. Then S40 is not neutral on the production compiler and its build carries no result until the step is explained.\n- **Why 60 steps and three children:** a swapped component or a reordered sum shows at the first step it is reached; 60 steps of a clot in transit reach the same kernel rows as 200. Sixty and not 100 (changed by the CE after verification 10, before the release): a child stopped by its step count carries a 0.5 h backstop budget (1800 s), and a step has cost 15 to 23 s on different Colab CPUs, so 100 steps could be cut short (2,320 s on the slowest) and the gate would then not be read; 60 steps cannot (1,392 s). The second reference child makes a FAIL readable (it separates \"S40 changed a digit\" from \"this session is not reproducible\"); the red team's evidence of reproducibility was for a restart pair, not for a cold start from the seed.\n- **What it does not reach:** the lodged, deformed clot (after 8.8 ms, about 740 steps). The local gates G40-1 and G40-2 carry the band, ramp and boundary rows.\n- **Cost:** 3 x 60 steps at about 15-23 s a step, plus building two solvers and seeding: about 1 Colab hour, one session.\n- **Build list changes:** no restart child and no restart tests (OI-147 stays open); the reference library for ce33af99 stays in the list; MCA_W86 and MCA_W86_R retire; the gate batch has ONE launch with the three children.",
-  "_what_a_failing_run_looks_like": "**A FAILING run or card (the build or the session is wrong; read with scripts/s40_digit_gate.py on the three logs):**\n- REF_B differs from REF_A in any compared digit at any step (the instrument check fails: NOT READ);\n- the solver of a REF child is not release ce33af99: no `s37_reference` in environment.json, or no child.env / the library of the s37_libbin directory in its log; the solver of S40_NEW is not the S40 release's;\n- fewer than 100 `PHASE_CLOT_S19 ... step=N` lines in a child's log.phaseClotAxisymmetricFluid (the 0.5 h clock stop, 1800 s, came before step 100: the real MCA_W86 log reaches its 100th ExecutionTime line at ClockTime 1476 s): the gate is NOT READ, not failed;\n- a `PHASE_CLOT_S19_CONFIG` line with solverThreads other than 1, blockSolverReproducible not true, an mklVersion or cpuModel that differs between the three children: the gate is NOT READ (a session that landed on another CPU is rerun, in one session if it keeps happening);\n- W3 seed: `log.mmStart` U or p sha256 other than MCA_W86's (e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2 and 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947: MCA_GATE's last state, the OLD gate tarball, run 20261112-121136), or clot cells (c < 0) other than 16,920;\n- a FatalError, or a stop that is not the step watcher's (log.stepWatcher, `stopAtFile ... stopping now after writing`).\n**What the gate does NOT reach:** the lodged, deformed clot (after 8.8 ms, about 740 steps); the local gates G40-1 and G40-2 carry the band, ramp and boundary rows.",
+  "restart_kind": "fixed_dt",
+  "fixed_delta_t_s": 5e-07,
+  "restart_source_child": "MCA_W86",
+  "restart_source_index": 1637,
+  "restart_probe_steps": 50,
+  "stop_after_step": 1687,
+  "solver_library": "s37",
+  "restart_price": {
+   "full_bytes": 221679206,
+   "constant_bytes": 39180592,
+   "source": "run 20261126-054415 (MCA_W86, release ce33af99), measured from its case-after-run tarball (report 07, probe listing): the 57 members of runs/MCA_W86/0.0484 (uniform/time index 1637) sum to 221,679,206 B and the 9 members of runs/MCA_W86/constant to 39,180,592 B"
+  },
+  "role": "S41 STAGE 0 FIXED-DT READER at dt 5e-07 s (design 2026-11-27-S41-two-part-transient-bound.md rev. 2.1 sec. 7 Stage 0, BATCH 99 launch 1): 50 steps from MCA_W86's 0.0484 s write (uniform/time index 1637, run 20261126-054415's tarball) on TODAY's solver, the pinned ce33af99 reference library (solver_library s37), the stop write only. It reads Num/D and F2/D over rows 5-50 of PHASE_CLOT_DT.",
+  "expectation": "## S41 (BATCH 99): pre-registration, verbatim from research/designs/2026-11-27-S41-two-part-transient-bound.md rev. 2.1 section 7 (APPROVED FOR BUILD by Alireza, DECISIONS D4 of docket research/investigations/20261127-0635-S41-two-part-transient-bound/). Read at the last frame the run wrote, against the reference at the same frame (W86, run 20261126-054415).\n**This child feeds:** the Stage 0 statistic at dt 5e-07 s (rows-5-50 means of Num/D and F2/D), the replay check (row 2 D), O1-O4 and F-a/F-b/F-c\n\n### Stage 0 (C2, R1): does today's build have a defect at the nearest-to-stall state?\n- **Solver: today's.** If Stage 0 ships inside the S41 release, the pinned ce33af99 reference library runs it, by the notebook's reference-library mechanism (`\"solver_library\": \"baseline\"`, a new pin pair; S37 design sec. 7 \"The shipped arms\"). If it ships alone, the S40 build runs it (S40 = ce33af99 to the digit over 60 steps, BATCH 98).\n- **Start:** W86's 0.0484 write (step 1637; run 20261126-054415's tarball, state `runs/MCA_W86/0.0484/uniform/phaseClotState`), restarted with a fixed dt as BATCH 95's children were (S37 design sec. 7, children table). This is the nearest-to-stall state any current-build log reaches (today's line at p90 1.06).\n- **Children:** S0_7, S0_6, S0_2, S0_5 at fixed dt 5e-7, 5e-6, 2e-5, 5e-5 s, 50 steps each, the stop write only (the statistic reads only PHASE_CLOT_DT lines).\n- **Cost:** W86's own rate after t = 0.0097 s, 14.89 s a step (r03_attack P3): 4 x 50 x 14.89 = 2,978 s = **0.83 one-core hours**, plus about 0.7 h of notebook set-up per session (S37 design sec. 7, cost). The reference-library compile is not priced.\n- **Statistic, per child:** the mean over rows 5-50 of Num/D and of F2/D. Row k is the k-th PHASE_CLOT_DT record after the restart; rows 1-4 are dropped, as in s41.out part A (row 1 prints `none` inputs after a restore, sec. 1). **Whole pulse periods:** at MCA_NT's state the floor pulses every 4-7 steps (run record 20261124-163638-b95 L34, L40; mean period 7.0 on S37_7 and S37_2, n04), so rows 5-50 hold 6.6-11.5 periods. A dip-to-dip window (first to last Num maximum over +-2 rows and >= 1.5x the median, rows 6-50; `whole_periods` in n04) is reported beside the mean. Measured on BATCH 95's children, it finds whole periods on 2 of 4 children and moves the mean by 4 % and 9 %. W86's rest shows no period (lag-1 to lag-12 autocorrelation of Num <= +0.20). **The decision statistic is therefore the rows-5-50 mean, with an instrument band of max(10 %, 2 SE):** an outcome within that band of a threshold is UNDECIDED. SE is the standard error of the child's own rows-5-50 mean, inflated by sqrt((1+rho)/(1-rho)) with rho its lag-1 autocorrelation. On W86's rest rows 1 SE of a 46-row mean of Num/D is 6.8 % (iid), and 31.8 % of the sliding 46-row means lie outside +-10 % of the 300-row mean (05 finding 4), so a fixed 10 % band sat at the instrument's scatter (rev. 2.1, defect 2).\n- **Replay check before any reading:** on every child, D on row 2 lies within 1 % of W86's 3.808e-12 at the write. On S0_5 the first step must reproduce W86's step 1638, which is one step of 5e-5 s from the same 0.0484 write (W86: D 3.801656817801304e-12, Num 2.1448e-14, F2 4.6167e-15; 05 finding 2): clotXbar and clotUxbar (PHASE_CLOT_MOMENTUM), the RELEASED cells, and every DT key that is numeric on a restored row 1, within a relative tolerance the case engineer sets from the restart writePrecision before the run. Otherwise the restart is not W86's state, and nothing is read. **The check reads state only, never the statistic (rev. 2.1, defect 1):** the earlier check on the S0_5 Num/D mean (within +-30 % of 7.32e-3) rejected every reading above 9.5e-3, below the 0.01 that O2 and O3 need; O2 must be readable for any S0_5 mean >= 0.011.\n\n**Predictions (SUSPECTED).** Source: the anchor is W86's 300 rows to the write (transientDt p50 4.652e-5 s; F2/D mean 7.56e-4; incoherent Ni/D mean 7.26e-3). The slopes are MCA_NT's state on the S37 build: p_F 0.768 (the last local slope) to 0.914 (the fit). Ni is either flat above 5e-6 s or rises with the local slope 0.366; below 5e-6 s it takes MCA_NT's measured shape. Num = sqrt(F2^2 + Ni^2). **Rev. 2.1 (05 findings 5-6):** W86's own rows taken at transientDt 4.9-5.1e-5 s read Num/D 8.04e-3 (n = 52), above the 5e-5 range below, whose anchor is a mean over mixed dt; O1's margin is therefore expected at about 1.24x, not 1.33x, and Stage 0 is expected to read W86's rest at about 0.73-0.80 of today's line.\n| dt (s) | Num/D | F2/D | a FAILING (falsified) prediction reads |\n|---|---|---|---|\n| 5e-7 | 1.95-4.42e-3 | 1.2-2.3e-5 | outside the range widened by 2 SE of that child's own rows-5-50 mean (the band defined above; rev. 2.1, defect 3: with a 10 % line, 23.5 % and 60.8 % of W86's own 46-row windows would have falsified the 5e-5 predictions, 05 finding 5) |\n| 5e-6 | 3.21-7.26e-3 | 0.98-1.36e-4 | same |\n| 2e-5 | 5.34-7.27e-3 | 3.5-4.0e-4 | same |\n| 5e-5 | 7.31-7.50e-3 | 8.0-8.1e-4 | same |\n\n| derived quantity | definition | predicted |\n|---|---|---|\n| today's settling step | dt where the children's Num/D crosses 0.01 (log-log interpolation between children; above 5e-5 extrapolated with the 2e-5 -> 5e-5 slope, SUSPECTED) | none below dtMax = 5e-5 s; extrapolated 1.08e-4 to 8.2e-4 s (2.2-16x dtMax) |\n| distance to a stall | k = 0.01/(Num/D at 5e-7): the factor by which the clot (D) must slow, with Num held, before today's settling step falls below 5e-7 s (1 % of dtMax). It assumes the floor Num does not fall with D (SUSPECTED; the floor's source is open, OI-133) | 2.3-5.1 (MCA_NT's state on S37: 0.01/0.00296 = 3.4; W86's D fell 14 % over 30-48.5 ms, pass1) |\n| S41's settling step | dt where F2/D crosses 0.01 | none below dtMax; 7.8e-4 to 1.34e-3 s (16-27x dtMax; s41.out B6 gives 17.4x the as-run 4.65e-5 = 8.1e-4 s). S41's own distance 0.01/(F2/D at 5e-7) = 430-830 (same assumption, applied to F2) |\n\n| outcome (rows-5-50 means) | reading | what it changes |\n|---|---|---|\n| O1: Num/D(5e-5) < 0.01 (**predicted**) | today's settling step >= dtMax at W86's rest: no defect on the current build at the nearest-to-stall state | **S41 not needed yet.** If Alireza wants it, it ships as prevention, with k as its margin (derived: it assumes the floor Num is held as D falls); Stage 1 is optional |\n| O2: Num/D(2e-5) < 0.01 <= Num/D(5e-5) | today holds the rest step between 0.4 and 1 dtMax | S41 buys at most 2.5x at this state: a cost question, not a stall; Alireza weighs it |\n| O3: Num/D(2e-5) >= 0.01 | today's settling step is < 40 % of dtMax on the current build | **S41 needed** (a fix). Stage 1 is priced as S41's settling step over today's, both from these children |\n| O4: Num/D(5e-7) >= 0.01 | today stalls at W86's state, which contradicts W86's as-run step | suspect the restart first; if it is valid, S41 needed |\n| F-a: F2/D(5e-5) >= 0.01 | S41's own term binds below dtMax at rest | **the form is wrong** for rest; stop, rev. 3 |\n| F-b: F2/D(5e-6)/F2/D(5e-7) < 3 (local p_F < 0.48; predicted 5.9-8.2) **and** 0.01/(F2/D at 5e-7) <= k (S41's distance to a stall is no better than today's) | the coherent part has a dt-free floor at this state, as near its line as today's floor | **the form is wrong:** S41 would stall like today once the clot slows; kappa = eps relieves only 1.43-1.78x (sec. 5); no pre-registered fix. If only the first clause holds: REPORT the coherent floor and its distance, and do not stop (rev. 2.1, defect 4). F2 at 5e-7 on W86's state is predicted 4x below the smallest F2/D ever measured (4.9e-5, MCA_NT at 5e-8): whether the probe resolves it is unknown (05 finding 7) |\n| F-c: F2 > Num on any row | instrument defect | no reading |",
+  "_what_a_failing_run_looks_like": "**A FAILING run or reading of this child (design sec. 7 Stage 0):**\n- Setup (no verdict, the child is not solved): restart_driver.py exits 2 (no full write in the tarball for MCA_W86), 3 (a dictionary differs beyond adjustTimeStep, deltaT, endTime) or 4 (the write chosen is not uniform/time index 1637); the runner refuses the session when the s37 reference library is not cloned or not named; a FatalError in the log; log.stepWatcher without its `start` line.\n- G-dt: any `deltaT` on a PHASE_CLOT_DT record not equal to fixed_delta_t_s to 1e-12 relative, or fewer than 50 records after the restart: no reading.\n- Replay check (design: 'Otherwise the restart is not W86's state, and nothing is read'): row 2's transientD outside 1 % of W86's 3.808e-12; on S0_5, the first step against W86's step 1638 outside the relative tolerance of `_why_replay_tolerance`.\n- F-c: transientF2 > transientNum on any row: instrument defect, no reading.\n- A prediction FAILS (is falsified) when the child's rows-5-50 mean of Num/D or F2/D lies outside its predicted range widened by 2 SE of that mean (design table).",
   "_every_number_and_its_source": {
-   "inherited": "Every key is MCA_W86's (the BATCH 97 child, release ce33af99) except: child_id, end_time_s, wall_budget_h, stop_after_step, price_basis (removed: a step-count child has none), solver_library (REF children only), role, expectation, _what_a_failing_run_looks_like and this key (design Amendment 1: 'MCA_W86's clot ... 100 steps each').",
-   "stop_after_step": "100 = design Amendment 1 ('100 steps each'; create_cases.wide_schedule_refusal: an integer >= 1; the step watcher stops the run after step 100, as START_B's 60 produced exactly 60 PHASE_CLOT_S19 lines in run 20261124-163835).",
-   "wall_budget_h": "0.5 h = the generator's dry-run maximum (S25_RT1_WALL_BUDGET_MAX_H): the clock stop, 1800 s. 100 steps take 1476 s of ClockTime on this clot cold-started from this seed (the 100th `ExecutionTime` line of runs/MCA_W86/log.phaseClotAxisymmetricFluid, run 20261126-054415); 14.5 s a step, 22 s of setup; margin 324 s (22 %). Three children: 1.5 h of backstop.",
-   "end_time_s, write_interval_s": "0.0242 s = START_B's backstop (a dry-run child's end time must lie below the series' 0.04845 s); step 100 of W86 is at t = 0.00132 s (`Time = 0.001320350087s`, the 100th `Time =` line), so the end time is never reached.",
-   "clot_override, clot_length_phys_m, mm_seed_child, write_schedule, material and drive keys": "as MCA_W86 (design Amendment 1: 'MCA_W86's clot (0.86 D0 x 8 mm)'; the seed is MCA_GATE's, the gate tarball of run 20261112-121136).",
-   "launch": "ONE 1-core runtime holds S40_REF_A, S40_REF_B, S40_NEW in this order, each a SEEDED cold start (SEED_FROM = the gate tarball; no restart); the notebook entry is BATCHES[98] / LAUNCHES[98].",
-   "solver_library": "s37 = release ce33af99 (tag digest-2d2108224161, repo digest 2d2108224161f0a9febf5e5a084387c8edb7e8c5fc3e4aac3646d51673e70427; RESEARCH_STATE stage 7.169): create_cases.SOLVER_LIBRARIES['s37'], run_main_case_colab.REFERENCE_LIBRARIES['s37'], notebook S37REF_TAG / S37REF_REPO_DIGEST."
+   "inherited": "Every key not named below is MCA_W86's (BATCH 97, release ce33af99), EQUAL by create_cases.py restart_probe_refusal (the fixed_dt warm-up role: a restart probe of a production child).",
+   "fixed_delta_t_s": "5e-07 s: design sec. 7 Stage 0 'S0_7, S0_6, S0_2, S0_5 at fixed dt 5e-7, 5e-6, 2e-5, 5e-5 s'; not above MCA_W86's max_delta_t_s 5e-5 (fixed_dt_refusal).",
+   "restart_source_index": "1637 = uniform/time index of MCA_W86's 0.0484 write in run 20261126-054415's tarball (member runs/MCA_W86/0.0484/uniform/time: index 1637, value 0.0483999999999999986, beginTime 0; report 07); restart_driver exits 4 for any other write.",
+   "restart_probe_steps, stop_after_step": "50 steps (design: '50 steps each'); stop_after_step = 1637 + 50 = 1687 (restart_probe_refusal).",
+   "end_time_s": "0.04847575 = MCA_W86's end 0.04845 + 51.5 x 5e-07: past the 50-step stop by half a step at least (create_cases fixed_dt_end_refusal: [end + 51 dt, end + 52 dt]); restart_driver masks endTime for the kind.",
+   "wall_budget_h": "0.5 h = 1800 s: 50 x 14.89 s (W86's own rate after t = 0.0097 s, design sec. 7 cost) = 745 s, so 2.4x; under the 2.5 h warm-up cap.",
+   "solver_library": "s37 = the pinned ce33af99 reference library (REFERENCE_LIBRARY_BY_BATCH[99]; design sec. 7 'Solver: today's'); MCA_W86 ran release ce33af99, so the state and the solver are one build.",
+   "restart_price": "measured on the returned run (report 07): one full write 221,679,206 B + constant 39,180,592 B; the stop write is the only full write."
   }
   },
   {
   "series": "y_mca",
-  "child_id": "S40_NEW",
+  "child_id": "S0_6",
   "adhesive_strength_pa": 0.468,
   "be_div_scheme": "Gauss upwind",
   "bond_hold_dilation": 4,
@@ -803,10 +814,9 @@
   "be_accuracy_epsilon": 0.01,
   "delta_t_s": 5e-06,
   "max_delta_t_s": 5e-05,
-  "end_time_s": 0.0242,
+  "end_time_s": 0.0487075,
   "write_interval_s": 0.0242,
   "wall_budget_h": 0.5,
-  "stop_after_step": 60,
   "clot_override": {
    "width_D0": 0.86,
    "length_D0": 2.6666666666666665
@@ -831,16 +841,428 @@
    ]
   },
   "child_cap_gib": 4.4,
-  "role": "S40 GATE G40-6 (BATCH 98; design research/designs/2026-11-26-S40-cleanup-toward-3d.md Amendment 1, APPROVED 2026-11-26, DECISIONS D2 of docket research/investigations/20261126-1104-s40-cleanup-toward-3d/): THE THREE CHILDREN OF THE DIGIT GATE, ONE 1-core runtime, run in the order S40_REF_A, S40_REF_B, S40_NEW; each is every key of MCA_W86 (clot 0.86 D0 x 8 mm, the MCA_GATE seed, the drive) but the run control: a SEEDED COLD start that stops after 100 steps (stop_after_step) with a 0.5 h backstop. S40_REF_A and S40_REF_B run the pinned release ce33af99 solver (solver_library s37, tag digest-2d2108224161), the same binary twice; S40_NEW runs the live build of this package (the S40 release's solver, no solver_library). REF_A against REF_B is the instrument check; S40_NEW against REF_A is the gate (scripts/s40_digit_gate.py reads the three logs). The three children differ in the child id and, for the two references, the library key; this text is the same in all three.",
-  "expectation": "- **The run:** ONE runtime, one thread, three short children that each start cold from the MCA_GATE seed (the gate tarball of run 20261112-121136, as run D and MCA_W86 did) with MCA_W86's clot (0.86 D0 x 8 mm; it has clot content in the wall row from t = 0), 60 steps each: `S40_REF_A` and `S40_REF_B` on the pinned ce33af99 solver (the reference library), `S40_NEW` on the S40 build.\n- **Instrument check first:** REF_A against REF_B, the same binary run twice: all compared digits identical on all 60 steps. If they are not, the gate is NOT READ (the instrument is not deterministic in that session) and nothing is concluded about S40.\n- **PASS:** S40_NEW against S40_REF_A: identical 17-digit `uMax`, `vsMax`, `pMax`, and `r3Power`, `r3Max`, on all 60 steps; with the precondition of section 4 (solverThreads 1, the same mklVersion, blockSolverReproducible true, the same CPU identity) read from all three children.\n- **A FAILING run:** any digit of S40_NEW differing from S40_REF_A at any step while REF_A equals REF_B. Then S40 is not neutral on the production compiler and its build carries no result until the step is explained.\n- **Why 60 steps and three children:** a swapped component or a reordered sum shows at the first step it is reached; 60 steps of a clot in transit reach the same kernel rows as 200. Sixty and not 100 (changed by the CE after verification 10, before the release): a child stopped by its step count carries a 0.5 h backstop budget (1800 s), and a step has cost 15 to 23 s on different Colab CPUs, so 100 steps could be cut short (2,320 s on the slowest) and the gate would then not be read; 60 steps cannot (1,392 s). The second reference child makes a FAIL readable (it separates \"S40 changed a digit\" from \"this session is not reproducible\"); the red team's evidence of reproducibility was for a restart pair, not for a cold start from the seed.\n- **What it does not reach:** the lodged, deformed clot (after 8.8 ms, about 740 steps). The local gates G40-1 and G40-2 carry the band, ramp and boundary rows.\n- **Cost:** 3 x 60 steps at about 15-23 s a step, plus building two solvers and seeding: about 1 Colab hour, one session.\n- **Build list changes:** no restart child and no restart tests (OI-147 stays open); the reference library for ce33af99 stays in the list; MCA_W86 and MCA_W86_R retire; the gate batch has ONE launch with the three children.",
-  "_what_a_failing_run_looks_like": "**A FAILING run or card (the build or the session is wrong; read with scripts/s40_digit_gate.py on the three logs):**\n- S40_NEW differs from S40_REF_A in ANY compared digit at ANY step while REF_A equals REF_B: S40 is NOT neutral on the production compiler, its build carries no result until the step is explained (scripts/s40_digit_gate.py prints the first step and token);\n- the solver of a REF child is not release ce33af99: no `s37_reference` in environment.json, or no child.env / the library of the s37_libbin directory in its log; the solver of S40_NEW is not the S40 release's;\n- fewer than 100 `PHASE_CLOT_S19 ... step=N` lines in a child's log.phaseClotAxisymmetricFluid (the 0.5 h clock stop, 1800 s, came before step 100: the real MCA_W86 log reaches its 100th ExecutionTime line at ClockTime 1476 s): the gate is NOT READ, not failed;\n- a `PHASE_CLOT_S19_CONFIG` line with solverThreads other than 1, blockSolverReproducible not true, an mklVersion or cpuModel that differs between the three children: the gate is NOT READ (a session that landed on another CPU is rerun, in one session if it keeps happening);\n- W3 seed: `log.mmStart` U or p sha256 other than MCA_W86's (e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2 and 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947: MCA_GATE's last state, the OLD gate tarball, run 20261112-121136), or clot cells (c < 0) other than 16,920;\n- a FatalError, or a stop that is not the step watcher's (log.stepWatcher, `stopAtFile ... stopping now after writing`).\n**What the gate does NOT reach:** the lodged, deformed clot (after 8.8 ms, about 740 steps); the local gates G40-1 and G40-2 carry the band, ramp and boundary rows.",
+  "restart_kind": "fixed_dt",
+  "fixed_delta_t_s": 5e-06,
+  "restart_source_child": "MCA_W86",
+  "restart_source_index": 1637,
+  "restart_probe_steps": 50,
+  "stop_after_step": 1687,
+  "solver_library": "s37",
+  "restart_price": {
+   "full_bytes": 221679206,
+   "constant_bytes": 39180592,
+   "source": "run 20261126-054415 (MCA_W86, release ce33af99), measured from its case-after-run tarball (report 07, probe listing): the 57 members of runs/MCA_W86/0.0484 (uniform/time index 1637) sum to 221,679,206 B and the 9 members of runs/MCA_W86/constant to 39,180,592 B"
+  },
+  "role": "S41 STAGE 0 FIXED-DT READER at dt 5e-06 s (design 2026-11-27-S41-two-part-transient-bound.md rev. 2.1 sec. 7 Stage 0, BATCH 99 launch 1): 50 steps from MCA_W86's 0.0484 s write (uniform/time index 1637, run 20261126-054415's tarball) on TODAY's solver, the pinned ce33af99 reference library (solver_library s37), the stop write only. It reads Num/D and F2/D over rows 5-50 of PHASE_CLOT_DT.",
+  "expectation": "## S41 (BATCH 99): pre-registration, verbatim from research/designs/2026-11-27-S41-two-part-transient-bound.md rev. 2.1 section 7 (APPROVED FOR BUILD by Alireza, DECISIONS D4 of docket research/investigations/20261127-0635-S41-two-part-transient-bound/). Read at the last frame the run wrote, against the reference at the same frame (W86, run 20261126-054415).\n**This child feeds:** the Stage 0 statistic at dt 5e-06 s (rows-5-50 means of Num/D and F2/D), the replay check (row 2 D), O1-O4 and F-a/F-b/F-c\n\n### Stage 0 (C2, R1): does today's build have a defect at the nearest-to-stall state?\n- **Solver: today's.** If Stage 0 ships inside the S41 release, the pinned ce33af99 reference library runs it, by the notebook's reference-library mechanism (`\"solver_library\": \"baseline\"`, a new pin pair; S37 design sec. 7 \"The shipped arms\"). If it ships alone, the S40 build runs it (S40 = ce33af99 to the digit over 60 steps, BATCH 98).\n- **Start:** W86's 0.0484 write (step 1637; run 20261126-054415's tarball, state `runs/MCA_W86/0.0484/uniform/phaseClotState`), restarted with a fixed dt as BATCH 95's children were (S37 design sec. 7, children table). This is the nearest-to-stall state any current-build log reaches (today's line at p90 1.06).\n- **Children:** S0_7, S0_6, S0_2, S0_5 at fixed dt 5e-7, 5e-6, 2e-5, 5e-5 s, 50 steps each, the stop write only (the statistic reads only PHASE_CLOT_DT lines).\n- **Cost:** W86's own rate after t = 0.0097 s, 14.89 s a step (r03_attack P3): 4 x 50 x 14.89 = 2,978 s = **0.83 one-core hours**, plus about 0.7 h of notebook set-up per session (S37 design sec. 7, cost). The reference-library compile is not priced.\n- **Statistic, per child:** the mean over rows 5-50 of Num/D and of F2/D. Row k is the k-th PHASE_CLOT_DT record after the restart; rows 1-4 are dropped, as in s41.out part A (row 1 prints `none` inputs after a restore, sec. 1). **Whole pulse periods:** at MCA_NT's state the floor pulses every 4-7 steps (run record 20261124-163638-b95 L34, L40; mean period 7.0 on S37_7 and S37_2, n04), so rows 5-50 hold 6.6-11.5 periods. A dip-to-dip window (first to last Num maximum over +-2 rows and >= 1.5x the median, rows 6-50; `whole_periods` in n04) is reported beside the mean. Measured on BATCH 95's children, it finds whole periods on 2 of 4 children and moves the mean by 4 % and 9 %. W86's rest shows no period (lag-1 to lag-12 autocorrelation of Num <= +0.20). **The decision statistic is therefore the rows-5-50 mean, with an instrument band of max(10 %, 2 SE):** an outcome within that band of a threshold is UNDECIDED. SE is the standard error of the child's own rows-5-50 mean, inflated by sqrt((1+rho)/(1-rho)) with rho its lag-1 autocorrelation. On W86's rest rows 1 SE of a 46-row mean of Num/D is 6.8 % (iid), and 31.8 % of the sliding 46-row means lie outside +-10 % of the 300-row mean (05 finding 4), so a fixed 10 % band sat at the instrument's scatter (rev. 2.1, defect 2).\n- **Replay check before any reading:** on every child, D on row 2 lies within 1 % of W86's 3.808e-12 at the write. On S0_5 the first step must reproduce W86's step 1638, which is one step of 5e-5 s from the same 0.0484 write (W86: D 3.801656817801304e-12, Num 2.1448e-14, F2 4.6167e-15; 05 finding 2): clotXbar and clotUxbar (PHASE_CLOT_MOMENTUM), the RELEASED cells, and every DT key that is numeric on a restored row 1, within a relative tolerance the case engineer sets from the restart writePrecision before the run. Otherwise the restart is not W86's state, and nothing is read. **The check reads state only, never the statistic (rev. 2.1, defect 1):** the earlier check on the S0_5 Num/D mean (within +-30 % of 7.32e-3) rejected every reading above 9.5e-3, below the 0.01 that O2 and O3 need; O2 must be readable for any S0_5 mean >= 0.011.\n\n**Predictions (SUSPECTED).** Source: the anchor is W86's 300 rows to the write (transientDt p50 4.652e-5 s; F2/D mean 7.56e-4; incoherent Ni/D mean 7.26e-3). The slopes are MCA_NT's state on the S37 build: p_F 0.768 (the last local slope) to 0.914 (the fit). Ni is either flat above 5e-6 s or rises with the local slope 0.366; below 5e-6 s it takes MCA_NT's measured shape. Num = sqrt(F2^2 + Ni^2). **Rev. 2.1 (05 findings 5-6):** W86's own rows taken at transientDt 4.9-5.1e-5 s read Num/D 8.04e-3 (n = 52), above the 5e-5 range below, whose anchor is a mean over mixed dt; O1's margin is therefore expected at about 1.24x, not 1.33x, and Stage 0 is expected to read W86's rest at about 0.73-0.80 of today's line.\n| dt (s) | Num/D | F2/D | a FAILING (falsified) prediction reads |\n|---|---|---|---|\n| 5e-7 | 1.95-4.42e-3 | 1.2-2.3e-5 | outside the range widened by 2 SE of that child's own rows-5-50 mean (the band defined above; rev. 2.1, defect 3: with a 10 % line, 23.5 % and 60.8 % of W86's own 46-row windows would have falsified the 5e-5 predictions, 05 finding 5) |\n| 5e-6 | 3.21-7.26e-3 | 0.98-1.36e-4 | same |\n| 2e-5 | 5.34-7.27e-3 | 3.5-4.0e-4 | same |\n| 5e-5 | 7.31-7.50e-3 | 8.0-8.1e-4 | same |\n\n| derived quantity | definition | predicted |\n|---|---|---|\n| today's settling step | dt where the children's Num/D crosses 0.01 (log-log interpolation between children; above 5e-5 extrapolated with the 2e-5 -> 5e-5 slope, SUSPECTED) | none below dtMax = 5e-5 s; extrapolated 1.08e-4 to 8.2e-4 s (2.2-16x dtMax) |\n| distance to a stall | k = 0.01/(Num/D at 5e-7): the factor by which the clot (D) must slow, with Num held, before today's settling step falls below 5e-7 s (1 % of dtMax). It assumes the floor Num does not fall with D (SUSPECTED; the floor's source is open, OI-133) | 2.3-5.1 (MCA_NT's state on S37: 0.01/0.00296 = 3.4; W86's D fell 14 % over 30-48.5 ms, pass1) |\n| S41's settling step | dt where F2/D crosses 0.01 | none below dtMax; 7.8e-4 to 1.34e-3 s (16-27x dtMax; s41.out B6 gives 17.4x the as-run 4.65e-5 = 8.1e-4 s). S41's own distance 0.01/(F2/D at 5e-7) = 430-830 (same assumption, applied to F2) |\n\n| outcome (rows-5-50 means) | reading | what it changes |\n|---|---|---|\n| O1: Num/D(5e-5) < 0.01 (**predicted**) | today's settling step >= dtMax at W86's rest: no defect on the current build at the nearest-to-stall state | **S41 not needed yet.** If Alireza wants it, it ships as prevention, with k as its margin (derived: it assumes the floor Num is held as D falls); Stage 1 is optional |\n| O2: Num/D(2e-5) < 0.01 <= Num/D(5e-5) | today holds the rest step between 0.4 and 1 dtMax | S41 buys at most 2.5x at this state: a cost question, not a stall; Alireza weighs it |\n| O3: Num/D(2e-5) >= 0.01 | today's settling step is < 40 % of dtMax on the current build | **S41 needed** (a fix). Stage 1 is priced as S41's settling step over today's, both from these children |\n| O4: Num/D(5e-7) >= 0.01 | today stalls at W86's state, which contradicts W86's as-run step | suspect the restart first; if it is valid, S41 needed |\n| F-a: F2/D(5e-5) >= 0.01 | S41's own term binds below dtMax at rest | **the form is wrong** for rest; stop, rev. 3 |\n| F-b: F2/D(5e-6)/F2/D(5e-7) < 3 (local p_F < 0.48; predicted 5.9-8.2) **and** 0.01/(F2/D at 5e-7) <= k (S41's distance to a stall is no better than today's) | the coherent part has a dt-free floor at this state, as near its line as today's floor | **the form is wrong:** S41 would stall like today once the clot slows; kappa = eps relieves only 1.43-1.78x (sec. 5); no pre-registered fix. If only the first clause holds: REPORT the coherent floor and its distance, and do not stop (rev. 2.1, defect 4). F2 at 5e-7 on W86's state is predicted 4x below the smallest F2/D ever measured (4.9e-5, MCA_NT at 5e-8): whether the probe resolves it is unknown (05 finding 7) |\n| F-c: F2 > Num on any row | instrument defect | no reading |",
+  "_what_a_failing_run_looks_like": "**A FAILING run or reading of this child (design sec. 7 Stage 0):**\n- Setup (no verdict, the child is not solved): restart_driver.py exits 2 (no full write in the tarball for MCA_W86), 3 (a dictionary differs beyond adjustTimeStep, deltaT, endTime) or 4 (the write chosen is not uniform/time index 1637); the runner refuses the session when the s37 reference library is not cloned or not named; a FatalError in the log; log.stepWatcher without its `start` line.\n- G-dt: any `deltaT` on a PHASE_CLOT_DT record not equal to fixed_delta_t_s to 1e-12 relative, or fewer than 50 records after the restart: no reading.\n- Replay check (design: 'Otherwise the restart is not W86's state, and nothing is read'): row 2's transientD outside 1 % of W86's 3.808e-12; on S0_5, the first step against W86's step 1638 outside the relative tolerance of `_why_replay_tolerance`.\n- F-c: transientF2 > transientNum on any row: instrument defect, no reading.\n- A prediction FAILS (is falsified) when the child's rows-5-50 mean of Num/D or F2/D lies outside its predicted range widened by 2 SE of that mean (design table).",
   "_every_number_and_its_source": {
-   "inherited": "Every key is MCA_W86's (the BATCH 97 child, release ce33af99) except: child_id, end_time_s, wall_budget_h, stop_after_step, price_basis (removed: a step-count child has none), solver_library (REF children only), role, expectation, _what_a_failing_run_looks_like and this key (design Amendment 1: 'MCA_W86's clot ... 100 steps each').",
-   "stop_after_step": "100 = design Amendment 1 ('100 steps each'; create_cases.wide_schedule_refusal: an integer >= 1; the step watcher stops the run after step 100, as START_B's 60 produced exactly 60 PHASE_CLOT_S19 lines in run 20261124-163835).",
-   "wall_budget_h": "0.5 h = the generator's dry-run maximum (S25_RT1_WALL_BUDGET_MAX_H): the clock stop, 1800 s. 100 steps take 1476 s of ClockTime on this clot cold-started from this seed (the 100th `ExecutionTime` line of runs/MCA_W86/log.phaseClotAxisymmetricFluid, run 20261126-054415); 14.5 s a step, 22 s of setup; margin 324 s (22 %). Three children: 1.5 h of backstop.",
-   "end_time_s, write_interval_s": "0.0242 s = START_B's backstop (a dry-run child's end time must lie below the series' 0.04845 s); step 100 of W86 is at t = 0.00132 s (`Time = 0.001320350087s`, the 100th `Time =` line), so the end time is never reached.",
-   "clot_override, clot_length_phys_m, mm_seed_child, write_schedule, material and drive keys": "as MCA_W86 (design Amendment 1: 'MCA_W86's clot (0.86 D0 x 8 mm)'; the seed is MCA_GATE's, the gate tarball of run 20261112-121136).",
-   "launch": "ONE 1-core runtime holds S40_REF_A, S40_REF_B, S40_NEW in this order, each a SEEDED cold start (SEED_FROM = the gate tarball; no restart); the notebook entry is BATCHES[98] / LAUNCHES[98]."
+   "inherited": "Every key not named below is MCA_W86's (BATCH 97, release ce33af99), EQUAL by create_cases.py restart_probe_refusal (the fixed_dt warm-up role: a restart probe of a production child).",
+   "fixed_delta_t_s": "5e-06 s: design sec. 7 Stage 0 'S0_7, S0_6, S0_2, S0_5 at fixed dt 5e-7, 5e-6, 2e-5, 5e-5 s'; not above MCA_W86's max_delta_t_s 5e-5 (fixed_dt_refusal).",
+   "restart_source_index": "1637 = uniform/time index of MCA_W86's 0.0484 write in run 20261126-054415's tarball (member runs/MCA_W86/0.0484/uniform/time: index 1637, value 0.0483999999999999986, beginTime 0; report 07); restart_driver exits 4 for any other write.",
+   "restart_probe_steps, stop_after_step": "50 steps (design: '50 steps each'); stop_after_step = 1637 + 50 = 1687 (restart_probe_refusal).",
+   "end_time_s": "0.0487075 = MCA_W86's end 0.04845 + 51.5 x 5e-06: past the 50-step stop by half a step at least (create_cases fixed_dt_end_refusal: [end + 51 dt, end + 52 dt]); restart_driver masks endTime for the kind.",
+   "wall_budget_h": "0.5 h = 1800 s: 50 x 14.89 s (W86's own rate after t = 0.0097 s, design sec. 7 cost) = 745 s, so 2.4x; under the 2.5 h warm-up cap.",
+   "solver_library": "s37 = the pinned ce33af99 reference library (REFERENCE_LIBRARY_BY_BATCH[99]; design sec. 7 'Solver: today's'); MCA_W86 ran release ce33af99, so the state and the solver are one build.",
+   "restart_price": "measured on the returned run (report 07): one full write 221,679,206 B + constant 39,180,592 B; the stop write is the only full write."
+  }
+  },
+  {
+  "series": "y_mca",
+  "child_id": "S0_2",
+  "adhesive_strength_pa": 0.468,
+  "be_div_scheme": "Gauss upwind",
+  "bond_hold_dilation": 4,
+  "bond_hold_penalty": 10000000.0,
+  "clot_erosion_rate": 0.0,
+  "platelet_bind_rate": 5.04,
+  "platelet_diffusivity": 0.0,
+  "platelet_inlet_density_m3": 0.0,
+  "platelet_number_density_m3": 250000000000000.0,
+  "platelet_yield_m3": 4.6296e-17,
+  "release_support_limit": 0.5,
+  "residual_chi": 0.00022222,
+  "skeleton_dilute_drag_rate": 0.0,
+  "skeleton_volume_fraction": 0.45,
+  "platelet_adhesion_speed": 0.001209,
+  "network_pressure_weight": "networkPresence",
+  "network_damage_onset_stretch": 1.5,
+  "network_damage_stretch_scale": 1.0,
+  "network_critical_stretch": 1.8,
+  "network_release_time_s": 0.00033,
+  "final_relaxation_unity": true,
+  "n_correctors": 6,
+  "proj_site_log": "yes",
+  "platelet_transport_only": true,
+  "material_label_basis": "transportedLabel",
+  "k0p_m2": 1.3233024691358022e-17,
+  "momentum_pressure_coupling": "blockCoupled",
+  "network_viscosity": "kelvinVoigt",
+  "tau_v_s": 0.001474,
+  "time_scale": 0.6662239929172198,
+  "Gc_j_m2": 9.187645833333335e-05,
+  "v_p_m3": 4.6296e-17,
+  "clot_erosion_tau_pa": 0.12,
+  "skeleton_law": "valanisLandelTrilinear",
+  "G0_phys_pa": 36500.0,
+  "skeleton_law_coeffs": {
+   "E1_pa": 62.18324770146027,
+   "E2_pa": 37.13126112748116,
+   "D1": 0.188,
+   "D2": 0.261,
+   "kappa": 0.98
+  },
+  "elastic_courant_modulus": "tangent",
+  "elastic_courant": 0.5,
+  "be_accuracy_epsilon": 0.01,
+  "delta_t_s": 5e-06,
+  "max_delta_t_s": 5e-05,
+  "end_time_s": 0.04948,
+  "write_interval_s": 0.0242,
+  "wall_budget_h": 0.5,
+  "clot_override": {
+   "width_D0": 0.86,
+   "length_D0": 2.6666666666666665
+  },
+  "clot_length_phys_m": 0.008,
+  "mm_role": "lt",
+  "mm_seed_child": "MCA_GATE",
+  "write_schedule": {
+   "movie": [
+    [
+     0.0,
+     0.0484,
+     0.0011
+    ]
+   ],
+   "be": [
+    [
+     0.0,
+     0.0484,
+     0.0121
+    ]
+   ]
+  },
+  "child_cap_gib": 4.4,
+  "restart_kind": "fixed_dt",
+  "fixed_delta_t_s": 2e-05,
+  "restart_source_child": "MCA_W86",
+  "restart_source_index": 1637,
+  "restart_probe_steps": 50,
+  "stop_after_step": 1687,
+  "solver_library": "s37",
+  "restart_price": {
+   "full_bytes": 221679206,
+   "constant_bytes": 39180592,
+   "source": "run 20261126-054415 (MCA_W86, release ce33af99), measured from its case-after-run tarball (report 07, probe listing): the 57 members of runs/MCA_W86/0.0484 (uniform/time index 1637) sum to 221,679,206 B and the 9 members of runs/MCA_W86/constant to 39,180,592 B"
+  },
+  "role": "S41 STAGE 0 FIXED-DT READER at dt 2e-05 s (design 2026-11-27-S41-two-part-transient-bound.md rev. 2.1 sec. 7 Stage 0, BATCH 99 launch 1): 50 steps from MCA_W86's 0.0484 s write (uniform/time index 1637, run 20261126-054415's tarball) on TODAY's solver, the pinned ce33af99 reference library (solver_library s37), the stop write only. It reads Num/D and F2/D over rows 5-50 of PHASE_CLOT_DT.",
+  "expectation": "## S41 (BATCH 99): pre-registration, verbatim from research/designs/2026-11-27-S41-two-part-transient-bound.md rev. 2.1 section 7 (APPROVED FOR BUILD by Alireza, DECISIONS D4 of docket research/investigations/20261127-0635-S41-two-part-transient-bound/). Read at the last frame the run wrote, against the reference at the same frame (W86, run 20261126-054415).\n**This child feeds:** the Stage 0 statistic at dt 2e-05 s (rows-5-50 means of Num/D and F2/D), the replay check (row 2 D), O1-O4 and F-a/F-b/F-c\n\n### Stage 0 (C2, R1): does today's build have a defect at the nearest-to-stall state?\n- **Solver: today's.** If Stage 0 ships inside the S41 release, the pinned ce33af99 reference library runs it, by the notebook's reference-library mechanism (`\"solver_library\": \"baseline\"`, a new pin pair; S37 design sec. 7 \"The shipped arms\"). If it ships alone, the S40 build runs it (S40 = ce33af99 to the digit over 60 steps, BATCH 98).\n- **Start:** W86's 0.0484 write (step 1637; run 20261126-054415's tarball, state `runs/MCA_W86/0.0484/uniform/phaseClotState`), restarted with a fixed dt as BATCH 95's children were (S37 design sec. 7, children table). This is the nearest-to-stall state any current-build log reaches (today's line at p90 1.06).\n- **Children:** S0_7, S0_6, S0_2, S0_5 at fixed dt 5e-7, 5e-6, 2e-5, 5e-5 s, 50 steps each, the stop write only (the statistic reads only PHASE_CLOT_DT lines).\n- **Cost:** W86's own rate after t = 0.0097 s, 14.89 s a step (r03_attack P3): 4 x 50 x 14.89 = 2,978 s = **0.83 one-core hours**, plus about 0.7 h of notebook set-up per session (S37 design sec. 7, cost). The reference-library compile is not priced.\n- **Statistic, per child:** the mean over rows 5-50 of Num/D and of F2/D. Row k is the k-th PHASE_CLOT_DT record after the restart; rows 1-4 are dropped, as in s41.out part A (row 1 prints `none` inputs after a restore, sec. 1). **Whole pulse periods:** at MCA_NT's state the floor pulses every 4-7 steps (run record 20261124-163638-b95 L34, L40; mean period 7.0 on S37_7 and S37_2, n04), so rows 5-50 hold 6.6-11.5 periods. A dip-to-dip window (first to last Num maximum over +-2 rows and >= 1.5x the median, rows 6-50; `whole_periods` in n04) is reported beside the mean. Measured on BATCH 95's children, it finds whole periods on 2 of 4 children and moves the mean by 4 % and 9 %. W86's rest shows no period (lag-1 to lag-12 autocorrelation of Num <= +0.20). **The decision statistic is therefore the rows-5-50 mean, with an instrument band of max(10 %, 2 SE):** an outcome within that band of a threshold is UNDECIDED. SE is the standard error of the child's own rows-5-50 mean, inflated by sqrt((1+rho)/(1-rho)) with rho its lag-1 autocorrelation. On W86's rest rows 1 SE of a 46-row mean of Num/D is 6.8 % (iid), and 31.8 % of the sliding 46-row means lie outside +-10 % of the 300-row mean (05 finding 4), so a fixed 10 % band sat at the instrument's scatter (rev. 2.1, defect 2).\n- **Replay check before any reading:** on every child, D on row 2 lies within 1 % of W86's 3.808e-12 at the write. On S0_5 the first step must reproduce W86's step 1638, which is one step of 5e-5 s from the same 0.0484 write (W86: D 3.801656817801304e-12, Num 2.1448e-14, F2 4.6167e-15; 05 finding 2): clotXbar and clotUxbar (PHASE_CLOT_MOMENTUM), the RELEASED cells, and every DT key that is numeric on a restored row 1, within a relative tolerance the case engineer sets from the restart writePrecision before the run. Otherwise the restart is not W86's state, and nothing is read. **The check reads state only, never the statistic (rev. 2.1, defect 1):** the earlier check on the S0_5 Num/D mean (within +-30 % of 7.32e-3) rejected every reading above 9.5e-3, below the 0.01 that O2 and O3 need; O2 must be readable for any S0_5 mean >= 0.011.\n\n**Predictions (SUSPECTED).** Source: the anchor is W86's 300 rows to the write (transientDt p50 4.652e-5 s; F2/D mean 7.56e-4; incoherent Ni/D mean 7.26e-3). The slopes are MCA_NT's state on the S37 build: p_F 0.768 (the last local slope) to 0.914 (the fit). Ni is either flat above 5e-6 s or rises with the local slope 0.366; below 5e-6 s it takes MCA_NT's measured shape. Num = sqrt(F2^2 + Ni^2). **Rev. 2.1 (05 findings 5-6):** W86's own rows taken at transientDt 4.9-5.1e-5 s read Num/D 8.04e-3 (n = 52), above the 5e-5 range below, whose anchor is a mean over mixed dt; O1's margin is therefore expected at about 1.24x, not 1.33x, and Stage 0 is expected to read W86's rest at about 0.73-0.80 of today's line.\n| dt (s) | Num/D | F2/D | a FAILING (falsified) prediction reads |\n|---|---|---|---|\n| 5e-7 | 1.95-4.42e-3 | 1.2-2.3e-5 | outside the range widened by 2 SE of that child's own rows-5-50 mean (the band defined above; rev. 2.1, defect 3: with a 10 % line, 23.5 % and 60.8 % of W86's own 46-row windows would have falsified the 5e-5 predictions, 05 finding 5) |\n| 5e-6 | 3.21-7.26e-3 | 0.98-1.36e-4 | same |\n| 2e-5 | 5.34-7.27e-3 | 3.5-4.0e-4 | same |\n| 5e-5 | 7.31-7.50e-3 | 8.0-8.1e-4 | same |\n\n| derived quantity | definition | predicted |\n|---|---|---|\n| today's settling step | dt where the children's Num/D crosses 0.01 (log-log interpolation between children; above 5e-5 extrapolated with the 2e-5 -> 5e-5 slope, SUSPECTED) | none below dtMax = 5e-5 s; extrapolated 1.08e-4 to 8.2e-4 s (2.2-16x dtMax) |\n| distance to a stall | k = 0.01/(Num/D at 5e-7): the factor by which the clot (D) must slow, with Num held, before today's settling step falls below 5e-7 s (1 % of dtMax). It assumes the floor Num does not fall with D (SUSPECTED; the floor's source is open, OI-133) | 2.3-5.1 (MCA_NT's state on S37: 0.01/0.00296 = 3.4; W86's D fell 14 % over 30-48.5 ms, pass1) |\n| S41's settling step | dt where F2/D crosses 0.01 | none below dtMax; 7.8e-4 to 1.34e-3 s (16-27x dtMax; s41.out B6 gives 17.4x the as-run 4.65e-5 = 8.1e-4 s). S41's own distance 0.01/(F2/D at 5e-7) = 430-830 (same assumption, applied to F2) |\n\n| outcome (rows-5-50 means) | reading | what it changes |\n|---|---|---|\n| O1: Num/D(5e-5) < 0.01 (**predicted**) | today's settling step >= dtMax at W86's rest: no defect on the current build at the nearest-to-stall state | **S41 not needed yet.** If Alireza wants it, it ships as prevention, with k as its margin (derived: it assumes the floor Num is held as D falls); Stage 1 is optional |\n| O2: Num/D(2e-5) < 0.01 <= Num/D(5e-5) | today holds the rest step between 0.4 and 1 dtMax | S41 buys at most 2.5x at this state: a cost question, not a stall; Alireza weighs it |\n| O3: Num/D(2e-5) >= 0.01 | today's settling step is < 40 % of dtMax on the current build | **S41 needed** (a fix). Stage 1 is priced as S41's settling step over today's, both from these children |\n| O4: Num/D(5e-7) >= 0.01 | today stalls at W86's state, which contradicts W86's as-run step | suspect the restart first; if it is valid, S41 needed |\n| F-a: F2/D(5e-5) >= 0.01 | S41's own term binds below dtMax at rest | **the form is wrong** for rest; stop, rev. 3 |\n| F-b: F2/D(5e-6)/F2/D(5e-7) < 3 (local p_F < 0.48; predicted 5.9-8.2) **and** 0.01/(F2/D at 5e-7) <= k (S41's distance to a stall is no better than today's) | the coherent part has a dt-free floor at this state, as near its line as today's floor | **the form is wrong:** S41 would stall like today once the clot slows; kappa = eps relieves only 1.43-1.78x (sec. 5); no pre-registered fix. If only the first clause holds: REPORT the coherent floor and its distance, and do not stop (rev. 2.1, defect 4). F2 at 5e-7 on W86's state is predicted 4x below the smallest F2/D ever measured (4.9e-5, MCA_NT at 5e-8): whether the probe resolves it is unknown (05 finding 7) |\n| F-c: F2 > Num on any row | instrument defect | no reading |",
+  "_what_a_failing_run_looks_like": "**A FAILING run or reading of this child (design sec. 7 Stage 0):**\n- Setup (no verdict, the child is not solved): restart_driver.py exits 2 (no full write in the tarball for MCA_W86), 3 (a dictionary differs beyond adjustTimeStep, deltaT, endTime) or 4 (the write chosen is not uniform/time index 1637); the runner refuses the session when the s37 reference library is not cloned or not named; a FatalError in the log; log.stepWatcher without its `start` line.\n- G-dt: any `deltaT` on a PHASE_CLOT_DT record not equal to fixed_delta_t_s to 1e-12 relative, or fewer than 50 records after the restart: no reading.\n- Replay check (design: 'Otherwise the restart is not W86's state, and nothing is read'): row 2's transientD outside 1 % of W86's 3.808e-12; on S0_5, the first step against W86's step 1638 outside the relative tolerance of `_why_replay_tolerance`.\n- F-c: transientF2 > transientNum on any row: instrument defect, no reading.\n- A prediction FAILS (is falsified) when the child's rows-5-50 mean of Num/D or F2/D lies outside its predicted range widened by 2 SE of that mean (design table).",
+  "_every_number_and_its_source": {
+   "inherited": "Every key not named below is MCA_W86's (BATCH 97, release ce33af99), EQUAL by create_cases.py restart_probe_refusal (the fixed_dt warm-up role: a restart probe of a production child).",
+   "fixed_delta_t_s": "2e-05 s: design sec. 7 Stage 0 'S0_7, S0_6, S0_2, S0_5 at fixed dt 5e-7, 5e-6, 2e-5, 5e-5 s'; not above MCA_W86's max_delta_t_s 5e-5 (fixed_dt_refusal).",
+   "restart_source_index": "1637 = uniform/time index of MCA_W86's 0.0484 write in run 20261126-054415's tarball (member runs/MCA_W86/0.0484/uniform/time: index 1637, value 0.0483999999999999986, beginTime 0; report 07); restart_driver exits 4 for any other write.",
+   "restart_probe_steps, stop_after_step": "50 steps (design: '50 steps each'); stop_after_step = 1637 + 50 = 1687 (restart_probe_refusal).",
+   "end_time_s": "0.04948 = MCA_W86's end 0.04845 + 51.5 x 2e-05: past the 50-step stop by half a step at least (create_cases fixed_dt_end_refusal: [end + 51 dt, end + 52 dt]); restart_driver masks endTime for the kind.",
+   "wall_budget_h": "0.5 h = 1800 s: 50 x 14.89 s (W86's own rate after t = 0.0097 s, design sec. 7 cost) = 745 s, so 2.4x; under the 2.5 h warm-up cap.",
+   "solver_library": "s37 = the pinned ce33af99 reference library (REFERENCE_LIBRARY_BY_BATCH[99]; design sec. 7 'Solver: today's'); MCA_W86 ran release ce33af99, so the state and the solver are one build.",
+   "restart_price": "measured on the returned run (report 07): one full write 221,679,206 B + constant 39,180,592 B; the stop write is the only full write."
+  }
+  },
+  {
+  "series": "y_mca",
+  "child_id": "S0_5",
+  "adhesive_strength_pa": 0.468,
+  "be_div_scheme": "Gauss upwind",
+  "bond_hold_dilation": 4,
+  "bond_hold_penalty": 10000000.0,
+  "clot_erosion_rate": 0.0,
+  "platelet_bind_rate": 5.04,
+  "platelet_diffusivity": 0.0,
+  "platelet_inlet_density_m3": 0.0,
+  "platelet_number_density_m3": 250000000000000.0,
+  "platelet_yield_m3": 4.6296e-17,
+  "release_support_limit": 0.5,
+  "residual_chi": 0.00022222,
+  "skeleton_dilute_drag_rate": 0.0,
+  "skeleton_volume_fraction": 0.45,
+  "platelet_adhesion_speed": 0.001209,
+  "network_pressure_weight": "networkPresence",
+  "network_damage_onset_stretch": 1.5,
+  "network_damage_stretch_scale": 1.0,
+  "network_critical_stretch": 1.8,
+  "network_release_time_s": 0.00033,
+  "final_relaxation_unity": true,
+  "n_correctors": 6,
+  "proj_site_log": "yes",
+  "platelet_transport_only": true,
+  "material_label_basis": "transportedLabel",
+  "k0p_m2": 1.3233024691358022e-17,
+  "momentum_pressure_coupling": "blockCoupled",
+  "network_viscosity": "kelvinVoigt",
+  "tau_v_s": 0.001474,
+  "time_scale": 0.6662239929172198,
+  "Gc_j_m2": 9.187645833333335e-05,
+  "v_p_m3": 4.6296e-17,
+  "clot_erosion_tau_pa": 0.12,
+  "skeleton_law": "valanisLandelTrilinear",
+  "G0_phys_pa": 36500.0,
+  "skeleton_law_coeffs": {
+   "E1_pa": 62.18324770146027,
+   "E2_pa": 37.13126112748116,
+   "D1": 0.188,
+   "D2": 0.261,
+   "kappa": 0.98
+  },
+  "elastic_courant_modulus": "tangent",
+  "elastic_courant": 0.5,
+  "be_accuracy_epsilon": 0.01,
+  "delta_t_s": 5e-06,
+  "max_delta_t_s": 5e-05,
+  "end_time_s": 0.051025,
+  "write_interval_s": 0.0242,
+  "wall_budget_h": 0.5,
+  "clot_override": {
+   "width_D0": 0.86,
+   "length_D0": 2.6666666666666665
+  },
+  "clot_length_phys_m": 0.008,
+  "mm_role": "lt",
+  "mm_seed_child": "MCA_GATE",
+  "write_schedule": {
+   "movie": [
+    [
+     0.0,
+     0.0484,
+     0.0011
+    ]
+   ],
+   "be": [
+    [
+     0.0,
+     0.0484,
+     0.0121
+    ]
+   ]
+  },
+  "child_cap_gib": 4.4,
+  "restart_kind": "fixed_dt",
+  "fixed_delta_t_s": 5e-05,
+  "restart_source_child": "MCA_W86",
+  "restart_source_index": 1637,
+  "restart_probe_steps": 50,
+  "stop_after_step": 1687,
+  "solver_library": "s37",
+  "restart_price": {
+   "full_bytes": 221679206,
+   "constant_bytes": 39180592,
+   "source": "run 20261126-054415 (MCA_W86, release ce33af99), measured from its case-after-run tarball (report 07, probe listing): the 57 members of runs/MCA_W86/0.0484 (uniform/time index 1637) sum to 221,679,206 B and the 9 members of runs/MCA_W86/constant to 39,180,592 B"
+  },
+  "role": "S41 STAGE 0 FIXED-DT READER at dt 5e-05 s (design 2026-11-27-S41-two-part-transient-bound.md rev. 2.1 sec. 7 Stage 0, BATCH 99 launch 1): 50 steps from MCA_W86's 0.0484 s write (uniform/time index 1637, run 20261126-054415's tarball) on TODAY's solver, the pinned ce33af99 reference library (solver_library s37), the stop write only. It reads Num/D and F2/D over rows 5-50 of PHASE_CLOT_DT.",
+  "expectation": "## S41 (BATCH 99): pre-registration, verbatim from research/designs/2026-11-27-S41-two-part-transient-bound.md rev. 2.1 section 7 (APPROVED FOR BUILD by Alireza, DECISIONS D4 of docket research/investigations/20261127-0635-S41-two-part-transient-bound/). Read at the last frame the run wrote, against the reference at the same frame (W86, run 20261126-054415).\n**This child feeds:** the Stage 0 statistic at dt 5e-05 s (rows-5-50 means of Num/D and F2/D), the replay check (row 2 D), the step-1638 replay of W86 (S0_5 only), O1-O4 and F-a/F-b/F-c\n\n### Stage 0 (C2, R1): does today's build have a defect at the nearest-to-stall state?\n- **Solver: today's.** If Stage 0 ships inside the S41 release, the pinned ce33af99 reference library runs it, by the notebook's reference-library mechanism (`\"solver_library\": \"baseline\"`, a new pin pair; S37 design sec. 7 \"The shipped arms\"). If it ships alone, the S40 build runs it (S40 = ce33af99 to the digit over 60 steps, BATCH 98).\n- **Start:** W86's 0.0484 write (step 1637; run 20261126-054415's tarball, state `runs/MCA_W86/0.0484/uniform/phaseClotState`), restarted with a fixed dt as BATCH 95's children were (S37 design sec. 7, children table). This is the nearest-to-stall state any current-build log reaches (today's line at p90 1.06).\n- **Children:** S0_7, S0_6, S0_2, S0_5 at fixed dt 5e-7, 5e-6, 2e-5, 5e-5 s, 50 steps each, the stop write only (the statistic reads only PHASE_CLOT_DT lines).\n- **Cost:** W86's own rate after t = 0.0097 s, 14.89 s a step (r03_attack P3): 4 x 50 x 14.89 = 2,978 s = **0.83 one-core hours**, plus about 0.7 h of notebook set-up per session (S37 design sec. 7, cost). The reference-library compile is not priced.\n- **Statistic, per child:** the mean over rows 5-50 of Num/D and of F2/D. Row k is the k-th PHASE_CLOT_DT record after the restart; rows 1-4 are dropped, as in s41.out part A (row 1 prints `none` inputs after a restore, sec. 1). **Whole pulse periods:** at MCA_NT's state the floor pulses every 4-7 steps (run record 20261124-163638-b95 L34, L40; mean period 7.0 on S37_7 and S37_2, n04), so rows 5-50 hold 6.6-11.5 periods. A dip-to-dip window (first to last Num maximum over +-2 rows and >= 1.5x the median, rows 6-50; `whole_periods` in n04) is reported beside the mean. Measured on BATCH 95's children, it finds whole periods on 2 of 4 children and moves the mean by 4 % and 9 %. W86's rest shows no period (lag-1 to lag-12 autocorrelation of Num <= +0.20). **The decision statistic is therefore the rows-5-50 mean, with an instrument band of max(10 %, 2 SE):** an outcome within that band of a threshold is UNDECIDED. SE is the standard error of the child's own rows-5-50 mean, inflated by sqrt((1+rho)/(1-rho)) with rho its lag-1 autocorrelation. On W86's rest rows 1 SE of a 46-row mean of Num/D is 6.8 % (iid), and 31.8 % of the sliding 46-row means lie outside +-10 % of the 300-row mean (05 finding 4), so a fixed 10 % band sat at the instrument's scatter (rev. 2.1, defect 2).\n- **Replay check before any reading:** on every child, D on row 2 lies within 1 % of W86's 3.808e-12 at the write. On S0_5 the first step must reproduce W86's step 1638, which is one step of 5e-5 s from the same 0.0484 write (W86: D 3.801656817801304e-12, Num 2.1448e-14, F2 4.6167e-15; 05 finding 2): clotXbar and clotUxbar (PHASE_CLOT_MOMENTUM), the RELEASED cells, and every DT key that is numeric on a restored row 1, within a relative tolerance the case engineer sets from the restart writePrecision before the run. Otherwise the restart is not W86's state, and nothing is read. **The check reads state only, never the statistic (rev. 2.1, defect 1):** the earlier check on the S0_5 Num/D mean (within +-30 % of 7.32e-3) rejected every reading above 9.5e-3, below the 0.01 that O2 and O3 need; O2 must be readable for any S0_5 mean >= 0.011.\n\n**Predictions (SUSPECTED).** Source: the anchor is W86's 300 rows to the write (transientDt p50 4.652e-5 s; F2/D mean 7.56e-4; incoherent Ni/D mean 7.26e-3). The slopes are MCA_NT's state on the S37 build: p_F 0.768 (the last local slope) to 0.914 (the fit). Ni is either flat above 5e-6 s or rises with the local slope 0.366; below 5e-6 s it takes MCA_NT's measured shape. Num = sqrt(F2^2 + Ni^2). **Rev. 2.1 (05 findings 5-6):** W86's own rows taken at transientDt 4.9-5.1e-5 s read Num/D 8.04e-3 (n = 52), above the 5e-5 range below, whose anchor is a mean over mixed dt; O1's margin is therefore expected at about 1.24x, not 1.33x, and Stage 0 is expected to read W86's rest at about 0.73-0.80 of today's line.\n| dt (s) | Num/D | F2/D | a FAILING (falsified) prediction reads |\n|---|---|---|---|\n| 5e-7 | 1.95-4.42e-3 | 1.2-2.3e-5 | outside the range widened by 2 SE of that child's own rows-5-50 mean (the band defined above; rev. 2.1, defect 3: with a 10 % line, 23.5 % and 60.8 % of W86's own 46-row windows would have falsified the 5e-5 predictions, 05 finding 5) |\n| 5e-6 | 3.21-7.26e-3 | 0.98-1.36e-4 | same |\n| 2e-5 | 5.34-7.27e-3 | 3.5-4.0e-4 | same |\n| 5e-5 | 7.31-7.50e-3 | 8.0-8.1e-4 | same |\n\n| derived quantity | definition | predicted |\n|---|---|---|\n| today's settling step | dt where the children's Num/D crosses 0.01 (log-log interpolation between children; above 5e-5 extrapolated with the 2e-5 -> 5e-5 slope, SUSPECTED) | none below dtMax = 5e-5 s; extrapolated 1.08e-4 to 8.2e-4 s (2.2-16x dtMax) |\n| distance to a stall | k = 0.01/(Num/D at 5e-7): the factor by which the clot (D) must slow, with Num held, before today's settling step falls below 5e-7 s (1 % of dtMax). It assumes the floor Num does not fall with D (SUSPECTED; the floor's source is open, OI-133) | 2.3-5.1 (MCA_NT's state on S37: 0.01/0.00296 = 3.4; W86's D fell 14 % over 30-48.5 ms, pass1) |\n| S41's settling step | dt where F2/D crosses 0.01 | none below dtMax; 7.8e-4 to 1.34e-3 s (16-27x dtMax; s41.out B6 gives 17.4x the as-run 4.65e-5 = 8.1e-4 s). S41's own distance 0.01/(F2/D at 5e-7) = 430-830 (same assumption, applied to F2) |\n\n| outcome (rows-5-50 means) | reading | what it changes |\n|---|---|---|\n| O1: Num/D(5e-5) < 0.01 (**predicted**) | today's settling step >= dtMax at W86's rest: no defect on the current build at the nearest-to-stall state | **S41 not needed yet.** If Alireza wants it, it ships as prevention, with k as its margin (derived: it assumes the floor Num is held as D falls); Stage 1 is optional |\n| O2: Num/D(2e-5) < 0.01 <= Num/D(5e-5) | today holds the rest step between 0.4 and 1 dtMax | S41 buys at most 2.5x at this state: a cost question, not a stall; Alireza weighs it |\n| O3: Num/D(2e-5) >= 0.01 | today's settling step is < 40 % of dtMax on the current build | **S41 needed** (a fix). Stage 1 is priced as S41's settling step over today's, both from these children |\n| O4: Num/D(5e-7) >= 0.01 | today stalls at W86's state, which contradicts W86's as-run step | suspect the restart first; if it is valid, S41 needed |\n| F-a: F2/D(5e-5) >= 0.01 | S41's own term binds below dtMax at rest | **the form is wrong** for rest; stop, rev. 3 |\n| F-b: F2/D(5e-6)/F2/D(5e-7) < 3 (local p_F < 0.48; predicted 5.9-8.2) **and** 0.01/(F2/D at 5e-7) <= k (S41's distance to a stall is no better than today's) | the coherent part has a dt-free floor at this state, as near its line as today's floor | **the form is wrong:** S41 would stall like today once the clot slows; kappa = eps relieves only 1.43-1.78x (sec. 5); no pre-registered fix. If only the first clause holds: REPORT the coherent floor and its distance, and do not stop (rev. 2.1, defect 4). F2 at 5e-7 on W86's state is predicted 4x below the smallest F2/D ever measured (4.9e-5, MCA_NT at 5e-8): whether the probe resolves it is unknown (05 finding 7) |\n| F-c: F2 > Num on any row | instrument defect | no reading |",
+  "_what_a_failing_run_looks_like": "**A FAILING run or reading of this child (design sec. 7 Stage 0):**\n- Setup (no verdict, the child is not solved): restart_driver.py exits 2 (no full write in the tarball for MCA_W86), 3 (a dictionary differs beyond adjustTimeStep, deltaT, endTime) or 4 (the write chosen is not uniform/time index 1637); the runner refuses the session when the s37 reference library is not cloned or not named; a FatalError in the log; log.stepWatcher without its `start` line.\n- G-dt: any `deltaT` on a PHASE_CLOT_DT record not equal to fixed_delta_t_s to 1e-12 relative, or fewer than 50 records after the restart: no reading.\n- Replay check (design: 'Otherwise the restart is not W86's state, and nothing is read'): row 2's transientD outside 1 % of W86's 3.808e-12; on S0_5, the first step against W86's step 1638 outside the relative tolerance of `_why_replay_tolerance`.\n- F-c: transientF2 > transientNum on any row: instrument defect, no reading.\n- A prediction FAILS (is falsified) when the child's rows-5-50 mean of Num/D or F2/D lies outside its predicted range widened by 2 SE of that mean (design table).",
+  "_every_number_and_its_source": {
+   "inherited": "Every key not named below is MCA_W86's (BATCH 97, release ce33af99), EQUAL by create_cases.py restart_probe_refusal (the fixed_dt warm-up role: a restart probe of a production child).",
+   "fixed_delta_t_s": "5e-05 s: design sec. 7 Stage 0 'S0_7, S0_6, S0_2, S0_5 at fixed dt 5e-7, 5e-6, 2e-5, 5e-5 s'; not above MCA_W86's max_delta_t_s 5e-5 (fixed_dt_refusal).",
+   "restart_source_index": "1637 = uniform/time index of MCA_W86's 0.0484 write in run 20261126-054415's tarball (member runs/MCA_W86/0.0484/uniform/time: index 1637, value 0.0483999999999999986, beginTime 0; report 07); restart_driver exits 4 for any other write.",
+   "restart_probe_steps, stop_after_step": "50 steps (design: '50 steps each'); stop_after_step = 1637 + 50 = 1687 (restart_probe_refusal).",
+   "end_time_s": "0.051025 = MCA_W86's end 0.04845 + 51.5 x 5e-05: past the 50-step stop by half a step at least (create_cases fixed_dt_end_refusal: [end + 51 dt, end + 52 dt]); restart_driver masks endTime for the kind.",
+   "wall_budget_h": "0.5 h = 1800 s: 50 x 14.89 s (W86's own rate after t = 0.0097 s, design sec. 7 cost) = 745 s, so 2.4x; under the 2.5 h warm-up cap.",
+   "solver_library": "s37 = the pinned ce33af99 reference library (REFERENCE_LIBRARY_BY_BATCH[99]; design sec. 7 'Solver: today's'); MCA_W86 ran release ce33af99, so the state and the solver are one build.",
+   "restart_price": "measured on the returned run (report 07): one full write 221,679,206 B + constant 39,180,592 B; the stop write is the only full write.",
+   "_why_replay_tolerance": "relative 1e-9 (report 07 (a)): the restart reads fields written at writePrecision 17 (MCA_W86 system/controlDict), which round-trips an IEEE double exactly; the remaining sources are the step (5e-5 against W86's 5.0000000000000172e-05: 3.4e-15) and the CPU (W86 Xeon; the time at step 60 of S40_REF_A on an EPYC equals W86's to all 17 digits). One step moves clotUxbar by 1.7e-3 and RELEASED by 2 cells (W86 0.0484 -> 0.04845), so 1e-9 is 3e5x above the step mismatch and 1.7e6x below one step's change. RELEASED cells: exact. DT keys: only deltaT is numeric and computed on a restored fixed-dt row 1 (report 07)."
+  }
+  },
+  {
+  "series": "y_mca",
+  "child_id": "W86_S41",
+  "adhesive_strength_pa": 0.468,
+  "be_div_scheme": "Gauss upwind",
+  "bond_hold_dilation": 4,
+  "bond_hold_penalty": 10000000.0,
+  "clot_erosion_rate": 0.0,
+  "platelet_bind_rate": 5.04,
+  "platelet_diffusivity": 0.0,
+  "platelet_inlet_density_m3": 0.0,
+  "platelet_number_density_m3": 250000000000000.0,
+  "platelet_yield_m3": 4.6296e-17,
+  "release_support_limit": 0.5,
+  "residual_chi": 0.00022222,
+  "skeleton_dilute_drag_rate": 0.0,
+  "skeleton_volume_fraction": 0.45,
+  "platelet_adhesion_speed": 0.001209,
+  "network_pressure_weight": "networkPresence",
+  "network_damage_onset_stretch": 1.5,
+  "network_damage_stretch_scale": 1.0,
+  "network_critical_stretch": 1.8,
+  "network_release_time_s": 0.00033,
+  "final_relaxation_unity": true,
+  "n_correctors": 6,
+  "proj_site_log": "yes",
+  "platelet_transport_only": true,
+  "material_label_basis": "transportedLabel",
+  "k0p_m2": 1.3233024691358022e-17,
+  "momentum_pressure_coupling": "blockCoupled",
+  "network_viscosity": "kelvinVoigt",
+  "tau_v_s": 0.001474,
+  "time_scale": 0.6662239929172198,
+  "Gc_j_m2": 9.187645833333335e-05,
+  "v_p_m3": 4.6296e-17,
+  "clot_erosion_tau_pa": 0.12,
+  "skeleton_law": "valanisLandelTrilinear",
+  "G0_phys_pa": 36500.0,
+  "skeleton_law_coeffs": {
+   "E1_pa": 62.18324770146027,
+   "E2_pa": 37.13126112748116,
+   "D1": 0.188,
+   "D2": 0.261,
+   "kappa": 0.98
+  },
+  "elastic_courant_modulus": "tangent",
+  "elastic_courant": 0.5,
+  "be_accuracy_epsilon": 0.01,
+  "delta_t_s": 5e-06,
+  "max_delta_t_s": 5e-05,
+  "end_time_s": 0.02155,
+  "write_interval_s": 0.0215,
+  "wall_budget_h": 7.0,
+  "clot_override": {
+   "width_D0": 0.86,
+   "length_D0": 2.6666666666666665
+  },
+  "clot_length_phys_m": 0.008,
+  "mm_role": "lt",
+  "mm_seed_child": "MCA_GATE",
+  "write_schedule": {
+   "movie": [
+    [
+     0.0,
+     0.0187,
+     0.0011
+    ],
+    [
+     0.01935,
+     0.0215,
+     0.00215
+    ]
+   ],
+   "be": [
+    [
+     0.0,
+     0.0121,
+     0.0121
+    ]
+   ]
+  },
+  "price_basis": {
+   "steps_upper": 8634,
+   "clock_stop_sets": 8
+  },
+  "child_cap_gib": 4.4,
+  "role": "S41 STAGE 1, W86_S41 (design rev. 2.1 sec. 7 Stage 1, BATCH 99 launch 2): MCA_W86's configuration, a SEEDED cold start from MCA_GATE's last full write (run 20261112-121136) as MCA_W86 ran, on the live S41 build, capped at endTime 0.0215 s (where the arrival ends) with ONE full write there (write_interval_s 0.0215), the state W86_S41C continues.",
+  "expectation": "## S41 (BATCH 99): pre-registration, verbatim from research/designs/2026-11-27-S41-two-part-transient-bound.md rev. 2.1 section 7 (APPROVED FOR BUILD by Alireza, DECISIONS D4 of docket research/investigations/20261127-0635-S41-two-part-transient-bound/). Read at the last frame the run wrote, against the reference at the same frame (W86, run 20261126-054415).\n**This child feeds:** G41-1, G41-3, G41-4, G41-5 (clause 2 a tripwire under the cap) and the REPORT of steps to 0.0215 s; its 0.0215 s write is W86_S41C's start\n\n### Stage 1 (R2): the S41 build\n- **NT_S41 is dropped** (R2, C3). It cannot show S41's credit, because today's rule does not stall at that state on the S37 lineage (sec. 2). The 9.7 core-hours are saved.\n- **W86_S41** is the MCA_W86 configuration, cold start on the S41 build (C11), **capped at endTime 0.0215 s, where the arrival ends.** D/Dpeak first falls below 0.02 (sec. 8's rest boundary) at step 1012, t 0.021384 s, and stays below it to the end. W86 reaches 0.0215 s at step 1015 (n04).\n  - Cost: W86's wall to step 1012 is 15,000 s (61.7 % of its 24,303 s), so about **4.2 one-core hours** plus set-up, against 6.8 h uncapped (C11).\n  - To the cap, S41 changes the step one step ahead (binder transient and r_S41 < r_today) on 256 of W86's rows, by a factor p50 1.016 and max 10.2. There are 369 such rows in the whole log (n04).\n  - C11's 0.012 s alternative holds 252 of those 256 rows at 3.37 core-hours, but it ends mid-arrival (D/Dpeak 0.042).\n  - Reference: the returned W86 log (no _B arm: S40 = ce33af99, sec. 1).\n- **W86_S41C, the continuation (rev. 2.1, defect 7; CE ruling R5: part of Stage 1).** W86_S41 writes a restartable state at 0.0215 s (the case engineer checks that its endTime writes one without a writeControl change; not checked here). W86_S41C restarts that state on the same S41 build and runs 0.0215 -> 0.0484 s: about **2.6 one-core hours** at W86's pace (24,303 - 15,000 = 9,303 s; 05 finding 10). It is launched only after W86_S41's gates pass. It produces the REPORT below and the rest population of G41-5's clause 2, so the at-rest effect is measured before S41 carries a result. Stage 1 is then 4.2 + 2.6 = 6.8 one-core hours plus set-up.\n- **No Stage 1 gate claims \"no stall\"** (R2). A later production run earns that credit only by C3's rule. On >= 50 % of its rows with t > 0.0097 s and D < 0.02 DPeak, today's one-step bound 2 eps_C1/transientRateF0 must be < deltaT/3. Otherwise the verdict is NOT TESTED, not PASS. Whether that run reaches its end time within its clock budget is pre-registered when it is packaged. The MCA_NT config is forecast at 0.029-0.043 s within 34,992 s, i.e. it does not finish (03 row 3, SUSPECTED).\n\n| gate | statistic (instrument) | PASS | FAIL (what a failing run looks like) |\n|---|---|---|---|\n| G41-1 identity | assessor S26-DT on every row of W86_S41 (17-digit log) | 0 defects | any row with rate != max(Num/DPeak, Coh/D)/Dt beyond 1e-12, DPeak decreasing, Coh > Num, Coh != transientF2 |\n| G41-2 | DELETED with NT_S41 (R2) | -- | -- |\n| G41-3 start-up and body motion | transientRateF0/transientRate on transient-bound rows (exact). **Close to an identity of the flow's start-up:** p50 1.0096 / 1.0159, max 1.028 / 1.056 on W86 / W86_R (03 row 10). It fails only if D/Dpeak changes in the moving phase, and it shows nothing about accuracy. Both populations lie inside the cap | steps <= 60: max <= 1.10 (pred 1.02-1.03; bound Dpeak/D <= 1/0.925 = 1.08 in the first ms); rows with D >= 0.2 DPeak: p50 <= 1.05 (pred 1.01-1.02) | steps <= 60: max > 1.25; or D >= 0.2 DPeak: p50 > 1.15 |\n| G41-4 **tripwire for bugs and divergence** (C5) | \\|X_S41(t) - X_W86(t)\\| on every PHASE_CLOT_MOMENTUM row of W86_S41 to the cap. X is `clotXbar` (17 digits), rows are keyed by order with the DT line (report 02), and W86's X is linearly interpolated to W86_S41's times (matched time). d(t) = \\|X_W86(t) - X_W86(row 1)\\|, taken on rows with d >= 0.1 d(cap) | \\|dX\\| <= eps_C1 d on every such row. At the cap d = 6.77e-5 m, so the line is 3.38e-7 m. Expected S41 effect about 1e-8 m (03 row 8, SUSPECTED). The cross-CPU resolution is unmeasured (no replica pair) | \\|dX\\| > eps d on any such row. It never sees what S41 loosens at rest (03 row 8) |\n| G41-5 peak sanity (C6) | Dpeak / max_n min(D over 3 steps); \"peak term binds\" = on rows with binder = transient and D < 0.2 DPeak, Num/DPeak > Coh/D recomputed from the logged DPeak, Num, Coh, D. Under the cap, clause 2 reads only arrival rows (W86: 0), so there it is a tripwire; its rest population lies past the cap and is read on W86_S41C (rev. 2.1, defect 8) | <= 1.05; 0 rows (pred 1.0036; 0 rows one step ahead on W86 and W86_R, r03_attack P1) | > 1.5, or >= 1 such row |\n| report | W86_S41 steps to 0.0215 s against W86's 1,015 | pred 990-1,015 (SUSPECTED) | -- |\n\n**Pre-registered REPORT of what S41 loosens at rest (C5).** W86_S41 against W86 over 23-48.4 ms. Under R2's cap W86_S41 does not reach 23 ms, so this REPORT is produced by its continuation W86_S41C (0.0215 -> 0.0484 s; part of Stage 1 by ruling R5). W86's baselines are from n04 (593 rows, 25.4 ms). The predictions are SUSPECTED: S41's rest step is capped by dtMax, which binds 162 of W86's last 300 rows against 70 for the transient bound.\n| quantity | W86 | predicted W86_S41 |\n|---|---|---|\n| maxVsClot p50 / p90 (m/s) | 2.00e-4 / 3.57e-4 | within +-5 % |\n| A (volEvents + stretchEvents) per ms; rows A>0 per ms | 18.6; 12.8 | within +-10 % |\n| B (newlyRuptured, counts a rise on every step) per ms; rows B>0 per ms | 270; 23.4 | x0.93-1.00 (B scales with the step count) |\n| RELEASED stock at 48.4 ms (cells) | 17,117 (16,920 at step 1) | within +-20 cells |",
+  "_what_a_failing_run_looks_like": "**A FAILING run of this child (design sec. 7 Stage 1 table, column FAIL):**\n- G41-1: any row with rate != max(Num/DPeak, Coh/D)/Dt beyond 1e-12, DPeak decreasing, Coh > Num, Coh != transientF2.\n- G41-3: steps <= 60: max transientRateF0/transientRate > 1.25; or rows with D >= 0.2 DPeak: p50 > 1.15.\n- G41-4: |X_S41(t) - X_W86(t)| > eps_C1 d on any row with d >= 0.1 d(cap).\n- G41-5: Dpeak / max_n min(D over 3 steps) > 1.5, or >= 1 row where the peak term binds at D < 0.2 DPeak.\n- Setup: no full write at 0.0215 s in the returned tarball (then W86_S41C cannot launch); the stopAtClockTime backstop fired before 0.0215 s; a FatalError.",
+  "_every_number_and_its_source": {
+   "inherited": "Every key is MCA_W86's except child_id, end_time_s, write_interval_s, wall_budget_h and the prose (design sec. 7: 'W86_S41 is the MCA_W86 configuration, cold start on the S41 build').",
+   "end_time_s": "0.02155 s = the 0.0215 s cap (design sec. 7) + 5e-5 s, exactly MCA_W86's pattern (full write 0.0484, endTime 0.04845): the generator's end rule needs the end (dtMax/2, 0.1 x the movie interval] past the last mark; the full write AT 0.0215 s is the cap state W86_S41C continues; one step of at most 5e-5 s runs past it.",
+   "write_interval_s": "0.0215 s = end_time_s: OF-13 writes only at a write time or on writeNow (Time.C L1196-1255), so with W86's 0.0242 nothing would be written at 0.0215; writeControl stays adjustableRunTime (the time step lands on 0.0215). One full write, the continuation's start (report 07 (c)).",
+   "wall_budget_h": "7.0 h: W86's wall to step 1012 is 15,000 s = 4.17 h (design sec. 7 cost), so 1.68x; a clock stop before 0.0215 s leaves no continuation state.",
+   "write_schedule": "movie [0, 0.0187, 0.0011] + [0.01935, 0.0215, 0.00215] (the generator's 20 dtMax interval floor and on-grid window edges: 0.0215 = 10 x 0.00215) and be [0, 0.0121, 0.0121]: MCA_W86's windows cut at W86_S41's cap, the last movie mark ON the 0.0215 write (the generator's end rule: endTime 5e-5 past the last mark, as W86's 0.04845 past 0.0484). W86_S41C carries W86_S41's (continuation_refusal), so it writes no frames past 0.0215 s, only the full writes at 0.0242 and 0.0484: the REPORT and G41-5 read the log (report 07)"
+  }
+  },
+  {
+  "series": "y_mca",
+  "child_id": "W86_S41C",
+  "adhesive_strength_pa": 0.468,
+  "be_div_scheme": "Gauss upwind",
+  "bond_hold_dilation": 4,
+  "bond_hold_penalty": 10000000.0,
+  "clot_erosion_rate": 0.0,
+  "platelet_bind_rate": 5.04,
+  "platelet_diffusivity": 0.0,
+  "platelet_inlet_density_m3": 0.0,
+  "platelet_number_density_m3": 250000000000000.0,
+  "platelet_yield_m3": 4.6296e-17,
+  "release_support_limit": 0.5,
+  "residual_chi": 0.00022222,
+  "skeleton_dilute_drag_rate": 0.0,
+  "skeleton_volume_fraction": 0.45,
+  "platelet_adhesion_speed": 0.001209,
+  "network_pressure_weight": "networkPresence",
+  "network_damage_onset_stretch": 1.5,
+  "network_damage_stretch_scale": 1.0,
+  "network_critical_stretch": 1.8,
+  "network_release_time_s": 0.00033,
+  "final_relaxation_unity": true,
+  "n_correctors": 6,
+  "proj_site_log": "yes",
+  "platelet_transport_only": true,
+  "material_label_basis": "transportedLabel",
+  "k0p_m2": 1.3233024691358022e-17,
+  "momentum_pressure_coupling": "blockCoupled",
+  "network_viscosity": "kelvinVoigt",
+  "tau_v_s": 0.001474,
+  "time_scale": 0.6662239929172198,
+  "Gc_j_m2": 9.187645833333335e-05,
+  "v_p_m3": 4.6296e-17,
+  "clot_erosion_tau_pa": 0.12,
+  "skeleton_law": "valanisLandelTrilinear",
+  "G0_phys_pa": 36500.0,
+  "skeleton_law_coeffs": {
+   "E1_pa": 62.18324770146027,
+   "E2_pa": 37.13126112748116,
+   "D1": 0.188,
+   "D2": 0.261,
+   "kappa": 0.98
+  },
+  "elastic_courant_modulus": "tangent",
+  "elastic_courant": 0.5,
+  "be_accuracy_epsilon": 0.01,
+  "delta_t_s": 5e-06,
+  "max_delta_t_s": 5e-05,
+  "end_time_s": 0.04845,
+  "write_interval_s": 0.0242,
+  "wall_budget_h": 4.0,
+  "clot_override": {
+   "width_D0": 0.86,
+   "length_D0": 2.6666666666666665
+  },
+  "clot_length_phys_m": 0.008,
+  "mm_role": "lt",
+  "mm_seed_child": "MCA_GATE",
+  "write_schedule": {
+   "movie": [
+    [
+     0.0,
+     0.0484,
+     0.0011
+    ]
+   ],
+   "be": [
+    [
+     0.0,
+     0.0484,
+     0.0121
+    ]
+   ]
+  },
+  "price_basis": {
+   "steps_upper": 8634,
+   "clock_stop_sets": 8
+  },
+  "child_cap_gib": 4.4,
+  "restart_kind": "continuation",
+  "restart_source_child": "W86_S41",
+  "role": "S41 STAGE 1, W86_S41C, the continuation (design rev. 2.1 sec. 7, CE ruling R5; BATCH 99 launch 3): a restart of W86_S41's 0.0215 s write on the same live S41 build to MCA_W86's end 0.04845 s (writes at 0.0242 and 0.0484 as W86). Launched only after W86_S41's gates pass; RESTART_FROM = W86_S41's case-after-run tarball. It produces the REPORT of what S41 loosens at rest and G41-5 clause 2's rest population.",
+  "expectation": "## S41 (BATCH 99): pre-registration, verbatim from research/designs/2026-11-27-S41-two-part-transient-bound.md rev. 2.1 section 7 (APPROVED FOR BUILD by Alireza, DECISIONS D4 of docket research/investigations/20261127-0635-S41-two-part-transient-bound/). Read at the last frame the run wrote, against the reference at the same frame (W86, run 20261126-054415).\n**This child feeds:** the pre-registered REPORT of what S41 loosens at rest (23-48.4 ms) and G41-5 clause 2 on the rest population; G41-1 on its rows\n\n### Stage 1 (R2): the S41 build\n- **NT_S41 is dropped** (R2, C3). It cannot show S41's credit, because today's rule does not stall at that state on the S37 lineage (sec. 2). The 9.7 core-hours are saved.\n- **W86_S41** is the MCA_W86 configuration, cold start on the S41 build (C11), **capped at endTime 0.0215 s, where the arrival ends.** D/Dpeak first falls below 0.02 (sec. 8's rest boundary) at step 1012, t 0.021384 s, and stays below it to the end. W86 reaches 0.0215 s at step 1015 (n04).\n  - Cost: W86's wall to step 1012 is 15,000 s (61.7 % of its 24,303 s), so about **4.2 one-core hours** plus set-up, against 6.8 h uncapped (C11).\n  - To the cap, S41 changes the step one step ahead (binder transient and r_S41 < r_today) on 256 of W86's rows, by a factor p50 1.016 and max 10.2. There are 369 such rows in the whole log (n04).\n  - C11's 0.012 s alternative holds 252 of those 256 rows at 3.37 core-hours, but it ends mid-arrival (D/Dpeak 0.042).\n  - Reference: the returned W86 log (no _B arm: S40 = ce33af99, sec. 1).\n- **W86_S41C, the continuation (rev. 2.1, defect 7; CE ruling R5: part of Stage 1).** W86_S41 writes a restartable state at 0.0215 s (the case engineer checks that its endTime writes one without a writeControl change; not checked here). W86_S41C restarts that state on the same S41 build and runs 0.0215 -> 0.0484 s: about **2.6 one-core hours** at W86's pace (24,303 - 15,000 = 9,303 s; 05 finding 10). It is launched only after W86_S41's gates pass. It produces the REPORT below and the rest population of G41-5's clause 2, so the at-rest effect is measured before S41 carries a result. Stage 1 is then 4.2 + 2.6 = 6.8 one-core hours plus set-up.\n- **No Stage 1 gate claims \"no stall\"** (R2). A later production run earns that credit only by C3's rule. On >= 50 % of its rows with t > 0.0097 s and D < 0.02 DPeak, today's one-step bound 2 eps_C1/transientRateF0 must be < deltaT/3. Otherwise the verdict is NOT TESTED, not PASS. Whether that run reaches its end time within its clock budget is pre-registered when it is packaged. The MCA_NT config is forecast at 0.029-0.043 s within 34,992 s, i.e. it does not finish (03 row 3, SUSPECTED).\n\n| gate | statistic (instrument) | PASS | FAIL (what a failing run looks like) |\n|---|---|---|---|\n| G41-1 identity | assessor S26-DT on every row of W86_S41 (17-digit log) | 0 defects | any row with rate != max(Num/DPeak, Coh/D)/Dt beyond 1e-12, DPeak decreasing, Coh > Num, Coh != transientF2 |\n| G41-2 | DELETED with NT_S41 (R2) | -- | -- |\n| G41-3 start-up and body motion | transientRateF0/transientRate on transient-bound rows (exact). **Close to an identity of the flow's start-up:** p50 1.0096 / 1.0159, max 1.028 / 1.056 on W86 / W86_R (03 row 10). It fails only if D/Dpeak changes in the moving phase, and it shows nothing about accuracy. Both populations lie inside the cap | steps <= 60: max <= 1.10 (pred 1.02-1.03; bound Dpeak/D <= 1/0.925 = 1.08 in the first ms); rows with D >= 0.2 DPeak: p50 <= 1.05 (pred 1.01-1.02) | steps <= 60: max > 1.25; or D >= 0.2 DPeak: p50 > 1.15 |\n| G41-4 **tripwire for bugs and divergence** (C5) | \\|X_S41(t) - X_W86(t)\\| on every PHASE_CLOT_MOMENTUM row of W86_S41 to the cap. X is `clotXbar` (17 digits), rows are keyed by order with the DT line (report 02), and W86's X is linearly interpolated to W86_S41's times (matched time). d(t) = \\|X_W86(t) - X_W86(row 1)\\|, taken on rows with d >= 0.1 d(cap) | \\|dX\\| <= eps_C1 d on every such row. At the cap d = 6.77e-5 m, so the line is 3.38e-7 m. Expected S41 effect about 1e-8 m (03 row 8, SUSPECTED). The cross-CPU resolution is unmeasured (no replica pair) | \\|dX\\| > eps d on any such row. It never sees what S41 loosens at rest (03 row 8) |\n| G41-5 peak sanity (C6) | Dpeak / max_n min(D over 3 steps); \"peak term binds\" = on rows with binder = transient and D < 0.2 DPeak, Num/DPeak > Coh/D recomputed from the logged DPeak, Num, Coh, D. Under the cap, clause 2 reads only arrival rows (W86: 0), so there it is a tripwire; its rest population lies past the cap and is read on W86_S41C (rev. 2.1, defect 8) | <= 1.05; 0 rows (pred 1.0036; 0 rows one step ahead on W86 and W86_R, r03_attack P1) | > 1.5, or >= 1 such row |\n| report | W86_S41 steps to 0.0215 s against W86's 1,015 | pred 990-1,015 (SUSPECTED) | -- |\n\n**Pre-registered REPORT of what S41 loosens at rest (C5).** W86_S41 against W86 over 23-48.4 ms. Under R2's cap W86_S41 does not reach 23 ms, so this REPORT is produced by its continuation W86_S41C (0.0215 -> 0.0484 s; part of Stage 1 by ruling R5). W86's baselines are from n04 (593 rows, 25.4 ms). The predictions are SUSPECTED: S41's rest step is capped by dtMax, which binds 162 of W86's last 300 rows against 70 for the transient bound.\n| quantity | W86 | predicted W86_S41 |\n|---|---|---|\n| maxVsClot p50 / p90 (m/s) | 2.00e-4 / 3.57e-4 | within +-5 % |\n| A (volEvents + stretchEvents) per ms; rows A>0 per ms | 18.6; 12.8 | within +-10 % |\n| B (newlyRuptured, counts a rise on every step) per ms; rows B>0 per ms | 270; 23.4 | x0.93-1.00 (B scales with the step count) |\n| RELEASED stock at 48.4 ms (cells) | 17,117 (16,920 at step 1) | within +-20 cells |",
+  "_what_a_failing_run_looks_like": "**A FAILING run of this child (design sec. 7 Stage 1 table, column FAIL):**\n- G41-1: any row with rate != max(Num/DPeak, Coh/D)/Dt beyond 1e-12, DPeak decreasing, Coh > Num, Coh != transientF2.\n- G41-3: steps <= 60: max transientRateF0/transientRate > 1.25; or rows with D >= 0.2 DPeak: p50 > 1.15.\n- G41-4: |X_S41(t) - X_W86(t)| > eps_C1 d on any row with d >= 0.1 d(cap).\n- G41-5: Dpeak / max_n min(D over 3 steps) > 1.5, or >= 1 row where the peak term binds at D < 0.2 DPeak.\n- Setup: restart_driver exits 4 (the source's last full write is not at its endTime 0.0215, or the state lacks the S34 markers) or 3 (a dictionary differs beyond endTime and writeInterval); the S41 solver refuses the state (no s41TransientDPeak); a FatalError.",
+  "_every_number_and_its_source": {
+   "inherited": "Every key is W86_S41's (= MCA_W86's) except child_id, end_time_s, write_interval_s, write_schedule, wall_budget_h, restart_kind, restart_source_child and the prose: create_cases.py continuation_refusal (CONTINUATION_FREE).",
+   "end_time_s, write_interval_s": "0.04845 s and 0.0242 s = MCA_W86's (design: 'runs 0.0215 -> 0.0484 s'); write times count from beginTime 0, which uniform/time carries across the restart (OF-13 Time.C L231-242, TimeIO.C L240), so the writes fall at 0.0242 and 0.0484 as W86's.",
+   "wall_budget_h": "4.0 h: 24,303 - 15,000 = 9,303 s = 2.58 h at W86's pace (design sec. 7; 05 finding 10), so 1.55x.",
+   "restart_kind": "continuation: restart_driver masks controlDict endTime and writeInterval and the movieSet*/beSet* windows (writeInterval, startTime, endTime; their objects must stay equal, _mask_write_windows) and refuses a source write that is not the source's last scheduled write.",
+   "write_schedule": "MCA_W86's own: movie [0, 0.0484, 0.0011], be [0, 0.0484, 0.0121] (report 07b; CONTINUATION_FREE holds write_schedule). The generator's end rule then holds: endTime 0.04845 is 5e-5 past the last movie mark 0.0484, in (dtMax/2, 0.1 x 0.0011]. The windows start at 0, so the restart at 0.0215 writes only the marks after it (report 07 open item); W86_S41's own schedule (last mark 0.0215) refused this child, 2.695e-02 s past its last mark (report 07)."
   }
   },
  {

@@ -3,6 +3,42 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 3a27cc47 (2026-11-27): a two-part transient time-step bound; a fixed-step measurement of the previous bound (BATCH 99)
+
+### Solver
+
+- The transient time-step bound (S26.1) now has two parts, and the step is
+  limited by the larger of the two. The first compares the whole per-step
+  change of the clot velocity with the largest speed reached so far in the
+  run. The second compares the per-step change of the clot's mean velocity
+  with the current speed. No new constant is introduced; the bound keeps its
+  name and every existing log key.
+- While the clot moves at its peak speed, the new bound equals the previous
+  one. Once the clot slows down, local changes of the clot velocity are no
+  longer held to the previous tolerance; its mean motion still is (1 %).
+- The peak speed is written into the restart state. A state written by an
+  earlier release is refused, so every run on this release starts cold.
+- Three keys are added at the end of the time-step log line:
+  `transientDPeak`, `transientCoh` and `transientRateF0` (the previous
+  bound's rate, printed for comparison only). The assessor checks the new
+  bound's identity on every logged step.
+
+### Cases and tools
+
+- **BATCH 99.** Launch 1: four short cases restart from the 0.0484 s write
+  of an earlier held-clot run and take 50 fixed steps each, at 5e-7 to
+  5e-5 s, on the solver of release ce33af99 (built from its tag as a
+  reference library). They measure how close the previous bound came to
+  limiting the step at that state. Launch 2 reruns the held-clot case from
+  cold on this build to 0.0215 s; launch 3 continues it to 0.0484 s. Until
+  launch 2's checks pass, results from this build should not be used.
+- A continuation case may keep its source's write schedule; the restart
+  driver leaves the movie-output windows out when it compares the two.
+- A fixed-step restart may now take steps up to the source run's maximum
+  step (the limit was 1e-5 s).
+- The three BATCH 98 cases have run and moved to the archive file.
+- Two check scripts that no longer ran are removed.
+
 ## Release 139dcb52 (2026-11-26): the coupled kernel written over a component count; a digit-for-digit check of the build (BATCH 98)
 
 ### Solver

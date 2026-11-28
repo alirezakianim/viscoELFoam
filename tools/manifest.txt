@@ -125,7 +125,6 @@ scripts/check_ax_mesh.py
 scripts/check_ax_scoring.py
 scripts/check_b_transport_algebra.py
 scripts/check_case_boundaries.py
-scripts/check_content_consumer_map.py
 scripts/check_content_record_parser.py
 scripts/check_d74_refI.py
 scripts/check_dictionary_read_forms.py
@@ -158,7 +157,6 @@ scripts/check_s12_intrinsic_drag.py
 scripts/check_s14_network_rupture.py
 scripts/check_s15_composition_label_and_damage.py
 scripts/check_s19_block_coupled.py
-scripts/check_s21_config_equivalence.py
 scripts/check_s23_torn_network.py
 scripts/check_s25_5a_table.py
 scripts/check_s25_restart_cap_refusals.py
