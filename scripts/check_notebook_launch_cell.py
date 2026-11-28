@@ -40,6 +40,7 @@ import active_set  # noqa: E402
 import check_notebook_cell_order as cell_order  # noqa: E402
 
 NOTEBOOK = ROOT / active_set.NOTEBOOK
+PLANT_SEEDED = (93, (1,))      # the cold launch the self-test seeds when the notebook has no SEEDED launch pending
 SEED_ASSEMBLY = "(['--seed-from', SEED_FROM] if SEED_FROM else [])"      # how the cell appends the flag after launch_plan
 FAKE_SEED_NAME = "case-after-run-FAKE-GATE.tar.gz"      # the old gate tarball of a seeded chain's session 1 (a path on Drive; the stub runner never opens it)
 POPEN = "process = subprocess.Popen(runner_argv(runner, run_id, runner_args, ONLY), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)"
@@ -251,24 +252,34 @@ def self_test(repo: Path) -> int:
         cell = cell2_source(NOTEBOOK)
         planted = td / "planted_solver.log"
         planted.write_text(planted_log())
-        seeded = {b: sorted(l) for b, l in ns["SEED_LAUNCHES"].items()}      # the pending seeded batch comes from the notebook: a literal here went stale when its batch retired
-        assert len(seeded) == 1, f"self-test: expected ONE pending seeded batch in SEED_LAUNCHES, got {seeded}"
+        seeded = {b: sorted(l) for b, l in ns["SEED_LAUNCHES"].items()}      # a pending seeded batch comes from the notebook: a literal here went stale when its batch retired
+        assert len(seeded) <= 1, f"self-test: expected at most ONE pending seeded batch in SEED_LAUNCHES, got {seeded}"
+        ns_s, cell_s = ns, cell
+        if not seeded:      # none live: the seeded path of the cell still ships, so PLANT one on a cold launch (93/1) in the cell source and the judge's tables; the checks below then read it exactly as for a real one
+            seeded = {PLANT_SEEDED[0]: list(PLANT_SEEDED[1])}
+            ns_s = {**ns, "SEED_LAUNCHES": {PLANT_SEEDED[0]: tuple(PLANT_SEEDED[1])}}
+            cell_s = sub1(cell, r"^SEED_LAUNCHES = \{\}$", f"SEED_LAUNCHES = {{{PLANT_SEEDED[0]}: {tuple(PLANT_SEEDED[1])!r}}}", "SEED_LAUNCHES")
+            print(f"NOTE no seeded batch is pending: the seeded checks run on a PLANTED seeded launch BATCH {PLANT_SEEDED[0]} launch {PLANT_SEEDED[1][0]}")
         (SB, SL), = seeded.items()
-        pos = run_batch(ns, cell, SB, SL, env, td, planted)
+        pos = run_batch(ns_s, cell_s, SB, SL, env, td, planted)
         expect(f"BATCH {SB} launches {SL} (seeded: --seed-from present, no --restart-from) PASS", len(pos) == len(SL) and all(not r[2] for r in pos), str(pos))
         p93 = run_batch(ns, cell, 93, [1], env, td, planted)
         expect("BATCH 93 launch 1 PASSES", all(not r[2] for r in p93), str(p93))
-        bad = cell_order.plant_oi142(cell)
-        expect("the OI-142 plant changed the cell", bad != cell)
-        r = run_batch(ns, bad, SB, SL[:1], env, td, planted)[0]
+        bad = cell_order.plant_oi142(cell_s)
+        expect("the OI-142 plant changed the cell", bad != cell_s)
+        r = run_batch(ns_s, bad, SB, SL[:1], env, td, planted)[0]
         expect("OI-142 planted above `BATCH = n`: launch 1 FAILS with the NameError", r[2] and "NameError" in r[2][0] and "BATCH" in r[2][0], str(r))
-        r = run_batch(ns, cell, SB, SL[:1], env, td, planted, seed_override="")[0]
-        expect(f"BATCH {SB} launch {SL[0]} with no SEED_FROM: the cell STOPS with launch_plan's refusal", r[2] and "SEED_FROM" in r[2][0] and "ValueError" in r[2][0], str(r))
-        assert cell.count(SEED_ASSEMBLY) == 1, "self-test: the cell no longer appends --seed-from as SEED_ASSEMBLY, once"
-        r = run_batch(ns, cell.replace(SEED_ASSEMBLY, "[]"), SB, SL[:1], env, td, planted)[0]
+        if ns_s is ns:      # a real seeded batch: launch_plan's own branch refuses it with no SEED_FROM
+            r = run_batch(ns_s, cell_s, SB, SL[:1], env, td, planted, seed_override="")[0]
+            expect(f"BATCH {SB} launch {SL[0]} with no SEED_FROM: the cell STOPS with launch_plan's refusal", r[2] and "SEED_FROM" in r[2][0] and "ValueError" in r[2][0], str(r))
+        else:      # planted: the shipped rule is the generic one (a SEED_FROM on a launch SEED_LAUNCHES does not list is refused), run on the UNPLANTED cell
+            r = run_batch(ns, cell, SB, SL[:1], env, td, planted, seed_override=f"{td}/prev/{FAKE_SEED_NAME}")[0]
+            expect(f"BATCH {SB} launch {SL[0]} (not seeded in the notebook) with a SEED_FROM set: the cell STOPS with launch_plan's refusal", r[2] and "SEED_FROM is read only by a SEEDED launch" in r[2][0] and "ValueError" in r[2][0], str(r))
+        assert cell_s.count(SEED_ASSEMBLY) == 1, "self-test: the cell no longer appends --seed-from as SEED_ASSEMBLY, once"
+        r = run_batch(ns_s, cell_s.replace(SEED_ASSEMBLY, "[]"), SB, SL[:1], env, td, planted)[0]
         expect("a cell that stops appending --seed-from: the launch FAILS (--seed-from absent)", r[2] and "--seed-from absent" in r[2][0], str(r))
         try:
-            run_batch(ns, cell.replace(POPEN, "pass"), SB, SL[:1], env, td, planted)
+            run_batch(ns_s, cell_s.replace(POPEN, "pass"), SB, SL[:1], env, td, planted)
             expect("a cell without the Popen line is refused by the guard", False, "no EnvError")
         except EnvError as e:
             expect("a cell without the Popen line is refused by the guard", "Popen" in str(e), str(e))

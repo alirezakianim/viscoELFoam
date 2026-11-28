@@ -1966,7 +1966,7 @@ ADAPTIVE_DT_LIBRARIES = ("s36",)           # the one library an adaptive_dt (or 
 GATE_LIBRARIES = ("s37",)                  # S40 G40-6 (BATCH 98): the libraries a cold-start step-count child (stop_after_step, no restart key) of a wide series may name besides ADAPTIVE_DT_LIBRARIES
 RESTART_KINDS = {"step_halved": {"keys": ("max_co", "max_delta_t_s", "be_accuracy_epsilon"), "wall_budget_max_h": 1.5},
                  "fixed_dt": {"keys": (FIXED_DT_KEY, "restart_price", "child_cap_gib", "solver_library", "end_time_s"), "wall_budget_max_h": FIXED_DT_WARMUP_WALL_MAX_H},      # solver_library and end_time_s: the warm-up's (fixed_dt_refusal; S41 Stage 0)
-                 "continuation": {"keys": ("end_time_s", "write_interval_s"), "wall_budget_max_h": 11.0},      # S41 W86_S41C: continuation_refusal holds it (it is no probe)
+                 "continuation": {"keys": ("end_time_s", "write_interval_s"), "wall_budget_max_h": 11.0},      # S41 W86_S41C: continuation_refusal holds it (it is no probe); W86_TC adds solver_library s37 there
                  "adaptive_dt": {"keys": (FIXED_DT_KEY, "restart_price", "child_cap_gib", "solver_library"), "wall_budget_max_h": ADAPTIVE_DT_WALL_MAX_H},      # the last two are output-pricing keys, not physics: the series' 3.0 GiB child cap applies
                  # probe_arm (BATCH 96, design research/designs/2026-11-24-probe-late-slide.md rev. 1 + rev. 1a section 1-2, 7, 8): a tarball restart of the production child MCA_TT_S36_R18's write 1370 (D, run 20261120-205849) that differs from it in AT MOST ONE
                  # arm key (tau_v_s x2.00, tear_indicator_min 0.5, solver_library s36) and in the extra movie fields it writes (movie_extra_fields); restart_state_release "s34" is REQUIRED (D's log carries the S34 markers). One measuring child at a time: the keys are read by
@@ -2287,9 +2287,14 @@ def continuation_refusal(child: dict, series: dict, by_id: dict) -> None:
         raise ValueError(f"{cid}: its source {src_id}'s end_time_s {se!r} must lie within one max_delta_t_s {dtm!r} after a whole number of its write_interval_s {sw!r}: otherwise its last scheduled write is not at its end and there is nothing to continue")
     if not et > se:
         raise ValueError(f"{cid}: end_time_s {et!r} must be later than its source's {se!r} (nothing to run)")
-    diff = sorted(k for k in set(child) | set(src) if k not in CONTINUATION_FREE and not k.startswith("_") and child.get(k, _MISSING) != src.get(k, _MISSING))
+    # S41 probe W86_TC (design 2026-11-28-S41-rest-probe-W86_TC.md sec. 2): a continuation may run TODAY's solver on its source's state, i.e. name solver_library in GATE_LIBRARIES while its source runs the live build.
+    # The key picks the binary (child.env), not the physics: no dictionary reads it. Any other library, or a source that names one itself, stays under the equality rule below.
+    lib = child.get("solver_library", _MISSING)
+    if lib is not _MISSING and (lib not in GATE_LIBRARIES or "solver_library" in src):
+        raise ValueError(f"{cid}: a continuation may name solver_library only in {list(GATE_LIBRARIES)} and only when its source {src_id} names none (today's solver on the source's state); got {lib!r}, source {src.get('solver_library', 'none')!r}")
+    diff = sorted(k for k in set(child) | set(src) if k not in CONTINUATION_FREE and (k != "solver_library" or lib is _MISSING) and not k.startswith("_") and child.get(k, _MISSING) != src.get(k, _MISSING))
     if diff:
-        raise ValueError(f"{cid}: differs from its source {src_id} in {diff}; a continuation carries the source's physics unchanged (free: {sorted(CONTINUATION_FREE - {'child_id'})} and underscore notes)")
+        raise ValueError(f"{cid}: differs from its source {src_id} in {diff}; a continuation carries the source's physics unchanged (free: {sorted(CONTINUATION_FREE - {'child_id'})}, solver_library as above, and underscore notes)")
 
 
 def adaptive_dt_refusal(child: dict, series: dict, by_id: dict) -> None:
@@ -3796,7 +3801,7 @@ def y_wide_child_refusal(child: dict, series: dict) -> None:
     reader = is_fixed_dt_reader(child)      # a fixed_dt reading child: a sibling restart with a full write every step (fixed_dt_refusal has already held its keys)
     for key in ("wall_shear_rate_1_s", "mean_velocity_m_s", "frame_interval_s", "frame_fields", "s26_smoke_arm", S26_CHECK_KEY, S26_INJECT_KEY,
                 "write_every_step", "restart_from_child", "restart_index", "solver_library"):
-        if key in child and not (reader and key in FIXED_DT_READER_OWN_KEYS) and not (key == "solver_library" and child[key] in ADAPTIVE_DT_LIBRARIES + GATE_LIBRARIES and "stop_after_step" in child and not reader):
+        if key in child and not (reader and key in FIXED_DT_READER_OWN_KEYS) and not (key == "solver_library" and child[key] in ADAPTIVE_DT_LIBRARIES + GATE_LIBRARIES and "stop_after_step" in child and not reader) and not (key == "solver_library" and child[key] in GATE_LIBRARIES and child.get(RESTART_KIND_KEY) == CONTINUATION_KIND):
             raise ValueError(f"{cid}: {key} is not a wide-series key (the drive is the child's inlet_pressure_m2_s2, the schedule is its write_schedule; the live S26.1 build runs it); "
                              f"here it would be silently inert or would override the pre-registration")
     p_in = child.get("inlet_pressure_m2_s2")

@@ -3,6 +3,25 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 91f8895c (2026-11-28): the held-clot rest state on the previous time-step rule (BATCH 99 launch 4)
+
+### Cases and tools
+
+- **BATCH 99, launch 4 (W86_TC).** The held-clot case is restarted from its
+  0.0215 s state, written on the two-part transient bound, on the solver of
+  release ce33af99 (the previous bound, built from its tag as a reference
+  library), and runs to 0.0484 s. It differs from launch 3 (W86_S41C) only
+  in the time-step rule. In launch 3 the resting clot tore slightly at the
+  fork and slid into a daughter branch; this case shows whether the rule or
+  the state at 0.0215 s causes that. Until it returns, results at rest from
+  the two-part bound should not be used.
+- A case may now name a solver library together with a continuation
+  restart. A source that names a library of its own is refused.
+- Launch 3 may be repeated unchanged as a replica.
+- Five returned cases (the four fixed-step restarts of launch 1 and the
+  original held-clot case) moved to the archive file. The checks follow the
+  new active set.
+
 ## Release 3a27cc47 (2026-11-27): a two-part transient time-step bound; a fixed-step measurement of the previous bound (BATCH 99)
 
 ### Solver
