@@ -3,6 +3,45 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release ee1bbf98 (2026-11-28): the transient time-step bound returns to its single-part form; the held-clot case repeated at half the step tolerance (BATCH 100)
+
+### Solver
+
+- The two-part transient time-step bound of release 3a27cc47 is withdrawn.
+  The solver source is that of release 139dcb52 again, byte for byte: the
+  transient bound (S26.1) has its earlier single-part form, the three extra
+  keys of the time-step log line are gone, and the peak speed is no longer
+  written into the restart state. A state written by release 3a27cc47 or
+  91f8895c still restarts; its extra key is ignored.
+- Why. BATCH 99 launch 4 showed that the rule used after 0.0215 s does not
+  decide the outcome at rest: from the same state both rules gave the same
+  slide. The two-part bound did change the step sequence during the clot's
+  arrival, by about 1 %, and in the held-clot case that was enough to turn a
+  near-hold at the fork into a slide into a daughter branch. It was also not
+  needed: the single-part bound does not stall on this case (launch 1).
+- The release build now checks the sha256 of the three source files that
+  carry the time-step rule against the source of release 139dcb52, and
+  fails if one of them differs.
+
+### Cases and tools
+
+- **BATCH 100.** The held-clot case is repeated from the same seed with half
+  the step tolerance (`beAccuracyEpsilon` 0.005; the three accuracy bounds
+  of the time step scale with it). Launch 1 (W86_H) runs to 0.0215 s and
+  launch 2 (W86_HC) continues it to 0.0484 s. The pair shows whether a finer
+  step gives the near-hold or the slide. Until it returns, the held-clot
+  result is borderline: a 1 % change of the step sequence changes it.
+- The pair is scored on the first two log rows against the original run's
+  (the build and the tolerance), the step-rule identity on every row, the
+  restart, and the travel of the clot at rest (3.5 um or less and slowing:
+  a hold; 5 um or more and speeding up: a slide).
+- The assessor checks the transient bound's identity in its single-part
+  form again.
+- The clot-against-gate rule of the generator lets a clot case differ from
+  its gate in the step tolerance, and in nothing else.
+- The three BATCH 99 cases that ran on the two-part bound moved to the
+  archive file. The checks follow the new active set.
+
 ## Release 91f8895c (2026-11-28): the held-clot rest state on the previous time-step rule (BATCH 99 launch 4)
 
 ### Cases and tools

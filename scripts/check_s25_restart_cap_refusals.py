@@ -238,7 +238,7 @@ PROPS = [
     ("store and restore name the state table's keys", P_c_restore,
      rep("C", '    d.set("s23OutfluxInt", s23OutfluxInt_);\n', '')),
     ("the state table names every stored key (s261TransientRate)", P_c_restore,
-     rep("C", '        "s261TransientRate",\n', '')),      # one line: S41 put s41TransientDPeak and its comment after it (report 07b)
+     rep("C", '        "s261TransientRate",\n        "s23ContentV0",', '        "s23ContentV0",')),
     ("pending contents re-derived only when not read", P_c_pending,
      rep("C", "if (!pendingContentsRead)\n            {\n                fibreReleaseKernel::fibre(nA, lI[celli], B);", "if (true)\n            {\n                fibreReleaseKernel::fibre(nA, lI[celli], B);")),
     ("e seed: q*(w-1) when no e file, Wp := q + e", P_c_e_seed,
@@ -262,9 +262,9 @@ def files():
 
 def cases_mut(f):
     j = json.loads(f["J"])
-    for ch in j["children"]:
-        if (ch.get("child_id") or ch.get("id")) == "W86_S41":
-            ch.pop("time_scale")
+    hit = [ch for ch in j["children"] if (ch.get("child_id") or ch.get("id")) == "W86_H"]      # the active W86 child (W86_S41 retired at the S41 revert)
+    assert len(hit) == 1, "no W86_H child to plant the negative on"
+    hit[0].pop("time_scale")
     return {**f, "J": json.dumps(j)}
 
 

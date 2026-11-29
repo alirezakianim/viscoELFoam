@@ -418,46 +418,6 @@ int main()
         std::printf("RESTART_TRANSIENT_RATE %.17g %a\n", rate, rate);
     }
     {
-        // S41 (design 2026-11-27-S41 rev. 2.1, section 7): transientRateTwoPart
-        double r2 = -1;
-        // Num = 0: inactive, rate exactly 0, nothing divided (D, DPeak, dt 0: a division traps under S26_FE_TRAPS)
-        int st = dtBoundKernel::transientRateTwoPart(0.0, 0.0, 0.0, 0.0, 0.0, r2);
-        expect("S41 Num 0, D 0, DPeak 0, dt 0: ok, rate exactly 0", st == dtBoundKernel::transientOk && r2 == 0, r2, 0);
-        // refusals with Num > 0, before any division
-        expect("S41 Num > 0, D 0: refused (status 5)",
-               dtBoundKernel::transientRateTwoPart(1.0, 0.5, 0.0, 1.0, 1e-6, r2) == dtBoundKernel::transientBadDenominator && r2 == 0);
-        expect("S41 Num > 0, DPeak < D: refused (status 5)",
-               dtBoundKernel::transientRateTwoPart(1.0, 0.5, 2.0, 1.0, 1e-6, r2) == dtBoundKernel::transientBadDenominator && r2 == 0);
-        expect("S41 Num > 0, dt 0: refused (status 5)",
-               dtBoundKernel::transientRateTwoPart(1.0, 0.5, 1.0, 1.0, 0.0, r2) == dtBoundKernel::transientBadDenominator && r2 == 0);
-        // DPeak = D: today's rate bitwise; F2 <= Num, DPeak >= D: rate <= today's (1e4 random inputs each)
-        std::srand(41);
-        int notBitwise = 0, above = 0, bad = 0;
-        for (int k = 0; k < 10000; ++k)
-        {
-            const double nn = std::rand()/double(RAND_MAX), no = std::rand()/double(RAND_MAX), nu = 2.0*std::rand()/double(RAND_MAX);
-            const double num = (nn + no)*(1e-6 + std::rand()/double(RAND_MAX));
-            const double f2 = num*(std::rand()/double(RAND_MAX));
-            const double dtn = 1e-7 + 1e-4*std::rand()/double(RAND_MAX);
-            double r, d, rs = -1, rp = -1;
-            if (dtBoundKernel::transientRate(num, nn, no, nu, dtn, r, d) != 0 || !(d > 0)) { ++bad; continue; }
-            const double dPeak = d*(1.0 + 1e3*std::rand()/double(RAND_MAX));
-            if (dtBoundKernel::transientRateTwoPart(num, f2, d, d, dtn, rs) != 0
-             || dtBoundKernel::transientRateTwoPart(num, f2, d, dPeak, dtn, rp) != 0) { ++bad; continue; }
-            if (rs != r) { ++notBitwise; }
-            if (rp > r) { ++above; }
-        }
-        expect("S41 DPeak = D: rate == today's num/(D dt) bitwise on 1e4 random inputs (mismatches)", bad == 0 && notBitwise == 0, notBitwise, bad);
-        expect("S41 F2 <= Num, DPeak >= D: rate <= today's on 1e4 random inputs (rows above)", bad == 0 && above == 0, above, bad);
-        // W86 row 800 (design section 7): r = max(2.273e-4, 3.274e-3)/dt, the coherent term binds
-        const double nW = 1.3712e-13, dW = 2.7558e-11, fW = 9.0218e-14, dtW = 4.8610e-5, pW = 6.0334e-10;
-        st = dtBoundKernel::transientRateTwoPart(nW, fW, dW, pW, dtW, r2);
-        expect("S41 W86 row 800: Num/DPeak = 2.273e-4", rel(nW/pW, 2.273e-4, 5e-4), nW/pW, 2.273e-4);
-        expect("S41 W86 row 800: F2/D = 3.274e-3", rel(fW/dW, 3.274e-3, 5e-4), fW/dW, 3.274e-3);
-        expect("S41 W86 row 800: rate = max(2.273e-4, 3.274e-3)/dt = 3.274e-3/dt",
-               st == dtBoundKernel::transientOk && rel(r2*dtW, 3.274e-3, 5e-4) && r2 == std::fmax(nW/pW, fW/dW)/dtW, r2*dtW, 3.274e-3);
-    }
-    {
         // F2 = the exact root: E(dt)^2 = sum w (dt sigma)^2/sum w, dt = eps/sigma_w
         std::srand(2612);
         const int n = 500;

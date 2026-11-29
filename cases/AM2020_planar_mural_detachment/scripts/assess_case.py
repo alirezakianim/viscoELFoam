@@ -3907,7 +3907,6 @@ S26_BINDERS = ("fluidCo", "elastic", "be", "beAccuracy", "transient", "transport
                "writeAlign")
 S26_OF_RAISE_SUP = 1.01      # OpenFOAM-13 Time.C L88 label(nSteps + 0.99): dt'/dt < 1 + (1 - 0.99)
 S261_REL = 1e-9              # S26.1 identities on 17-digit lines
-S41_REL = 1e-12              # S41 G41-1 (design 2026-11-27-S41 rev. 2.1): the two-part rate identity "beyond 1e-12" FAILs
 S261_SHARE_KEYS = (("beAccShare0", "beAccShare1", "beAccShare2"), ("transportShare0", "transportShare1", "transportShare2"))
 S26_EPS_DEFAULT = 1e-2
 S26_DT_REL_TOL = 1e-5        # the printed precision of PHASE_CLOT_DT (Foam's default 6 significant digits rounds by <= 5e-7)
@@ -3939,11 +3938,9 @@ def s26_growth_window(vals: list, n: int = S26_GROWTH_STEPS):
 S26_GREAT = 2.0 ** 52
 
 
-def s261_identity_defects(r: dict, eps, num, prev: dict | None = None) -> list:
+def s261_identity_defects(r: dict, eps, num) -> list:
     """S26.1 (solver-engineer 09): the transient (F1) and transport (F3) bounds of one PHASE_CLOT_DT record against their own logged
-    inputs. The transient inputs are those of the step that produced the lagged rate; after a restore they print `none`.
-    S41 (design 2026-11-27-S41 rev. 2.1 section 4): a record with transientDPeak is checked against the two-part rate (prev = the
-    previous PHASE_CLOT_DT record, for DPeak non-decreasing); without it (an S40-or-older log), against today's identity."""
+    inputs. The transient inputs are those of the step that produced the lagged rate; after a restore they print `none`."""
     bad = []
     if eps is None:
         return ["no eps to check the S26.1 identities against"]
@@ -3955,18 +3952,9 @@ def s261_identity_defects(r: dict, eps, num, prev: dict | None = None) -> list:
         bad.append("dtTransient active while transientRate is 0")
     elif rate > 0 and abs(dtt * rate / (2.0 * epsc1) - 1.0) > S261_REL:
         bad.append("dtTransient != 2 eps_C1/transientRate")
-    if "transientDPeak" in r:
-        # S41: DPeak is always a number and never falls row to row (a restore keeps it exactly)
-        dp = num(r.get("transientDPeak"))
-        dp_prev = num(prev.get("transientDPeak")) if prev is not None else None
-        if dp is None or dp < 0:
-            bad.append("transientDPeak not a number >= 0")
-        elif dp_prev is not None and dp < dp_prev:
-            bad.append("transientDPeak decreased from the previous row")
     keys = ("transientNum", "transientD", "transientVsNorm", "transientVsOldNorm", "transientUNorm", "transientDt")
     if all(r.get(k) == "none" for k in keys):
-        if "transientDPeak" in r and not (r.get("transientCoh") == "none" and r.get("transientRateF0") == "none"):
-            bad.append("transientCoh/transientRateF0 not `none` with the transient inputs `none`")
+        pass
     else:
         nm, dd, vn, vo, vu, dtn = (num(r.get(k)) for k in keys)
         if None in (nm, dd, vn, vo, vu, dtn):
@@ -3976,32 +3964,11 @@ def s261_identity_defects(r: dict, eps, num, prev: dict | None = None) -> list:
                 bad.append("transientD != max(transientVsNorm, transientVsOldNorm, transientUNorm)")
             if nm > (vn + vo) * (1.0 + S261_REL):
                 bad.append("transientNum > transientVsNorm + transientVsOldNorm (the triangle the guard rests on)")
-            if rate is not None and "transientDPeak" not in r:
-                # an S40-or-older log: today's identity
+            if rate is not None:
                 if nm == 0 and rate != 0:
                     bad.append("transientRate > 0 with transientNum 0")
                 elif nm > 0 and not (dd > 0 and dtn > 0 and abs(rate * dd * dtn / nm - 1.0) <= S261_REL):
                     bad.append("transientRate != transientNum/(transientD transientDt)")
-            elif rate is not None:
-                # S41 (design 2026-11-27-S41 rev. 2.1 sections 3-4, G41-1): rate = max(Num/DPeak, Coh/D)/Dt, Coh = S37's transientF2,
-                # transientRateF0 = today's Num/(D Dt)
-                dp, co, f0, f2 = (num(r.get(k)) for k in ("transientDPeak", "transientCoh", "transientRateF0", "transientF2"))
-                if None in (dp, co, f0):
-                    bad.append("transientDPeak/transientCoh/transientRateF0 not numbers")
-                else:
-                    if dp < dd:
-                        bad.append("transientDPeak < transientD (DPeak is the running max of D)")
-                    if co > nm * (1.0 + S261_REL):
-                        bad.append("transientCoh > transientNum (Cauchy-Schwarz)")
-                    if f2 is not None and co != f2:
-                        bad.append("transientCoh != transientF2 (the same sums, bitwise)")
-                    if nm == 0 and (rate != 0 or f0 != 0):
-                        bad.append("transientRate or transientRateF0 > 0 with transientNum 0")
-                    elif nm > 0 and not (dd > 0 and dtn > 0 and dp >= dd
-                                         and abs(rate * dtn / max(nm / dp, co / dd) - 1.0) <= S41_REL
-                                         and abs(f0 * dd * dtn / nm - 1.0) <= S261_REL):
-                        bad.append("transientRate != max(transientNum/transientDPeak, transientCoh/transientD)/transientDt "
-                                   "or transientRateF0 != transientNum/(transientD transientDt)")
     ra, dtr = num(r.get("transportRate")), num(r.get("dtTransport"))
     if ra is None or dtr is None or ra < 0:
         bad.append("transportRate/dtTransport not numbers")
@@ -4648,7 +4615,6 @@ def s26_report(text: str, spec: dict) -> dict:
                 above.append((r.get("step"), d, min(lims), "above min(applied) x 1.01"))
         # every logged bound is consistent with its own inputs (the solver forms these; a mismatch is a wiring defect)
         eps_log = num((out["config"] or {}).get("beAccuracyEpsilon")) if out["config"] else want_eps
-        prev_s41 = None     # S41: the previous transient record, for DPeak non-decreasing
         for r in dt:
             br, db = num(r.get("beRateMax")), num(r.get("dtBe"))
             if br is not None and br > 0 and (num(r.get("beRateCell")) is None or num(r.get("beRateCell")) < 0
@@ -4668,8 +4634,7 @@ def s26_report(text: str, spec: dict) -> dict:
                 if cell is None or cell < 0 or den is None or not den > 0 or abs(da * den / (2.0 * eps_log) - 1.0) > 1e-4:
                     above.append((r.get("step"), "dtBeAcc/beAccTwoSigma/beAccRTau/beAccCell inconsistent"))
             if "dtTransient" in r:
-                above += [(r.get("step"), w) for w in s261_identity_defects(r, eps_log, num, prev_s41)]
-                prev_s41 = r
+                above += [(r.get("step"), w) for w in s261_identity_defects(r, eps_log, num)]
         out["dt_above_applied"] = above[:20]
         out["dt_above_applied_count"] = len(above)
         out["gates"]["S26-DT"] = "FAIL" if above else "PASS"

@@ -2597,11 +2597,6 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     s261TransientVsOldNorm_ = 0;
     s261TransientUNorm_ = 0;
     s261TransientDt_ = 0;
-    // S41 (design 2026-11-27-S41 rev. 2.1, section 3): DPeak cold seed 0
-    // (restored by restoreRestartState()); F2 and today's rate log-only.
-    s41TransientDPeak_ = 0;
-    s41TransientF2_ = 0;
-    s41TransientRateF0_ = 0;
     // S37 (design 2026-11-21 rev. 2, section 7): the block's ramp weights
     // and the DT-line instruments, log-only and not persisted (`none` until
     // updateTransientRate() has run; transientF7 needs a previous dVs).
@@ -5118,7 +5113,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::skeletonStressWeight() const
 
 // The signature opens on the definition line so that source scans that
 // attribute a line to its function by the definition line
-// (check_phase_indicator_basis.py) attribute this one's indicator read here.
+// (check_content_consumer_map.py) attribute this one's indicator read here.
 void Foam::solvers::phaseClotAxisymmetricFluid::recordStressWeight(
     const scalarField& wUsed,
     const label site
@@ -14192,20 +14187,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::prePredictor()
                     << " transientNum2Ramp=none transientNum2S1=none"
                     << " nRampCells=none";
             }
-            // S41 (design 2026-11-27-S41 rev. 2.1, section 4), appended
-            // LAST: the running peak DPeak the rate divided Num by (always a
-            // number: cold seed 0, restored with the rate), the coherent
-            // change F2 and today's Num/(D dt) (`none` with the inputs).
-            Info<< " transientDPeak=" << s41TransientDPeak_;
-            if (s261TransientInputsKnown_)
-            {
-                Info<< " transientCoh=" << s41TransientF2_
-                    << " transientRateF0=" << s41TransientRateF0_;
-            }
-            else
-            {
-                Info<< " transientCoh=none transientRateF0=none";
-            }
             Info<< endl;
         }
 
@@ -19659,10 +19640,6 @@ namespace
         // none with s26ElasticRate. An S26 state lacks it and is refused, so
         // an S26 restart needs a cold start.
         "s261TransientRate",
-        // S41 (design 2026-11-27-S41 rev. 2.1, section 6): the running peak
-        // of D the two-part rate divides Num by. An S40-or-older state lacks
-        // it and is refused, so a restart across S41 needs a cold start.
-        "s41TransientDPeak",
         "s23ContentV0",
         "s23ContentResInt",
         "s23OutfluxInt"
@@ -19692,7 +19669,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::storeRestartState()
     d.set("explicitDiffusionRate", explicitDiffusionRate_);
     d.set("s26ElasticRate", s26ElasticRate_);
     d.set("s261TransientRate", s261TransientRate_);
-    d.set("s41TransientDPeak", s41TransientDPeak_);
     d.set("s23ContentV0", s23ContentV0_);
     d.set("s23ContentResInt", s23ContentResInt_);
     d.set("s23OutfluxInt", s23OutfluxInt_);
@@ -19745,7 +19721,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::restoreRestartState()
     explicitDiffusionRate_ = d.lookup<scalar>("explicitDiffusionRate");
     s26ElasticRate_ = d.lookup<scalar>("s26ElasticRate");
     s261TransientRate_ = d.lookup<scalar>("s261TransientRate");
-    s41TransientDPeak_ = d.lookup<scalar>("s41TransientDPeak");
     s23ContentV0_ = d.lookup<scalar>("s23ContentV0");
     s23ContentResInt_ = d.lookup<scalar>("s23ContentResInt");
     s23OutfluxInt_ = d.lookup<scalar>("s23OutfluxInt");
@@ -19765,7 +19740,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::restoreRestartState()
         << " explicitDiffusionRate=" << explicitDiffusionRate_
         << " s26ElasticRate=" << s26ElasticRate_
         << " s261TransientRate=" << s261TransientRate_
-        << " s41TransientDPeak=" << s41TransientDPeak_
         << " s23ContentV0=" << s23ContentV0_
         << " s17SecondDiffSteps=" << s17SecondDiffSteps_
         << endl;
@@ -19858,8 +19832,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::updateTransientRate()
     // (log-only; a rate restored from uniform/phaseClotState has none)
     scalar diffTermMaxS27 = 0;
     label diffCellS27 = -1;
-    scalar sumWS41 = 0;
-    vector sumWdS41 = Zero;
     forAll(vsNewT, celli)
     {
         const scalar wT = (thCT[celli] + thHT[celli])*volT[celli];
@@ -19873,17 +19845,11 @@ void Foam::solvers::phaseClotAxisymmetricFluid::updateTransientRate()
         sumNewT += wT*magSqr(vsNewT[celli]);
         sumOldT += wT*magSqr(vsOldT[celli]);
         sumUT += wT*magSqr(uT[celli]);
-        // S41: sum w and sum w dVs, S37's expressions (transientF2 bitwise)
-        const vector dVsS41 = vsNewT[celli] - vsOldT[celli];
-        sumWS41 += wT;
-        sumWdS41 += wT*dVsS41;
     }
     reduce(sumDiffT, sumOp<scalar>());
     reduce(sumNewT, sumOp<scalar>());
     reduce(sumOldT, sumOp<scalar>());
     reduce(sumUT, sumOp<scalar>());
-    reduce(sumWS41, sumOp<scalar>());
-    reduce(sumWdS41, sumOp<vector>());
     s261TransientNum_ = std::sqrt(sumDiffT);
     s261TransientVsNorm_ = std::sqrt(sumNewT);
     s261TransientVsOldNorm_ = std::sqrt(sumOldT);
@@ -19906,31 +19872,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::updateTransientRate()
             << "(design 2026-10-18-S26.1 F1)." << exit(FatalError);
     }
     s261TransientD_ = denT;
-    // S41 (design 2026-11-27-S41 rev. 2.1, section 3): the two-part rate
-    // max(Num/DPeak, F2/D)/dt, DPeak = the running max of D; today's rateT
-    // is kept for the log only. F2 divides only where sum w > 0, as S37's.
-    s41TransientDPeak_ = max(s41TransientDPeak_, denT);
-    s41TransientF2_ =
-        sumWS41 > 0 ? mag(sumWdS41)/std::sqrt(sumWS41) : scalar(0);
-    s41TransientRateF0_ = rateT;
-    double rateS41 = 0;
-    const int stS41 = dtBoundKernel::transientRateTwoPart
-    (
-        s261TransientNum_, s41TransientF2_, denT, s41TransientDPeak_,
-        s261TransientDt_, rateS41
-    );
-    if (stS41 != dtBoundKernel::transientOk)
-    {
-        FatalErrorInFunction
-            << "S41 transient bound: Num = " << s261TransientNum_
-            << " > 0 while D = " << denT << ", the running peak DPeak = "
-            << s41TransientDPeak_ << " (DPeak >= D > 0 required) or dt = "
-            << s261TransientDt_ << " is not as required at t = "
-            << runTime.name() << ": DPeak is the running max of D, so this "
-            << "is a defect (design 2026-11-27-S41 section 3)."
-            << exit(FatalError);
-    }
-    s261TransientRate_ = rateS41;
+    s261TransientRate_ = rateT;
     s261TransientInputsKnown_ = true;
     s27TransientCell_ = diffCellS27;
 
