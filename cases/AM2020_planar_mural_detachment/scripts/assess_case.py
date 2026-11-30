@@ -1294,32 +1294,46 @@ S36_LAPLACIAN = "GaussLinearUncorrected"    # the only value an S36 build echoes
 S36_TAU_FLOOR = 8 * 2.220446049250313e-16    # tau_P >= 8 eps (skeletonLawKernel::hcGateTolerance): a count >= 1 needs an excess above it
 
 
-def s34_damage_energy(lc: float, law: str, coeffs: dict | None) -> float:
-    """w_c per unit G, computed here and not by the solver's formula: the isochoric energy at the incompressible uniaxial state of the rupture stretch, stretches (lc, lc^-1/2, lc^-1/2).
-    shipped (neo-Hookean): 0.5 (lc^2 + 2/lc - 3). valanisLandelTrilinear: sum_i w(l_i), w(l) = int_1^l tauHat(x)/x dx by composite Simpson on each segment of tauHat (the solver uses the closed form)."""
-    if law != "valanisLandelTrilinear":
-        return 0.5 * (lc * lc + 2.0 / lc - 3.0)
+def lt_table(coeffs: dict) -> tuple:
+    """(hi, ((A, B, C) x 5)) of skeletonLawKernel::makeLaw, tauHat = A + B l + C l^2 on segment k = #breaks at or below l. S42 (design 2026-11-29-S42 section 4): with
+    skeletonLawCoeffs D2t absent (makeLaw's sentinel D2t == 0) the tensile set is the compressive one (the odd extension); with E2t D1t D2t the tensile blend and slope are theirs."""
     e1, e2, d1, d2 = 2.0, 2.0 * coeffs["E2"] / coeffs["E1"], coeffs["D1"], coeffs["D2"]
     pq = (e2 - e1) / (2.0 * (d2 - d1))
     qq = e1 - 2.0 * d1 * pq
     rq = e1 * d1 - qq * d1 - pq * d1 * d1
     gd2 = pq * d2 * d2 + qq * d2 + rq
-    hi = (1.0 - d2, 1.0 - d1, 1.0 + d1, 1.0 + d2)
+    e2t, d1t, d2t = (2.0 * coeffs["E2t"] / coeffs["E1"], coeffs["D1t"], coeffs["D2t"]) if coeffs.get("D2t", 0) != 0 else (e2, d1, d2)
+    pt = (e2t - e1) / (2.0 * (d2t - d1t))
+    qt = e1 - 2.0 * d1t * pt
+    rt = e1 * d1t - qt * d1t - pt * d1t * d1t
+    gt = pt * d2t * d2t + qt * d2t + rt
+    hi = (1.0 - d2, 1.0 - d1, 1.0 + d1t, 1.0 + d2t)
     abc = ((-e2 * (1.0 - d2) - gd2, e2, 0.0), (-(pq + qq + rq), 2.0 * pq + qq, -pq), (-e1, e1, 0.0),
-           (pq - qq + rq, qq - 2.0 * pq, pq), (gd2 - e2 * (1.0 + d2), e2, 0.0))
+           (pt - qt + rt, qt - 2.0 * pt, pt), (gt - e2t * (1.0 + d2t), e2t, 0.0))
+    return hi, abc
 
-    def w(l):
-        a, b = min(l, 1.0), max(l, 1.0)
-        cuts = [a] + [x for x in hi if a < x < b] + [b]
-        acc = 0.0
-        for x0, x1 in zip(cuts, cuts[1:]):
-            A, B, C = abc[sum(x <= 0.5 * (x0 + x1) for x in hi)]      # the segment of the piece: k = #breaks at or below it
-            n = 2000
-            h = (x1 - x0) / n
-            f = lambda x: (A + B * x + C * x * x) / x
-            acc += h / 3.0 * (f(x0) + f(x1) + sum((4.0 if i % 2 else 2.0) * f(x0 + i * h) for i in range(1, n)))
-        return acc if l >= 1.0 else -acc
-    return w(lc) + 2.0 * w(lc ** -0.5)
+
+def lt_w(hi: tuple, abc: tuple, l: float) -> float:
+    """w(l) = int_1^l tauHat(x)/x dx by composite Simpson on each segment of tauHat (the solver uses the closed form)."""
+    a, b = min(l, 1.0), max(l, 1.0)
+    cuts = [a] + [x for x in hi if a < x < b] + [b]
+    acc = 0.0
+    for x0, x1 in zip(cuts, cuts[1:]):
+        A, B, C = abc[sum(x <= 0.5 * (x0 + x1) for x in hi)]      # the segment of the piece: k = #breaks at or below it
+        n = 2000
+        h = (x1 - x0) / n
+        f = lambda x: (A + B * x + C * x * x) / x
+        acc += h / 3.0 * (f(x0) + f(x1) + sum((4.0 if i % 2 else 2.0) * f(x0 + i * h) for i in range(1, n)))
+    return acc if l >= 1.0 else -acc
+
+
+def s34_damage_energy(lc: float, law: str, coeffs: dict | None) -> float:
+    """w_c per unit G, computed here and not by the solver's formula: the isochoric energy at the incompressible uniaxial state of the rupture stretch, stretches (lc, lc^-1/2, lc^-1/2).
+    shipped (neo-Hookean): 0.5 (lc^2 + 2/lc - 3). valanisLandelTrilinear: sum_i w(l_i), w(l) = int_1^l tauHat(x)/x dx by composite Simpson on each segment of tauHat (lt_table, lt_w)."""
+    if law != "valanisLandelTrilinear":
+        return 0.5 * (lc * lc + 2.0 / lc - 3.0)
+    hi, abc = lt_table(coeffs)
+    return lt_w(hi, abc, lc) + 2.0 * lt_w(hi, abc, lc ** -0.5)
 
 
 def s34_dictionary(case: Path) -> dict:
@@ -1332,6 +1346,55 @@ def s34_dictionary(case: Path) -> dict:
     blk = re.search(r"^\s*skeletonLawCoeffs\s*\{([^}]*)\}", t, re.M)
     return {"lc": float(lc.group(1)) if lc else None, "law": law.group(1) if law else "shipped",
             "coeffs": {k: float(v) for k, v in re.findall(r"(\w+)\s+([-\d.eE+]+)\s*;", blk.group(1))} if blk else None}
+
+
+S42_LT_REL = 1e-9     # PHASE_CLOT_LT_TENSION prints %.17g; the port's polynomials are exact and its Simpson w is good to ~1e-15 there, a wrong branch (LT for C-A: tauHat at 1.3251 0.62 vs 1.54) fails far above it
+S42_LT_L = (0.7, 1.0883, 1.3251, 1.55, 1.80)    # the line's five stretches (design 2026-11-29-S42 section 10; .C S25 config block)
+
+
+def s42_lt_check(text: str, d: dict) -> str | None:
+    """G-S42-LT (design 2026-11-29-S42 sections 10, 12 G2), on a log whose PHASE_CLOT_S25_CONFIG carries ltTension (an S42 build; an older log: None, nothing to read).
+    Every S25 config line: ltTension = asymmetric iff the dictionary's skeletonLawCoeffs holds D2t (odd otherwise; the shipped law is odd), ltE2t ltD1t ltD2t = the
+    dictionary's (0 when absent) to S34_PRINT_REL (default print). Under LT one PHASE_CLOT_LT_TENSION per S25 config line (none under shipped), each with the same ltTension,
+    l0..l4 = S42_LT_L, and tauHat, tauHatPrime, w at each equal to lt_table / lt_w of the dictionary to S42_LT_REL. Returns None (pass) or the failure.
+    A failing run reads: the solver built another law than the dictionary names (the tension set dropped, a key misread, an older kernel)."""
+    cfgs = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S25_CONFIG (.*)$", text, re.M)]
+    if not any("ltTension" in c for c in cfgs):
+        return None
+    lts = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_LT_TENSION (.*)$", text, re.M)]
+    lt = d["law"] == "valanisLandelTrilinear"
+    co = d["coeffs"] or {}
+    want = "asymmetric" if lt and co.get("D2t", 0) != 0 else "odd"
+    for c in cfgs:
+        if c.get("ltTension") != want:
+            return f"PHASE_CLOT_S25_CONFIG ltTension={c.get('ltTension')!r}, the dictionary's law is {want}"
+        for k in ("E2t", "D1t", "D2t"):
+            v, w0 = c.get("lt" + k), (co.get(k, 0.0) if lt else 0.0)
+            try:
+                ok = abs(float(v) - w0) <= S34_PRINT_REL * abs(w0)
+            except (TypeError, ValueError):
+                ok = False
+            if not ok:
+                return f"PHASE_CLOT_S25_CONFIG lt{k}={v!r}, the dictionary's {k} is {w0!r}"
+    if len(lts) != (len(cfgs) if lt else 0):
+        return f"{len(lts)} PHASE_CLOT_LT_TENSION line(s) for {len(cfgs)} PHASE_CLOT_S25_CONFIG line(s) under skeletonLaw {d['law']} (one each under LT, none under shipped)"
+    if not lt:
+        return None
+    hi, abc = lt_table(co)
+    for ln in lts:
+        if ln.get("ltTension") != want:
+            return f"PHASE_CLOT_LT_TENSION ltTension={ln.get('ltTension')!r}, the dictionary's law is {want}"
+        for i, l in enumerate(S42_LT_L):
+            A, B, C = abc[sum(x <= l for x in hi)]
+            exp = {f"l{i}": l, f"tauHat{i}": A + B * l + C * l * l, f"tauHatPrime{i}": B + 2.0 * C * l, f"w{i}": lt_w(hi, abc, l)}
+            for k, e in exp.items():
+                try:
+                    g = float(ln.get(k))
+                except (TypeError, ValueError):
+                    return f"PHASE_CLOT_LT_TENSION {k} is {ln.get(k)!r} (unreadable)"
+                if not (math.isfinite(g) and abs(g - e) <= S42_LT_REL * abs(e)):
+                    return f"PHASE_CLOT_LT_TENSION {k}={g!r}, the dictionary's law gives {e!r} (rel. tol {S42_LT_REL})"
+    return None
 
 
 def s34_report(text: str, case: Path) -> dict:
@@ -1472,9 +1535,12 @@ def s34_report(text: str, case: Path) -> dict:
                  "source_lines": source_lines, "source_max": source_max, "gated": s36, "ok": why_hc is None, "why": why_hc,
                  **({} if s36 else {"why_not_gated": "DECISIONS D2 (docket 20261121-0135): a pre-S36 log (no damageLaplacian): its Laplacian carried the lagged correction; REPORTED"})}
     hc_gated_why = why_hc if s36 else None
-    out["ok"] = why_wc is None and why_t is None and hc_gated_why is None
+    why_lt = s42_lt_check(text, d)
+    out["lt_tension"] = {"ok": why_lt is None, "why": why_lt}
+    out["ok"] = why_wc is None and why_t is None and hc_gated_why is None and why_lt is None
     out["reason"] = None if out["ok"] else "; ".join(
         ([f"G-S34-WC: {why_wc}: the phase field's threshold is not the driver's energy at the rupture stretch (S34 2.3, D5)"] if why_wc else [])
+        + ([f"G-S42-LT: {why_lt}: the solver built another law than the dictionary names (S42 section 10)"] if why_lt else [])
         + ([f"G-S34-TEAR: {why_t}: the tear law fired below its criterion (S34 section 7)"] if why_t else [])
         + ([f"G-S34-HC: {hc_gated_why}: the damage solve broke its maximum principle where Hc = 0 (S36 section 7, D6)"] if hc_gated_why else [])) + ": inadmissible."
     return out

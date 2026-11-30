@@ -760,7 +760,9 @@ def s25_time_scale_refusal(child: dict) -> None:
 # earlier dictionary is byte-identical):
 #   skeleton_law            "shipped" | "valanisLandelTrilinear"          -> skeletonLaw
 #   skeleton_law_coeffs     {"E1_pa","E2_pa","D1","D2","kappa"}, all five  -> skeletonLawCoeffs {E1 E2 D1 D2 kappa}
-#                           (E1, E2 in Pa; D1, D2, kappa dimensionless). Read ONLY under LT.
+#                           (E1, E2 in Pa; D1, D2, kappa dimensionless). Read ONLY under LT. S42 (design 2026-11-29-S42
+#                           sections 7, 9): plus {"E2t_pa","D1t","D2t"}, all three or none -> E2t D1t D2t, the tension branch
+#                           (none: the odd extension, the dictionary byte-identical to before S42).
 #   elastic_courant_modulus "constant" | "tangent"                        -> elasticCourantModulus
 #                           (the solver's default is tangent under LT; the generator WRITES it under LT so the dictionary
 #                           states the wave-CFL modulus; "tangent" under the shipped law is refused: it would move the wave
@@ -774,6 +776,7 @@ def s25_time_scale_refusal(child: dict) -> None:
 S25_LT = "valanisLandelTrilinear"
 S25_SKELETON_LAWS = ("shipped", S25_LT)
 S25_LT_COEFFS = (("E1_pa", "E1"), ("E2_pa", "E2"), ("D1", "D1"), ("D2", "D2"), ("kappa", "kappa"))
+S42_LT_TENSION = (("E2t_pa", "E2t"), ("D1t", "D1t"), ("D2t", "D2t"))
 S25_COURANT_MODULI = ("constant", "tangent")
 S25_LT_CHILD_KEYS = ("skeleton_law", "skeleton_law_coeffs", "elastic_courant_modulus")
 # solver_library pins that predate build 2 (they never read these keys)
@@ -784,10 +787,59 @@ def s25_is_lt(child: dict) -> bool:
     return child.get("skeleton_law", "shipped") == S25_LT
 
 
+def s25_lt_pairs(c: dict) -> tuple:
+    """(controls key, dictionary key) of a skeleton_law_coeffs block: the five, plus S42's three when all three are present."""
+    return S25_LT_COEFFS + (S42_LT_TENSION if all(ck in c for ck, _dk in S42_LT_TENSION) else ())
+
+
 def s25_lt_coeffs(child: dict) -> dict:
-    """The five LT numbers of a CONTROLS entry as floats keyed by the dictionary names (E1 E2 D1 D2 kappa)."""
+    """The LT numbers of a CONTROLS entry as floats keyed by the dictionary names (E1 E2 D1 D2 kappa, and S42's E2t D1t D2t when named)."""
     c = child["skeleton_law_coeffs"]
-    return {dk: float(c[ck]) for ck, dk in S25_LT_COEFFS}
+    return {dk: float(c[ck]) for ck, dk in s25_lt_pairs(c)}
+
+
+def s42_lt_admissibility(k: dict) -> str | None:
+    """S42 section 9 item 3, the solver's skeletonLawKernel::admissibility on the dictionary numbers k (E1 E2 D1 D2 E2t D1t D2t): on l in [0.02, 3], step 1e-3, the
+    first of tauHat' <= 0, l tauHat' - tauHat <= 0, a principal shear-wave c^2 <= 0 at the uniaxial state (l, l^-1/2, l^-1/2), as words; None when admissible."""
+    e1, e2, d1, d2 = 2.0, 2.0 * k["E2"] / k["E1"], k["D1"], k["D2"]
+    e2t, d1t, d2t = 2.0 * k["E2t"] / k["E1"], k["D1t"], k["D2t"]
+    pq = (e2 - e1) / (2.0 * (d2 - d1))
+    qq = e1 - 2.0 * d1 * pq
+    rq = e1 * d1 - qq * d1 - pq * d1 * d1
+    pt = (e2t - e1) / (2.0 * (d2t - d1t))
+    qt = e1 - 2.0 * d1t * pt
+    rt = e1 * d1t - qt * d1t - pt * d1t * d1t
+    gq, gt = pq * d2 * d2 + qq * d2 + rq, pt * d2t * d2t + qt * d2t + rt
+    hi = (1.0 - d2, 1.0 - d1, 1.0 + d1t, 1.0 + d2t)
+    abc = ((-e2 * (1.0 - d2) - gq, e2, 0.0), (-(pq + qq + rq), 2.0 * pq + qq, -pq), (-e1, e1, 0.0),
+           (pt - qt + rt, qt - 2.0 * pt, pt), (gt - e2t * (1.0 + d2t), e2t, 0.0))
+
+    def seg(x):
+        return abc[sum(h <= x for h in hi)]
+
+    def tau(x):
+        a, b, c = seg(x)
+        return a + b * x + c * x * x
+
+    def dd1(a, b):          # tauHat[a, b] (the confluent limit tauHat' at a = b)
+        if a == b:
+            _a, bb, c = seg(a)
+            return bb + 2.0 * c * a
+        return (tau(b) - tau(a)) / (b - a)
+    for n in range(2981):
+        l = 0.02 + 1e-3 * n
+        _a, b, c = seg(l)
+        tp = b + 2.0 * c * l
+        if not tp > 0:
+            return f"tauHat' = {tp!r} <= 0 first at l = {l:.3f}"
+        if not l * tp - tau(l) > 0:
+            return f"l tauHat' - tauHat (= l^2 w'') = {l * tp - tau(l)!r} <= 0 first at l = {l:.3f}"
+        s = (l, l ** -0.5, l ** -0.5)
+        for i in range(3):
+            for j in range(3):
+                if i != j and not dd1(s[i], s[j]) * s[i] * s[i] / (s[i] + s[j]) > 0:
+                    return f"a principal shear-wave c^2 <= 0 at the uniaxial state of l = {l:.3f}"
+    return None
 
 
 def s25_g_pa(child: dict) -> float:
@@ -839,11 +891,13 @@ def s25_skeleton_law_refusal(child: dict, spec: dict) -> None:
                          f"(S25 section 5: no default for any of them).")
     c = child["skeleton_law_coeffs"]
     want = [ck for ck, _dk in S25_LT_COEFFS]
-    if not isinstance(c, dict) or sorted(c) != sorted(want):
+    tens = [ck for ck, _dk in S42_LT_TENSION]
+    if not isinstance(c, dict) or sorted(c) not in (sorted(want), sorted(want + tens)):
         raise ValueError(
-            f"{cid}: skeleton_law_coeffs must hold exactly {', '.join(want)}; got "
-            f"{sorted(c) if isinstance(c, dict) else type(c).__name__} (a missing key is refused; an extra key would be "
-            f"silently inert).")
+            f"{cid}: skeleton_law_coeffs must hold exactly {', '.join(want)}, or those and all three of {', '.join(tens)} "
+            f"(S42 section 9 item 1); got {sorted(c) if isinstance(c, dict) else type(c).__name__} (a missing key is refused; "
+            f"an extra key would be silently inert).")
+    want = [ck for ck, _dk in s25_lt_pairs(c)]
     for ck in want:
         v = c[ck]
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
@@ -859,6 +913,14 @@ def s25_skeleton_law_refusal(child: dict, spec: dict) -> None:
     if not k["kappa"] > 0:
         raise ValueError(f"{cid}: skeleton_law_coeffs kappa {k['kappa']!r} must be > 0: K0 = kappa*E1/2 is the bulk modulus of "
                          f"the pole law, and kappa <= 0 removes or inverts it (generator-side; the solver only needs it finite).")
+    if "D2t" in k:
+        if not (k["E2t"] > 0 and 0 < k["D1t"] < k["D2t"]):
+            raise ValueError(f"{cid}: skeleton_law_coeffs E2t_pa {k['E2t']!r}, D1t {k['D1t']!r}, D2t {k['D2t']!r}: the tension branch needs "
+                             f"E2t_pa > 0 and 0 < D1t < D2t (S42 section 9 item 2; the solver refuses it too).")
+        bad = s42_lt_admissibility(k)
+        if bad:
+            raise ValueError(f"{cid}: skeleton_law_coeffs E2t_pa {k['E2t']!r}, D1t {k['D1t']!r}, D2t {k['D2t']!r}: the law is not admissible: "
+                             f"{bad} (S42 section 9 item 3; the solver refuses it too).")
     phi0 = child.get("skeleton_volume_fraction", 0.01)
     if isinstance(phi0, bool) or not isinstance(phi0, (int, float)) or not math.isfinite(phi0) or not phi0 < 1:
         raise ValueError(f"{cid}: skeleton_volume_fraction {phi0!r} must be < 1 under {S25_LT}: the network pole is 1 there and "
@@ -1049,7 +1111,7 @@ def s25_write_skeleton_law(props: Path, child: dict) -> None:
         add_or_replace_entry(props, "skeletonLaw", child["skeleton_law"])
     if s25_is_lt(child):
         k = s25_lt_coeffs(child)
-        body = "".join(f"    {dk} {k[dk]!r};\n" for _ck, dk in S25_LT_COEFFS)
+        body = "".join(f"    {dk} {k[dk]!r};\n" for _ck, dk in s25_lt_pairs(child["skeleton_law_coeffs"]))
         text = props.read_text()
         props.write_text(text.rstrip("\n") + "\n\nskeletonLawCoeffs\n{\n" + body + "}\n")
     if s25_is_lt(child) or "elastic_courant_modulus" in child:
@@ -1084,11 +1146,11 @@ def s25_skeleton_law_readback(props: Path, child: dict) -> None:
     for k, v in re.findall(r"(?m)^\s*(\w+)\s+([^;\s]+)\s*;", blocks[0]):
         got[k] = v
     k = s25_lt_coeffs(child)
-    for dk in ("E1", "E2", "D1", "D2", "kappa"):
+    for dk in k:
         if dk not in got or float(got[dk]) != k[dk]:
             raise ValueError(f"{cid}: skeletonLawCoeffs {dk} written as {got.get(dk)!r}, the child has {k[dk]!r} (S25 section 5).")
-    if sorted(got) != sorted(dk for _ck, dk in S25_LT_COEFFS):
-        raise ValueError(f"{cid}: skeletonLawCoeffs holds {sorted(got)!r}, not exactly E1 E2 D1 D2 kappa.")
+    if sorted(got) != sorted(k):
+        raise ValueError(f"{cid}: skeletonLawCoeffs holds {sorted(got)!r}, not exactly {' '.join(k)}.")
     for key, value, what in (("G", 0.5 * k["E1"], "E1/2"), ("networkPressureCoeff", k["kappa"], "kappa")):
         w = entries(key)
         if len(w) != 1 or float(w[0]) != value:
@@ -4225,6 +4287,9 @@ Y_MM_ROLES = ("steady", "gate", "lt")
 # The dimensionless clot numbers of the LT law and the rupture stretches (design section 2 rows D1 D2 kappa, lambda_c / damage onset: physics 07 #3 and #4; sources 62 p1765, 54 p6). They
 # are not scaled by the unit map, so they are held here ONCE and every gate / lt child is compared with them.
 Y_MM_DIMENSIONLESS = {"D1": 0.188, "D2": 0.261, "kappa": 0.98}
+# S42 (design 2026-11-29-S42 rev. 2 section 4, option A; DECISIONS D2): the tension branch, pinned only on a child that names all three keys: E2t_pa = e2t x the child's G0_sim
+# (= 3.2628 E1_pa), D1t, D2t dimensionless (report 02, the isochoric joint fit).
+Y_MM_TENSION = {"e2t": 6.5256, "D1t": 0.0883, "D2t": 0.3251}
 # OI-123 (S33 case design 4.1): the two rupture stretches are no longer pinned to 1.55 / 1.30; a gate or lt child holds the SOLVER'S OWN rule (y_mm_rupture_stretch_refusal).
 # A stock SIMPLE iteration prints about twelve 80-100 byte lines; NOT MEASURED (no returned stock-solver run of this case exists): used only to price MM_STEADY's log.
 Y_MM_STEADY_LOG_BYTES_PER_ITERATION = 2000
@@ -4478,6 +4543,10 @@ def y_mm_child_refusal(child: dict, series: dict) -> None:
     _y_mm_close(0.5 * c["E1_pa"], dm["G0_sim_pa"], f"{cid}: G = E1/2 (the solver refuses any other G; {own})")
     for k in ("D1", "D2", "kappa"):
         _y_mm_close(c.get(k), Y_MM_DIMENSIONLESS[k], f"{cid}: skeleton_law_coeffs.{k}")
+    if all(ck in c for ck, _dk in S42_LT_TENSION):
+        _y_mm_close(c["E2t_pa"], Y_MM_TENSION["e2t"] * dm["G0_sim_pa"], f"{cid}: skeleton_law_coeffs.E2t_pa (S42: {Y_MM_TENSION['e2t']} x G0_sim; {own})")
+        for k in ("D1t", "D2t"):
+            _y_mm_close(c[k], Y_MM_TENSION[k], f"{cid}: skeleton_law_coeffs.{k} (S42 option A)")
     y_mm_rupture_stretch_refusal(cid, child.get("network_damage_onset_stretch"), child.get("network_critical_stretch"))
 
 

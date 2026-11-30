@@ -180,7 +180,9 @@ namespace
     // skeletonLawCoeffs {E1 E2 D1 D2 kappa}: read ONLY under LT (under the
     // shipped law nothing new is evaluated, F1). Each value present and
     // finite; E1, E2 > 0; 0 <= D1 < D2 (the segment table's breaks 1 -+ D2,
-    // 1 -+ D1 must be ordered); kappa > 0 (K0 = kappa E1/2).
+    // 1 -+ D1 must be ordered); kappa > 0 (K0 = kappa E1/2). S42 (design
+    // 2026-11-29-S42 sections 7, 9): the tensile set E2t D1t D2t, all three
+    // or none; none leaves D2t = 0, makeLaw's sentinel for the odd extension.
     ::skeletonLawKernel::Coeffs s25SkeletonLawCoeffs
     (
         const Foam::dictionary& props,
@@ -188,7 +190,7 @@ namespace
     )
     {
         using namespace Foam;
-        skeletonLawKernel::Coeffs c = {0, 0, 0, 0, 0};
+        skeletonLawKernel::Coeffs c = {0, 0, 0, 0, 0, 0, 0, 0};
         if (!lt)
         {
             return c;
@@ -260,22 +262,81 @@ namespace
         c.D1 = v[2];
         c.D2 = v[3];
         c.kappa = v[4];
+        const char* const tNames[3] = {"E2t", "D1t", "D2t"};
+        scalar t[3] = {0, 0, 0};
+        label nT = 0;
+        for (label k = 0; k < 3; ++k)
+        {
+            if (d.found(tNames[k]))
+            {
+                t[k] = d.lookup<scalar>(tNames[k]);
+                ++nT;
+            }
+        }
+        if (nT != 0 && nT != 3)
+        {
+            FatalErrorInFunction
+                << "skeletonLawCoeffs E2t D1t D2t: " << nT << " of the "
+                << "three are present; the tension branch needs all three "
+                << "(E2t = " << t[0] << ", D1t = " << t[1] << ", D2t = "
+                << t[2] << " as read, 0 = absent) or none (design "
+                << "2026-11-29-S42 section 9 item 1)." << exit(FatalError);
+        }
+        if
+        (
+            nT == 3
+         && !(
+                 std::isfinite(t[0]) && std::isfinite(t[1])
+              && std::isfinite(t[2]) && t[0] > 0 && t[1] > 0 && t[1] < t[2]
+             )
+        )
+        {
+            FatalErrorInFunction
+                << "skeletonLawCoeffs E2t = " << t[0] << ", D1t = " << t[1]
+                << ", D2t = " << t[2] << ": the tension branch needs all "
+                << "three finite, E2t > 0 and 0 < D1t < D2t (design "
+                << "2026-11-29-S42 section 9 item 2)." << exit(FatalError);
+        }
+        c.E2t = t[0];
+        c.D1t = t[1];
+        c.D2t = t[2];
         return c;
     }
 
     // The tauHat table, built only under LT (makeLaw divides by E1 and by
-    // D2 - D1, both refused above when they are not > 0).
+    // D2 - D1, both refused above when they are not > 0; S42: and by D2t -
+    // D1t, refused above unless > 0). S42 section 9 item 3: a tension branch
+    // is refused unless admissible on l in [0.02, 3].
     ::skeletonLawKernel::Law s25SkeletonLawTable
     (
         const ::skeletonLawKernel::Coeffs& c,
         const bool lt
     )
     {
+        using namespace Foam;
         ::skeletonLawKernel::Law L =
             {{0, 0, 0, 0}, {0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}};
         if (lt)
         {
             L = ::skeletonLawKernel::makeLaw(c);
+        }
+        double lFail = 0;
+        const int bad =
+            (lt && c.D2t != 0) ? ::skeletonLawKernel::admissibility(L, lFail) : 0;
+        if (bad)
+        {
+            const char* const what[3] =
+            {
+                "tauHat' <= 0",
+                "l tauHat' - tauHat (= l^2 w'') <= 0",
+                "a principal shear-wave c^2 <= 0 at the uniaxial state"
+            };
+            FatalErrorInFunction
+                << "skeletonLawCoeffs E2t = " << c.E2t << ", D1t = " << c.D1t
+                << ", D2t = " << c.D2t << ": the law is not admissible: "
+                << what[bad - 1] << " first at l = " << lFail
+                << " (scan l in [0.02, 3], step 1e-3; design 2026-11-29-S42 "
+                << "section 9 item 3)." << exit(FatalError);
         }
         return L;
     }
@@ -3122,7 +3183,33 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         << " ltD1=" << skeletonLawCoeffs_.D1
         << " ltD2=" << skeletonLawCoeffs_.D2
         << " ltKappa=" << skeletonLawCoeffs_.kappa
+        << " ltE2t=" << skeletonLawCoeffs_.E2t
+        << " ltD1t=" << skeletonLawCoeffs_.D1t
+        << " ltD2t=" << skeletonLawCoeffs_.D2t
+        << " ltTension="
+        << (skeletonLawCoeffs_.D2t != 0 ? "asymmetric" : "odd")
         << endl;
+    // S42 (design 2026-11-29-S42 section 10; read by assess_case G-S42-LT):
+    // the built table at five stretches, %.17g, once, under LT only.
+    if (skeletonLawLT_)
+    {
+        const double ls[5] = {0.7, 1.0883, 1.3251, 1.55, 1.80};
+        std::ostringstream os;
+        os.precision(17);
+        os << "PHASE_CLOT_LT_TENSION ltTension="
+           << (skeletonLawCoeffs_.D2t != 0 ? "asymmetric" : "odd");
+        for (int i = 0; i < 5; ++i)
+        {
+            os << " l" << i << "=" << ls[i]
+               << " tauHat" << i << "="
+               << skeletonLawKernel::tauHat(skeletonLawTable_, ls[i])
+               << " tauHatPrime" << i << "="
+               << skeletonLawKernel::tauHatPrime(skeletonLawTable_, ls[i])
+               << " w" << i << "="
+               << skeletonLawKernel::energy1(skeletonLawTable_, ls[i]);
+        }
+        Info<< os.str().c_str() << endl;
+    }
     // S34 B (DECISIONS D5): the phase field's threshold per unit G, w_c, and
     // the uniaxial rupture stretch it stands for (lc, refused above unless
     // > 1); solveDamage drives Dg with max(H - chi G w_c, 0).

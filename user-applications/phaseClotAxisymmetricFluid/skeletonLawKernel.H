@@ -7,8 +7,13 @@
     07 findings 1-4, probes/na07_lt_form.py), translated one to one:
 
     - tauHat(l) = tau(l)/G0, G0 = E1/2, is quadratic in l on 5 segments
-      (E2 linear / blend / E1 toe / blend / E2 linear), the compressive
-      branch the odd extension (C1 at the 4 breaks 1 -+ D2, 1 -+ D1).
+      (E2 linear / blend / E1 toe / blend / E2t linear), C1 at the 4 breaks
+      1 - D2, 1 - D1, 1 + D1t, 1 + D2t. S42 (design 2026-11-29-S42 rev. 2
+      sections 4, 7): with E2t D1t D2t absent (D2t == 0, the sentinel) the
+      tensile branch is the compressive one's odd extension (E2t = E2, D1t =
+      D1, D2t = D2), today's table bit for bit; with all three present the
+      tensile blend and slope are their own (asymmetric Valanis-Landel, C-A),
+      the toe slope 2 shared and the compressive branch unchanged.
     - The stress per unit G0 is M = [c1 dev Vbar + c2 dev bbar]/J, bbar =
       det(be)^(-1/3) be, J = sqrt(det be), with c2 = tauHat[l1,l2,l3] and
       c1 = tauHat[l1,l2] - c2 (l1 + l2) (Newton divided differences, closed
@@ -37,10 +42,13 @@ namespace skeletonLawKernel
 {
 
 //- The dictionary's skeletonLawCoeffs: E1, E2 (Pa), D1, D2 (strain), kappa
-//  (K0/G0; the solver holds it as networkPressureCoeff).
+//  (K0/G0; the solver holds it as networkPressureCoeff); S42: the optional
+//  tensile set E2t (Pa), D1t, D2t, appended so a five-value initialiser keeps
+//  its meaning and leaves them 0 (D2t == 0: the odd extension).
 struct Coeffs
 {
     double E1, E2, D1, D2, kappa;
+    double E2t, D1t, D2t;
 };
 
 //- tauHat = A[k] + B[k] l + C[k] l^2 on segment k; segment k is
@@ -60,17 +68,28 @@ inline Law makeLaw(const Coeffs& c)
     const double rq = e1*c.D1 - qq*c.D1 - pq*c.D1*c.D1;
     const double gD2 = pq*c.D2*c.D2 + qq*c.D2 + rq;
 
+    // S42: the tensile set; D2t == 0 (keys absent) takes the compressive
+    // set's own numbers, so segments 2-4 are today's to the bit.
+    const bool asym = c.D2t != 0;
+    const double D1t = asym ? c.D1t : c.D1;
+    const double D2t = asym ? c.D2t : c.D2;
+    const double e2t = asym ? 2.0*c.E2t/c.E1 : e2;
+    const double pt = asym ? (e2t - e1)/(2.0*(D2t - D1t)) : pq;
+    const double qt = asym ? e1 - 2.0*D1t*pt : qq;
+    const double rt = asym ? e1*D1t - qt*D1t - pt*D1t*D1t : rq;
+    const double gD2t = asym ? pt*D2t*D2t + qt*D2t + rt : gD2;
+
     Law L;
     L.hi[0] = 1.0 - c.D2;
     L.hi[1] = 1.0 - c.D1;
-    L.hi[2] = 1.0 + c.D1;
-    L.hi[3] = 1.0 + c.D2;
+    L.hi[2] = 1.0 + D1t;
+    L.hi[3] = 1.0 + D2t;
 
     L.A[0] = -e2*(1.0 - c.D2) - gD2;  L.B[0] = e2;            L.C[0] = 0.0;
     L.A[1] = -(pq + qq + rq);         L.B[1] = 2.0*pq + qq;   L.C[1] = -pq;
     L.A[2] = -e1;                     L.B[2] = e1;            L.C[2] = 0.0;
-    L.A[3] = pq - qq + rq;            L.B[3] = qq - 2.0*pq;   L.C[3] = pq;
-    L.A[4] = gD2 - e2*(1.0 + c.D2);   L.B[4] = e2;            L.C[4] = 0.0;
+    L.A[3] = pt - qt + rt;            L.B[3] = qt - 2.0*pt;   L.C[3] = pt;
+    L.A[4] = gD2t - e2t*(1.0 + D2t);  L.B[4] = e2t;           L.C[4] = 0.0;
     return L;
 }
 
@@ -338,6 +357,45 @@ inline bool energy
     }
     W = energy1(L, l[0]) + energy1(L, l[1]) + energy1(L, l[2]);
     return true;
+}
+
+//- S42 (design 2026-11-29-S42 section 9 item 3): admissibility on l in
+//  [0.02, 3], step 1e-3. Returns 0, or the first failing quantity with its l:
+//  1 tauHat' <= 0; 2 l tauHat' - tauHat (= l^2 w'') <= 0; 3 a principal
+//  shear-wave c^2 rho/G0 = tauHat[l_i,l_j] l_i^2/(l_i + l_j) (waveTangent's
+//  terms, every i != j) <= 0 at the incompressible uniaxial state (l, l^-1/2,
+//  l^-1/2). A NaN fails (every test is !(x > 0)).
+inline int admissibility(const Law& L, double& lFail)
+{
+    for (int n = 0; n <= 2980; ++n)
+    {
+        const double l = 0.02 + 1e-3*n;
+        lFail = l;
+        if (!(tauHatPrime(L, l) > 0))
+        {
+            return 1;
+        }
+        if (!(l*tauHatPrime(L, l) - tauHat(L, l) > 0))
+        {
+            return 2;
+        }
+        const double s[3] = {l, 1.0/std::sqrt(l), 1.0/std::sqrt(l)};
+        for (int i = 0; i < 3; ++i)
+        {
+            for (int j = 0; j < 3; ++j)
+            {
+                if
+                (
+                    i != j
+                 && !(divDiff1(L, s[i], s[j])*s[i]*s[i]/(s[i] + s[j]) > 0)
+                )
+                {
+                    return 3;
+                }
+            }
+        }
+    }
+    return 0;
 }
 
 //- S34 B (design 2026-11-19-S34 rev. 3 section 2.3; DECISIONS D5): the

@@ -304,14 +304,18 @@ class TailLaw:
     """The Valanis-Landel trilinear skeleton law's tangent stiffness, a line-by-line port of user-applications/phaseClotAxisymmetricFluid/skeletonLawKernel.H (makeLaw L61-L83,
     segOf, tauHatPrime, stretches, tangentStiffness L234-L251): stiff = [(4/9) t1 + (1/9)(t2 + t3)]/J, t_i = l_i tauHat'(l_i), l_i = sqrt(ev_i det^(-1/3)) ascending."""
 
-    def __init__(self, e1_pa: float, e2_pa: float, d1: float, d2: float):
+    def __init__(self, e1_pa: float, e2_pa: float, d1: float, d2: float, tension: tuple | None = None):
+        """tension: S42's (E2t_pa, D1t, D2t) (design 2026-11-29-S42 section 4), or None for the odd extension (makeLaw's D2t == 0)."""
         e1 = 2.0
         e2 = 2.0 * e2_pa / e1_pa
         pq = (e2 - e1) / (2.0 * (d2 - d1))
         qq = e1 - 2.0 * d1 * pq
-        self.hi = (1.0 - d2, 1.0 - d1, 1.0 + d1, 1.0 + d2)
-        self.b = (e2, 2.0 * pq + qq, e1, qq - 2.0 * pq, e2)
-        self.c = (0.0, -pq, 0.0, pq, 0.0)
+        e2t, d1t, d2t = (2.0 * tension[0] / e1_pa, tension[1], tension[2]) if tension else (e2, d1, d2)
+        pt = (e2t - e1) / (2.0 * (d2t - d1t))
+        qt = e1 - 2.0 * d1t * pt
+        self.hi = (1.0 - d2, 1.0 - d1, 1.0 + d1t, 1.0 + d2t)
+        self.b = (e2, 2.0 * pq + qq, e1, qt - 2.0 * pt, e2t)
+        self.c = (0.0, -pq, 0.0, pt, 0.0)
 
     def prime(self, l: float) -> float:
         k = 4
@@ -354,7 +358,10 @@ def tail_law_of(pcp_text: str):
         if not mm:
             return None, f"skeletonLawCoeffs has no {key}"
         vals[key] = float(mm.group(1))
-    return TailLaw(vals["E1"], vals["E2"], vals["D1"], vals["D2"]), None
+    tn = [re.search(rf"(?m)^\s*{key}\s+([-+0-9.eE]+)\s*;", blk.group(1)) for key in ("E2t", "D1t", "D2t")]
+    if any(tn) and not all(tn):
+        return None, "skeletonLawCoeffs holds some of E2t D1t D2t, not all three (the solver refuses it: S42 section 9)"
+    return TailLaw(vals["E1"], vals["E2"], vals["D1"], vals["D2"], tuple(float(m.group(1)) for m in tn) if all(tn) else None), None
 
 
 def tail_record(law, be, gfield, q, x, y, params: dict) -> dict:

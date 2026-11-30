@@ -3,6 +3,36 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 6c065d86 (2026-11-30): an optional tension branch for the skeleton law; the held-clot case with and without it (BATCH 101)
+
+### Solver
+
+- The Valanis-Landel trilinear skeleton law can now have its own tension
+  side. Three optional coefficients in `skeletonLawCoeffs`, `E2t` (Pa),
+  `D1t` and `D2t`, give the stretches above 1 their own blend and large-strain
+  slope; the compression side is unchanged. With the three keys absent the
+  law is the previous one, bit for bit (the kernel test's earlier vectors
+  are unchanged).
+- Why. In tension, whole-blood clots stay close to linear in nominal stress
+  up to failure, while the previous law (fitted in compression) softened to
+  0.6 of its initial slope in both directions. Fitted to published tension
+  data, the tension side now stiffens to about 3.3 times the initial slope.
+- Start-up refusals: the three keys come all together or not at all;
+  `E2t > 0` and `0 < D1t < D2t`; the law must stay admissible (positive slope,
+  convex energy, real wave speeds) for stretches 0.02 to 3.
+- The configuration log line gains `ltE2t`, `ltD1t`, `ltD2t` and
+  `ltTension=odd|asymmetric`; a new `PHASE_CLOT_LT_TENSION` line prints the
+  law at five stretches to full precision.
+
+### Case and tooling
+
+- A child opts in by naming the three numbers in its own
+  `skeleton_law_coeffs` (eight numbers instead of five); no series default
+  changes. The assessor reads the new line (gate G-S42-LT).
+- BATCH 101: `W86_TK`, the held-clot case with the tension branch, and
+  `W86_LC`, the same case with the previous law, both from the same seed.
+  BATCH 100 is retired.
+
 ## Release ee1bbf98 (2026-11-28): the transient time-step bound returns to its single-part form; the held-clot case repeated at half the step tolerance (BATCH 100)
 
 ### Solver

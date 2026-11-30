@@ -1137,14 +1137,14 @@ def s33_tooling_checks(only: str | None = None) -> None:
 # Run alone: python3 -B -c "import dry_run; dry_run.s34tt_checks('<section>')"   (sections: expect, refusals, patched, units; about 30 s per generation)
 #   gen       each new child generates alone; its controls entry differs from MCA_S29's only in the keys its cell names; its generated files differ from MCA_S29's in child.json and constant/phaseClotProperties only,
 #             and the dictionary differs in exactly the lines its cell names (G, E1, E2 for 36.5 kPa; the two stretches for 1.50 / 1.80); the clot block and the write plan (4.321 GiB) are MCA_S29's.
-#   expect    (re-aimed, BATCH 100) W86_H and W86_HC carry the half-tolerance design 2026-11-28-S41-revert-and-W86-half-tolerance.md sec. 3 verbatim at the end of `expectation`; three plants (a line removed, T <= 3.5 -> 3.6 um, a clause added) are refused on each.
-#   halftol   (BATCH 100) W86_H and W86_HC pass create_cases' restart refusals on the real controls; each plant (the tolerance off the source's, the source's write, a probe key, a physics key, an earlier end, the library rules) is refused for its own words.
+#   expect    (re-aimed, BATCH 101) W86_TK and W86_LC carry the S42 design 2026-11-29-S42-skeleton-law-tension-branch.md sec. 12 verbatim at the end of `expectation`; three plants (a line removed, the G3 band [7, 45] -> [7, 46] %, a clause added) are refused on each.
+#   halftol   RETIRED with W86_H / W86_HC (BATCH 100 retired; no active child is a continuation, so the continuation refusals it tested are reached by none; OI-147: a batch that adds a restart or probe child brings it back from the release that last held it)
 #   refusals  R1-R7, R9 and the non-Y series: each one-key negative in a scratch controls is refused for its own words (see the table in design section 5).
 #   patched   R8 and R10: the writer that keeps the series' G is refused by the readback and, with the readback removed, writes the defect; the exemption's key set too narrow is refused as "differs from its gate".
 #   units     R11: y_gate/y_mm_units.py exits 0; four defects planted in a copy (E1 = G0, a child_material that ignores G0, the table at 29.3 kPa, the E2 ratio dropped) each make it exit 1.
 #   preempt   the s32 negative "the source edited, the probe not" with the three ids absent from its tuple is pre-empted by the pairs rule ("differs from its gate"), and with them present it fails on "differs from its source".
 #   batch91   the notebook's BATCH 91: BATCHES / LAUNCHES / seeds / restarts / launch_plan refusals; every launch's filter generates by itself, one child, 4.321 GiB.
-HALFTOL_DESIGN = "research/designs/2026-11-28-S41-revert-and-W86-half-tolerance.md"     # (re-aimed at the BATCH 100 build: the S41 designs and the rest probe are on file, REVERTED)
+TENSION_DESIGN = "research/designs/2026-11-29-S42-skeleton-law-tension-branch.md"     # (re-aimed at the BATCH 101 build: the half-tolerance design 2026-11-28-S41-revert-and-W86-half-tolerance.md is on file, its children retired)
 
 
 def _s34tt_edit(pid, **kw):
@@ -1166,16 +1166,16 @@ def s34tt_child() -> str:
 
 
 def _s34tt_expect_section() -> None:
-    """The two half-tolerance children carry the pre-registration of HALFTOL_DESIGN sec. 3 (from "## 3. Pre-registration" to "## 4. Cost") verbatim after one heading and one feeds line: the expectation
+    """The two S42 children carry the pre-registration of TENSION_DESIGN sec. 12 (from "## 12. Pre-registration" to "## 13. Decisions") verbatim after one heading and one feeds line: the expectation
     ENDS with that text, character for character, on both. Three plants must each be refused; a controls text that is not an exact slice of the design makes THIS section fail (it never edits either)."""
     # RE-AIMED at the BATCH 100 build (2026-11-28; the S41 children W86_S41, W86_S41C and W86_TC retired): each active clot child's expectation ENDS with sec. 3 of HALFTOL_DESIGN verbatim ("## 3. Pre-registration" up to
     # "## 4. Cost"), after one heading and one 'This child feeds' line. Three plants per child (a line removed, T <= 3.5 -> 3.6 um, a clause added) are refused.
     controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
     kids = {c["child_id"]: c for c in controls["children"]}
-    d = (S262_REPO / HALFTOL_DESIGN).read_text()
-    stage = {"3": d[d.index("## 3. Pre-registration"):d.index("## 4. Cost")].rstrip("\n")}
-    want = {"W86_H": "3", "W86_HC": "3"}
-    assert set(want) <= set(kids) and "R-b revert, in W86_H" in stage["3"] and "INCONCLUSIVE" in stage["3"] and len(stage["3"]) > 4000, {k: len(v) for k, v in stage.items()}
+    d = (S262_REPO / TENSION_DESIGN).read_text()
+    stage = {"3": d[d.index("## 12. Pre-registration"):d.index("## 13. Decisions")].rstrip("\n")}
+    want = {"W86_TK": "3", "W86_LC": "3"}
+    assert set(want) <= set(kids) and "G4 the step is unchanged" in stage["3"] and "Prediction P1" in stage["3"] and "[7, 45] %" in stage["3"] and len(stage["3"]) > 2500, {k: len(v) for k, v in stage.items()}
 
     def defects(texts: dict) -> list:
         out = []
@@ -1185,7 +1185,7 @@ def _s34tt_expect_section() -> None:
             if head is None or head.count("\n") != 3 or "**This child feeds:**" not in head:
                 lines = [l for l in reg.split("\n") if l.strip()]
                 missing = [l for l in lines if l not in t]
-                out.append(f"{who}: the expectation does not end with the half-tolerance design sec. {want[who]} verbatim after one heading and one feeds line ({len(missing)} lines missing" + (f", first {missing[0][:60]!r}" if missing else ", or text added") + ")")
+                out.append(f"{who}: the expectation does not end with the S42 design sec. 12 verbatim after one heading and one feeds line ({len(missing)} lines missing" + (f", first {missing[0][:60]!r}" if missing else ", or text added") + ")")
         return out
     good = {cid: kids[cid]["expectation"] for cid in want}
     assert defects(good) == [], defects(good)
@@ -1194,107 +1194,11 @@ def _s34tt_expect_section() -> None:
             assert isinstance(kids[cid][key], str) and len(kids[cid][key]) > 200, (cid, key)
     for N in want:
         line2 = [l for l in stage[want[N]].split("\n") if l.strip()][2]
-        altered = good[N].replace("T <= 3.5 um", "T <= 3.6 um")
-        for label, texts in ((f"a line removed from {N}", {N: good[N].replace(line2, "")}), (f"a word altered in {N} (the HOLD line's T <= 3.5 um -> 3.6 um)", {N: altered}),
+        altered = good[N].replace("[7, 45] %", "[7, 46] %")
+        for label, texts in ((f"a line removed from {N}", {N: good[N].replace(line2, "")}), (f"a word altered in {N} (the G3 band [7, 45] % -> [7, 46] %)", {N: altered}),
                              (f"a clause added to {N}", {N: good[N] + " (the band may be widened after the run.)"})):
             assert good[N] != texts[N] and defects(texts), label
-    print(f"   halftol expect: {sorted(want)} carry the half-tolerance design's sec. 3 verbatim ({len(stage['3'])} characters); 3 plants refused on each")
-
-
-def _halftol_refusals_section() -> None:
-    """BATCH 100 (design 2026-11-28-S41-revert-and-W86-half-tolerance.md sec. 2.2): the two active clot children pass create_cases' restart refusals on the REAL controls, and each planted defect is refused for its own
-    words (continuation: the tolerance of the continuation off its source's, the source's end write, a probe key, a physics key, an earlier end; the library rules: a library outside GATE_LIBRARIES, on a source that names one,
-    on a child that is no continuation, on a production child). The fixed_dt plants (the source's dtMax cap, the end-time window, the library of a warm-up, a physics key of a warm-up) left with the Stage 0 children
-    (retired 2026-11-28): no active child reaches fixed_dt_refusal; the batch that brings a fixed_dt child back brings them back (OPEN_ITEMS OI-147), and `retire_children.py revive` restores the children they named."""
-    import copy
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("cc_halftol", CASE / "scripts" / "create_cases.py")
-    cc = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(CASE / "scripts"))
-    spec.loader.exec_module(cc)
-    controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
-    by = {c["child_id"]: c for c in controls["children"]}
-    ser = controls["series"]["y_mca"]
-    assert by["W86_H"]["be_accuracy_epsilon"] == by["W86_HC"]["be_accuracy_epsilon"] == 0.005 and "solver_library" not in by["W86_H"] and "solver_library" not in by["W86_HC"]
-
-    def run(cid, mutate=None):
-        b = copy.deepcopy(by)
-        if mutate:
-            mutate(b)
-        cc.rt1_refusal(b[cid], ser, b)
-        cc.restart_probe_refusal(b[cid], ser, b)
-    for cid in ("W86_H", "W86_HC"):
-        run(cid)
-    plants = [("W86_HC", lambda b: b["W86_HC"].update(be_accuracy_epsilon=0.01), "differs from its source"),      # the tolerance is the one thing W86_H changes: the continuation must carry it
-              ("W86_HC", lambda b: b["W86_H"].update(be_accuracy_epsilon=0.01), "differs from its source"),
-              ("W86_HC", lambda b: b["W86_HC"].update(solver_library="s36"), "a continuation may name solver_library only in"),
-              ("W86_HC", lambda b: (b["W86_H"].update(solver_library="s37"), b["W86_HC"].update(solver_library="s37")), "a continuation may name solver_library only in"),
-              ("W86_HC", lambda b: b["W86_H"].update(solver_library="s37"), "differs from its source"),      # a source that names a library under a live-build continuation
-              ("W86_HC", lambda b: b["W86_H"].update(write_interval_s=0.0242), "whole number of its write_interval_s"),
-              ("W86_HC", lambda b: b["W86_HC"].update(restart_probe_steps=60, restart_source_index=10, stop_after_step=70), "would make it a probe"),
-              ("W86_HC", lambda b: b["W86_HC"].update(restart_source_index=1015), "would make it a probe"),
-              ("W86_HC", lambda b: b["W86_HC"].update(tau_v_s=0.003), "differs from its source"),
-              ("W86_HC", lambda b: b["W86_HC"].update(end_time_s=0.0215), "must be later")]
-    for cid, mut, words in plants:
-        try:
-            run(cid, mut)
-        except ValueError as error:
-            assert words in str(error), (cid, words, str(error)[:300])
-        else:
-            raise AssertionError(f"{cid}: a planted defect was accepted (expected {words!r})")
-    # a continuation may name its own write_schedule (CONTINUATION_FREE), and the end rule still holds every child, continuation or not: frames that stop before the end are refused
-    for cid in ("W86_H", "W86_HC"):
-        cc.y_wide_child_refusal(copy.deepcopy(by[cid]), ser)
-    # the entry rule that runs FIRST in the generator (y_wide_child_refusal): a library is the continuation's alone and only one of GATE_LIBRARIES (the s37 binary); each plant is refused in its words
-    libs = [("W86_HC without restart_kind continuation, naming s37", lambda c: c.update(solver_library="s37") or c.pop("restart_kind")), ("W86_HC naming s36 (a step-count child's library, not a continuation's)", lambda c: c.update(solver_library="s36")),
-            ("W86_H (a production child) naming s37", lambda c: c.update(solver_library="s37"))]
-    for (label, mut), cid in zip(libs, ("W86_HC", "W86_HC", "W86_H")):
-        c = copy.deepcopy(by[cid])
-        mut(c)
-        try:
-            cc.y_wide_child_refusal(c, ser)
-        except ValueError as error:
-            assert "solver_library is not a wide-series key" in str(error), (label, str(error)[:300])
-        else:
-            raise AssertionError(f"{label}: accepted by y_wide_child_refusal")
-    ends = [("W86_H", lambda c: c.update(end_time_s=0.04845)),                                       # a production child whose frames end 0.0215, run to 0.04845
-            ("W86_HC", lambda c: c.update(write_schedule=copy.deepcopy(by["W86_H"]["write_schedule"])))]   # W86_HC on W86_H's schedule
-    for cid, mut in ends:
-        c = copy.deepcopy(by[cid])
-        mut(c)
-        try:
-            cc.y_wide_child_refusal(c, ser)
-        except ValueError as error:
-            assert "past the last movie mark 0.0215" in str(error), (cid, str(error)[:300])
-        else:
-            raise AssertionError(f"{cid}: frames that end 27 ms before endTime were accepted")
-    # the pairs rule (create_cases.py y_mm_pairs_refusal): the clot child differs from its gate in be_accuracy_epsilon (the declared step tolerance: step control, not state) and in nothing else physical. Seen both ways:
-    # the real controls pass; with S26_EPS_KEY taken out of the rule's free set the SAME controls are refused for exactly that key (so the exemption is what lets W86_H through); and any other physics key
-    # on W86_H is still refused (R9 of _s34tt_refusals_section holds platelet_bind_rate and n_correctors; here one more, elastic_courant).
-    cc.y_mm_pairs_refusal(copy.deepcopy(controls))
-    gsrc = (CASE / "scripts" / "create_cases.py").read_text()
-    anchor = '"stop_after_step", "solver_library", S26_EPS_KEY}'
-    assert gsrc.count(anchor) == 1, "the pairs rule's free set no longer ends with S26_EPS_KEY: re-aim this negative"
-    import types
-    mod = types.ModuleType("cc_halftol_patched")
-    mod.__file__ = str(CASE / "scripts" / "create_cases.py")
-    sys.modules["cc_halftol_patched"] = mod
-    exec(compile(gsrc.replace(anchor, '"stop_after_step", "solver_library"}'), mod.__file__, "exec"), mod.__dict__)
-    try:
-        mod.y_mm_pairs_refusal(copy.deepcopy(controls))
-    except ValueError as error:
-        assert "W86_H differs from its gate MCA_GATE in ['be_accuracy_epsilon']" in str(error), str(error)[:300]
-    else:
-        raise AssertionError("the pairs rule accepted W86_H with be_accuracy_epsilon NOT in its free set: the exemption is inert")
-    other = copy.deepcopy(controls)
-    next(c for c in other["children"] if c["child_id"] == "W86_H")["elastic_courant"] = 0.4
-    try:
-        cc.y_mm_pairs_refusal(other)
-    except ValueError as error:
-        assert "W86_H differs from its gate MCA_GATE in ['elastic_courant']" in str(error), str(error)[:300]
-    else:
-        raise AssertionError("the pairs rule accepted another physics key on W86_H")
-    print(f"   halftol refusals: 2 children pass on the real controls; the pairs rule's be_accuracy_epsilon exemption seen both ways (inert without it) and another key refused; {len(plants)} plants refused for their own words; the library rule of the entry check refuses {len(libs)} plants; the end rule refuses {len(ends)} children whose frames stop at 0.0215 s")
+    print(f"   S42 expect: {sorted(want)} carry the S42 design's sec. 12 verbatim ({len(stage['3'])} characters); 3 plants refused on each")
 
 
 def _s34tt_refusals_section() -> None:
@@ -1380,8 +1284,48 @@ def _s34tt_units_section() -> None:
         print(f"   s34tt units: exit 0 on the real file; with {label} planted in a copy it exits {bad.returncode}: {bad.stderr.strip().splitlines()[-1][:150]}")
 
 
+def _s42_tension_section() -> None:
+    """S42 (design 2026-11-29-S42 rev. 2 sections 7, 9; V8): the tension branch on the active clot child D. Eight keys at the pin generate and write E2t D1t D2t
+    (read back from the written dictionary); each generator refusal fires on its own mutation for its own words: three of the keys only (item 1), D1t >= D2t (item 2),
+    a non-finite E2t_pa (item 2), a soft tension slope that fails admissibility (item 3), and D1t off the series' pin (y_mm_child_refusal)."""
+    import importlib.util
+    sp = importlib.util.spec_from_file_location("create_cases_s42", CASE / "scripts" / "create_cases.py")
+    gen = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(gen)
+    D = s34tt_child()
+    kids = {c["child_id"]: c for c in json.loads((CASE / "constant" / "mainCaseControls.json").read_text())["children"]}
+    tension = {k for k, _dk in gen.S42_LT_TENSION}
+    cc = {k: v for k, v in kids[D]["skeleton_law_coeffs"].items() if k not in tension}     # the five-key base: since BATCH 101 the first active lt child (W86_TK) already carries the three, W86_LC does not; the section builds the eight-key and the refused variants itself
+    assert len(cc) == 5 and not (tension & set(cc)), (D, sorted(cc))
+    c8 = dict(cc, E2t_pa=gen.Y_MM_TENSION["e2t"] * 0.5 * cc["E1_pa"], D1t=gen.Y_MM_TENSION["D1t"], D2t=gen.Y_MM_TENSION["D2t"])
+    seen = {}
+
+    def grab(root):
+        seen["pcp"] = (root / "runs" / D / "constant" / "phaseClotProperties").read_text()
+    rc, built, last = _s33_generate([D], mutate_controls=_s34tt_edit(D, skeleton_law_coeffs=c8), inspect=grab)
+    assert rc == 0 and built == [D], (rc, built, last[:400])
+    blk = re.search(r"(?m)^skeletonLawCoeffs\n\{\n([^}]*)\}", seen["pcp"]).group(1)
+    got = dict(re.findall(r"(?m)^\s*(\w+)\s+([^;\s]+);", blk))
+    assert sorted(got) == sorted(["E1", "E2", "D1", "D2", "kappa", "E2t", "D1t", "D2t"]) and float(got["E2t"]) == c8["E2t_pa"] and float(got["D2t"]) == 0.3251, got
+    print(f"   s42 tension: the eight-key {D} generates and writes E2t {got['E2t']} D1t {got['D1t']} D2t {got['D2t']}")
+    cases = (
+        ("item 1: E2t_pa alone", dict(cc, E2t_pa=c8["E2t_pa"]), "or those and all three of E2t_pa, D1t, D2t (S42 section 9 item 1)"),
+        ("item 2: D1t 0.4 >= D2t", dict(c8, D1t=0.4), "the tension branch needs E2t_pa > 0 and 0 < D1t < D2t (S42 section 9 item 2"),
+        ("item 2: E2t_pa NaN", dict(c8, E2t_pa=float("nan")), "skeleton_law_coeffs E2t_pa nan is not a finite number"),
+        ("item 3: E2t_pa = 0.025 E1 (e2t 0.05)", dict(c8, E2t_pa=0.025 * cc["E1_pa"]), "the law is not admissible: l tauHat' - tauHat"),
+        ("the pin: D1t 0.09", dict(c8, D1t=0.09), "skeleton_law_coeffs.D1t (S42 option A) is 0.09"),
+    )
+    # items 2 and 3 run with the series' pin patched out of the scratch generator (on D the pin would fire first): the rule under test is the only one that can fire
+    unpin = ("    if all(ck in c for ck, _dk in S42_LT_TENSION):\n        _y_mm_close(", "    if False:\n        _y_mm_close(")
+    for label, coeffs, why in cases:
+        patch = unpin if label.startswith("item 2") or label.startswith("item 3") else None
+        rc, _built, last = _s33_generate([D], mutate_controls=_s34tt_edit(D, skeleton_law_coeffs=coeffs), patch_generator=patch)
+        assert rc != 0 and why in last, (label, rc, last[:500], why)
+        print(f"   s42 tension: refused {label}{' (pin patched out)' if patch else ''}: ...{last[-140:]}")
+
+
 def s34tt_checks(only: str | None = None) -> None:
-    sections = (("expect", _s34tt_expect_section), ("halftol", _halftol_refusals_section), ("refusals", _s34tt_refusals_section), ("patched", _s34tt_patched_section), ("units", _s34tt_units_section))
+    sections = (("expect", _s34tt_expect_section), ("refusals", _s34tt_refusals_section), ("patched", _s34tt_patched_section), ("units", _s34tt_units_section), ("s42", _s42_tension_section))
     ran = 0
     for name, fn in sections:
         if only is not None and only != name:

@@ -2651,6 +2651,60 @@
     "source": "run record 20261128-202534-b99-w86-tc.md"
    },
    "text": "  {\n  \"series\": \"y_mca\",\n  \"child_id\": \"W86_TC\",\n  \"adhesive_strength_pa\": 0.468,\n  \"be_div_scheme\": \"Gauss upwind\",\n  \"bond_hold_dilation\": 4,\n  \"bond_hold_penalty\": 10000000.0,\n  \"clot_erosion_rate\": 0.0,\n  \"platelet_bind_rate\": 5.04,\n  \"platelet_diffusivity\": 0.0,\n  \"platelet_inlet_density_m3\": 0.0,\n  \"platelet_number_density_m3\": 250000000000000.0,\n  \"platelet_yield_m3\": 4.6296e-17,\n  \"release_support_limit\": 0.5,\n  \"residual_chi\": 0.00022222,\n  \"skeleton_dilute_drag_rate\": 0.0,\n  \"skeleton_volume_fraction\": 0.45,\n  \"platelet_adhesion_speed\": 0.001209,\n  \"network_pressure_weight\": \"networkPresence\",\n  \"network_damage_onset_stretch\": 1.5,\n  \"network_damage_stretch_scale\": 1.0,\n  \"network_critical_stretch\": 1.8,\n  \"network_release_time_s\": 0.00033,\n  \"final_relaxation_unity\": true,\n  \"n_correctors\": 6,\n  \"proj_site_log\": \"yes\",\n  \"platelet_transport_only\": true,\n  \"material_label_basis\": \"transportedLabel\",\n  \"k0p_m2\": 1.3233024691358022e-17,\n  \"momentum_pressure_coupling\": \"blockCoupled\",\n  \"network_viscosity\": \"kelvinVoigt\",\n  \"tau_v_s\": 0.001474,\n  \"time_scale\": 0.6662239929172198,\n  \"Gc_j_m2\": 9.187645833333335e-05,\n  \"v_p_m3\": 4.6296e-17,\n  \"clot_erosion_tau_pa\": 0.12,\n  \"skeleton_law\": \"valanisLandelTrilinear\",\n  \"G0_phys_pa\": 36500.0,\n  \"skeleton_law_coeffs\": {\n   \"E1_pa\": 62.18324770146027,\n   \"E2_pa\": 37.13126112748116,\n   \"D1\": 0.188,\n   \"D2\": 0.261,\n   \"kappa\": 0.98\n  },\n  \"elastic_courant_modulus\": \"tangent\",\n  \"elastic_courant\": 0.5,\n  \"be_accuracy_epsilon\": 0.01,\n  \"delta_t_s\": 5e-06,\n  \"max_delta_t_s\": 5e-05,\n  \"end_time_s\": 0.04845,\n  \"write_interval_s\": 0.0242,\n  \"wall_budget_h\": 4.5,\n  \"clot_override\": {\n   \"width_D0\": 0.86,\n   \"length_D0\": 2.6666666666666665\n  },\n  \"clot_length_phys_m\": 0.008,\n  \"mm_role\": \"lt\",\n  \"mm_seed_child\": \"MCA_GATE\",\n  \"write_schedule\": {\n   \"movie\": [\n    [\n     0.0,\n     0.0484,\n     0.0011\n    ]\n   ],\n   \"be\": [\n    [\n     0.0,\n     0.0484,\n     0.0121\n    ]\n   ]\n  },\n  \"price_basis\": {\n   \"steps_upper\": 8634,\n   \"clock_stop_sets\": 8\n  },\n  \"child_cap_gib\": 4.4,\n  \"restart_kind\": \"continuation\",\n  \"restart_source_child\": \"W86_S41\",\n  \"solver_library\": \"s37\",\n  \"role\": \"S41 REST PROBE, W86_TC (design research/designs/2026-11-28-S41-rest-probe-W86_TC.md, APPROVED by Alireza 2026-11-28, DECISIONS D5; BATCH 99 launch 4): W86_S41C with ONE change, the solver. It restarts W86_S41's 0.0215 s write (run 20261128-040253's case-after-run tarball, the RESTART_FROM of launch 3) and runs on to 0.04845 s on TODAY's solver, the pinned release ce33af99 (solver_library s37, tag digest-2d2108224161), so the step rule is S26.1's and not S41's. Against W86_S41C the only differences are the step rule and the Colab machine; against MCA_W86 they are the state at 0.0215 s (S41's arrival) and the machine. It answers whether S41's looser step at rest (the dtMax ceiling where today's rule cut the step) lets the resting clot slide into a daughter (R1), or the hold at the fork is marginal and S41 is cleared (R2). A measuring probe: no solver change, nothing here is a result until the reader (scripts/s41_score.py restprobe) scores it.\",\n  \"expectation\": \"## S41 rest probe (BATCH 99 launch 4): pre-registration, verbatim from research/designs/2026-11-28-S41-rest-probe-W86_TC.md section 3 (APPROVED by Alireza 2026-11-28, DECISIONS D4/D5 of docket research/investigations/20261127-0635-S41-two-part-transient-bound/). Read at the last frame the run wrote, against the references at the same frame (W86_S41C, run 20261128-091633; MCA_W86, run 20261126-054415).\\n**This child feeds:** the reading R1 (S41 causes the slide) / R2 (a marginal hold, S41 cleared) / INCONCLUSIVE from T and v_end of clotXbar, and the report of maxVsClot p50/p90 and the steps over 23-48.4 ms\\n\\n## 3. Pre-registration (written before the build)\\nInstrument: `clotXbar` of PHASE_CLOT_MOMENTUM (17 digits). Each value is taken at, or linearly interpolated to, the stated time.\\n- **T** = X(0.04845) - X(0.02155) = the travel at rest.\\n- **v_end** = [X(0.04845) - X(0.045)] / 3.45 ms.\\n- The controls are computed by the same reader from their logs:\\n  - MCA_W86 (run 20261126-054415): T = 2.557 um, v_end about 0.040 um/ms;\\n  - W86_S41C (run 20261128-091633): T = 6.211 um, v_end about 0.40 um/ms.\\n\\n| step | reading | PASS / outcome | what a FAILING run or reading looks like |\\n|---|---|---|---|\\n| 0 setup | the restart is accepted and today's solver runs | `PHASE_CLOT_S25_RESTART state=restored` with s261TransientRate 44.112993234084684; COMPLETED to 0.04845 s | restart_driver exits 2/3/4; FatalError \\\"uniform/phaseClotState is read all-or-none\\\"; the s37 library is not the one built; the clock stops it before 0.04845 s (then T is NOT READ) |\\n| 1 replay (validity) | the first row (step 1004, t 0.02155; binder `max` and deltaT 5e-5 on both builds) against W86_S41C's: clotXbar -3.2203520254324874e-05, maxVsClot 5.1448936713253566e-04 | both within 1e-9 relative (Stage 0's tolerance; W86_S41C reproduced W86_S41 to 1.9e-14) | either off by more than 1e-9: NO READING (the state or the library is suspect, not the rule) |\\n| 2 identity | today's rule on every DT row: transientRate = Num/D/Dt (S26.1 form, dtBoundKernel.H L438-461; the reader's check, since assess_case gives no S26-DT verdict on this child) | 0 defect rows | any row off by > 1e-12, or any row that logs a DPeak: **NO READING** (exit 3). The probe did not run today's rule, so its T does not test H1. The reader still prints the T it would have read, for information |\\n| 3 **the reading** | T and v_end | **R1, S41 causes the slide:** T <= 3.5 um AND v_end <= 0.10 um/ms. **R2, a marginal hold, S41 cleared of the slide:** T >= 5.0 um AND v_end >= 0.25 um/ms | anything else is **INCONCLUSIVE** (a partial slide); the matched-time X curve against both controls is reported |\\n| report | maxVsClot p50/p90 over 23-48.4 ms; rows bound by the transient rule at rest; steps over 23-48.4 ms | against W86 (2.00e-4 / 3.57e-4; 593 rows) and S41C (6.07e-4 / 1.061e-3; 515 rows) | -- |\\n\\n**The lines against the instrument.** During the arrival, the X of two runs differed by at most 1.0e-7 m (G41-4 on W86_S41, machine and rule together). That is 15x below the 1.5 um gap between the T lines. Each T line sits about 1 um from the control it stands for (3.5 against 2.56; 5.0 against 6.21). The v_end lines sit 2.5x from each control. A machine-level difference that does not grow cannot move T by 1 um.\\n\\n**What each outcome decides (Alireza's decision in both cases):**\\n- **R1:** S41 changes the physical outcome at rest, so the CE recommends bringing today's rule back in the next release. The S41 design stays on file.\\n- **R2:** S41 is cleared of the slide. The hold at the fork is marginal: W86's settled outcome is one of two, and small differences pick between them. That is a physics finding for the 2-D summary (Stage 7.173).\\n- **INCONCLUSIVE:** a partial slide. The rule and the state both matter; no claim either way.\",\n  \"_what_a_failing_run_looks_like\": \"**A FAILING run or reading of this child (design sec. 3, column FAIL):**\\n- Step 0, setup (no verdict, nothing is read): restart_driver.py exits 2, 3 or 4; FatalError \\\"uniform/phaseClotState is read all-or-none\\\"; child.env exits 97 or 98 (the s37 reference library was not built, or --s37-solver was not passed); the clock stops the run before 0.04845 s (then T is NOT READ).\\n- Step 1, replay (NO READING): the first row (step 1004, t 0.02155) differs from W86_S41C's clotXbar -3.2203520254324874e-05 or maxVsClot 5.1448936713253566e-04 by more than 1e-9 relative: the state or the library is suspect, not the rule.\\n- Step 2, identity: any DT row whose rate differs from today's Num/D/Dt (assessor S26-DT, S26.1 form) by more than 1e-12, or any row whose rate uses a DPeak.\\n- Step 3, the reading: anything other than R1 (T <= 3.5 um AND v_end <= 0.10 um/ms) or R2 (T >= 5.0 um AND v_end >= 0.25 um/ms) is INCONCLUSIVE (a partial slide); the matched-time X curve against both controls is then reported and no claim is made either way.\",\n  \"_every_number_and_its_source\": {\n   \"inherited\": \"Every key is W86_S41C's except child_id, solver_library, wall_budget_h and the prose; so every key equals W86_S41's (= MCA_W86's) except end_time_s, write_interval_s, write_schedule, restart_kind and restart_source_child, as W86_S41C's: create_cases.py continuation_refusal (CONTINUATION_FREE).\",\n   \"solver_library\": \"s37 = release ce33af99 (tag digest-2d2108224161), today's solver: the library MCA_W86 ran on and Stage 0 (BATCH 99 launch 1) ran on. continuation_refusal admits it on a continuation only in GATE_LIBRARIES and only when the source names none; it picks the binary (runs/W86_TC/child.env sets PHASE_CLOT_S37_LIBBIN), no dictionary reads it. The restart state (W86_S41's) carries every S40 key of uniform/phaseClotState plus s41TransientDPeak; ce33af99's restoreRestartState refuses only MISSING keys and does not read the extra one (tag release-ce33af99, phaseClotAxisymmetricFluid.C L19749-19805).\",\n   \"wall_budget_h\": \"4.5 h = the design's clock budget (sec. 2). Today's rule took 593 rows over 23-48.4 ms on W86 against 515 on W86_S41C; W86_S41C ran 9,118 s for 545 rows = 16.7 s a step (run 20261128-091633), so about 625 rows x 16.7 s = 2.9 h expected, a margin of 1.55x.\",\n   \"restart_kind, restart_source_child\": \"continuation of W86_S41's 0.0215 s write, as W86_S41C (the same tarball is the RESTART_FROM): restart_driver masks controlDict endTime and writeInterval and the movieSet*/beSet* windows and refuses a source write that is not the source's last scheduled write.\",\n   \"end_time_s, write_interval_s, write_schedule\": \"W86_S41C's (0.04845 s, 0.0242 s, movie [0, 0.0484, 0.0011] and be [0, 0.0484, 0.0121]): the design keeps the end time and the write schedule (sec. 2 'Same').\",\n   \"output\": \"about W86_S41C's 582 MB tarball (design sec. 2): the same cells, fields, schedule and child_cap_gib 4.4 inherited; the s37 build writes the same fields.\"\n  }\n }"
+  },
+  {
+   "child_id": "W86_H",
+   "series": "y_mca",
+   "batches": [
+    100
+   ],
+   "seq": 2,
+   "prev": "MCA_GATE",
+   "retired_on": "2026-11-29",
+   "last_release": {
+    "sha8": "ee1bbf98",
+    "tag": "digest-00ae3aa8b181",
+    "zip": "packages/AM2020_main_case_colab_package.zip",
+    "zip_sha256": "ee1bbf98b6d57888ba962edd56d418bf4ad3e199320a347edc16b8c515c231f2",
+    "archived_by_the_next_release_as": "packages/archive_AM2020_main_case_ee1bbf98.zip"
+   },
+   "run_records": [
+    "20261129-022221-b100-w86-h.md",
+    "20261129-093023-b100-w86-hc.md"
+   ],
+   "run_release": {
+    "sha8": "ee1bbf98",
+    "tag": null,
+    "source": "run record 20261129-093023-b100-w86-hc.md"
+   },
+   "text": "  {\n  \"series\": \"y_mca\",\n  \"child_id\": \"W86_H\",\n  \"adhesive_strength_pa\": 0.468,\n  \"be_div_scheme\": \"Gauss upwind\",\n  \"bond_hold_dilation\": 4,\n  \"bond_hold_penalty\": 10000000.0,\n  \"clot_erosion_rate\": 0.0,\n  \"platelet_bind_rate\": 5.04,\n  \"platelet_diffusivity\": 0.0,\n  \"platelet_inlet_density_m3\": 0.0,\n  \"platelet_number_density_m3\": 250000000000000.0,\n  \"platelet_yield_m3\": 4.6296e-17,\n  \"release_support_limit\": 0.5,\n  \"residual_chi\": 0.00022222,\n  \"skeleton_dilute_drag_rate\": 0.0,\n  \"skeleton_volume_fraction\": 0.45,\n  \"platelet_adhesion_speed\": 0.001209,\n  \"network_pressure_weight\": \"networkPresence\",\n  \"network_damage_onset_stretch\": 1.5,\n  \"network_damage_stretch_scale\": 1.0,\n  \"network_critical_stretch\": 1.8,\n  \"network_release_time_s\": 0.00033,\n  \"final_relaxation_unity\": true,\n  \"n_correctors\": 6,\n  \"proj_site_log\": \"yes\",\n  \"platelet_transport_only\": true,\n  \"material_label_basis\": \"transportedLabel\",\n  \"k0p_m2\": 1.3233024691358022e-17,\n  \"momentum_pressure_coupling\": \"blockCoupled\",\n  \"network_viscosity\": \"kelvinVoigt\",\n  \"tau_v_s\": 0.001474,\n  \"time_scale\": 0.6662239929172198,\n  \"Gc_j_m2\": 9.187645833333335e-05,\n  \"v_p_m3\": 4.6296e-17,\n  \"clot_erosion_tau_pa\": 0.12,\n  \"skeleton_law\": \"valanisLandelTrilinear\",\n  \"G0_phys_pa\": 36500.0,\n  \"skeleton_law_coeffs\": {\n   \"E1_pa\": 62.18324770146027,\n   \"E2_pa\": 37.13126112748116,\n   \"D1\": 0.188,\n   \"D2\": 0.261,\n   \"kappa\": 0.98\n  },\n  \"elastic_courant_modulus\": \"tangent\",\n  \"elastic_courant\": 0.5,\n  \"be_accuracy_epsilon\": 0.005,\n  \"delta_t_s\": 5e-06,\n  \"max_delta_t_s\": 5e-05,\n  \"end_time_s\": 0.02155,\n  \"write_interval_s\": 0.0215,\n  \"wall_budget_h\": 9.7,\n  \"clot_override\": {\n   \"width_D0\": 0.86,\n   \"length_D0\": 2.6666666666666665\n  },\n  \"clot_length_phys_m\": 0.008,\n  \"mm_role\": \"lt\",\n  \"mm_seed_child\": \"MCA_GATE\",\n  \"write_schedule\": {\n   \"movie\": [\n    [\n     0.0,\n     0.0187,\n     0.0011\n    ],\n    [\n     0.01935,\n     0.0215,\n     0.00215\n    ]\n   ],\n   \"be\": [\n    [\n     0.0,\n     0.0121,\n     0.0121\n    ]\n   ]\n  },\n  \"price_basis\": {\n   \"steps_upper\": 8634,\n   \"clock_stop_sets\": 8\n  },\n  \"child_cap_gib\": 4.4,\n  \"role\": \"W86 AT HALF THE STEP TOLERANCE, W86_H (research/designs/2026-11-28-S41-revert-and-W86-half-tolerance.md sec. 2.2, APPROVED in substance by Alireza 2026-11-28 17:56, DECISIONS D6 of docket research/investigations/20261127-0635-S41-two-part-transient-bound/; red team report 24 applied; BATCH 100 launch 1): MCA_W86's configuration with ONE change, be_accuracy_epsilon 0.005 instead of 0.01 (the declared per-step tolerance; the three accuracy bounds it scales, beAccuracy, transport and transient, each halve). A SEEDED cold start from MCA_GATE's last full write (the gate tarball of run 20261112-121136) as MCA_W86 ran, on today's solver (the S40 source, release 139dcb52 again), capped at endTime 0.02155 s (where the arrival ends) with ONE full write at 0.0215 s, the state W86_HC continues. It asks whether W86's near-hold at the fork survives a finer step (HOLD) or squeezes into the lower daughter (SQUEEZE); nothing here is a result until scripts/s41_score.py halftol scores it.\",\n  \"expectation\": \"## W86 at half the step tolerance (BATCH 100): pre-registration, verbatim from research/designs/2026-11-28-S41-revert-and-W86-half-tolerance.md section 3 (APPROVED in substance by Alireza 2026-11-28 17:56, DECISIONS D6 of docket research/investigations/20261127-0635-S41-two-part-transient-bound/; red team report 24 applied). Read at the last frame the run wrote, against the references at the same frame (MCA_W86, run 20261126-054415; the controls W86_S41, W86_S41C and W86_TC, returned).\\n**This child feeds:** gates R-a (local, at release), R-b, V-0, V-1 and V-2, and the report of the arrival (X, clotUxbar, RELEASED stock at 21.5 ms, rows and binder census per 2.5 ms, the arrival sign test); its full write at 0.0215 s is W86_HC's start\\n\\n## 3. Pre-registration (written before the build)\\nInstrument for the reading: `clotXbar` of PHASE_CLOT_MOMENTUM, as in the rest probe. **T** = X(0.04845) - X(0.02155). **v_end** = [X(0.04845) - X(0.045)] / 3.45 ms. Controls, by the same reader: MCA_W86 T 2.5568 um, v_end 0.0399 um/ms; W86_S41C 6.2110, 0.4086; W86_TC 6.2814, 0.4310.\\n\\n| gate | reading | PASS | what a FAILING run or reading looks like |\\n|---|---|---|---|\\n| R-a revert, local (release time) | sha256 of the three solver files | equal to the three values of sec. 2.1 | any difference: the release is refused. Negative test: a one-character change in each file must fail |\\n| R-b revert, in W86_H's log | rows 1-2 of W86_H against MCA_W86's rows 1-2 (MCA_W86's row 2 is already transient-bound, and row 1 prints the eps-dependent `dtBeAccMax`, so no whole row can be equal) | row 1: every logged key equal in every digit except wall-clock and memory keys and `dtBeAccMax`, and dtBeAccMax(W86_H) < dtBeAccMax(MCA_W86). Row 2: every key equal except time, deltaT, trim, `minBoundCell`, `minBoundQ`, `minBoundThetaIRC`, `minBoundRefTheta` (these seven read the new step), wall-clock and memory keys and `dtBeAccMax`, `dtBeAcc`, `dtTransport`, `dtTransient` (these four read the tolerance); binder `transient` in both; `dtBeAcc`, `dtTransport` and `dtTransient` of W86_H each exactly 0.5 x MCA_W86's (parsed doubles; exact in IEEE arithmetic because 0.005 = 0.01/2) | any other differing key, any of the three ratios not exactly 0.5, or row 1's `dtBeAccMax` not smaller: **NO READING** (the build is not today's rule, or the tolerance did not act as designed). The exception list is the numerics analyst's listing of the print site (`.C` L14036-14191 of the S40 source, report 27): every other key is level-n |\\n| V-0 launch 1 complete | W86_H's last row and its writes | t 0.02155 and a full write at 0.0215 s, in one session | a clock stop: W86_H is continued in a second session, and the reading is recorded with \\\"a second restart inside the arrival\\\" |\\n| V-1 today's rule | rate = (Num/D)/Dt on every stepped row of both children (1e-12); no row logs `transientDPeak`, `transientCoh` or `transientRateF0` | 0 defect rows | any defect row or S41 key: **NO READING** |\\n| V-2 the tolerance acted | the log's echo `beAccuracyEpsilon`; rows of W86_H to 0.02155 s | echo 0.005; at least 1,320 rows (1.3 x MCA_W86's 1,015; priced 1,785) | echo 0.01, or fewer than 1,320 rows: **NO READING** (the run was not finer) |\\n| V-3 restart (W86_HC) | `PHASE_CLOT_S25_RESTART state=restored`; its first row against W86_H's last logged step (clotXbar, maxVsClot) | restored; both within 1e-9 relative | refused or off by more than 1e-9: **NO READING** |\\n| V-4 complete | W86_HC's last row | t 0.04845 | the clock stops it earlier: T is NOT READ (a second session continues it) |\\n| **the reading** | T and v_end of W86_HC | **HOLD:** T <= 3.5 um AND v_end <= 0.10 um/ms AND the clot is not through before the rest window: |X_H(0.02155) - X_W86(0.02155)| <= 1.0 um (the three arrivals on file agree within 0.1 um; a clot already in a daughter would be many um ahead). **SQUEEZE:** T >= 5.0 um AND v_end >= 0.25 um/ms | anything else: **INCONCLUSIVE** (a partial slide, or a clot through before 21.55 ms); the matched-time curve against the three controls is reported |\\n| report | arrival at matched time against MCA_W86 and W86_S41 (X, clotUxbar, RELEASED stock at 21.5 ms); rows and binder census per 2.5 ms (`transport` counted with the accuracy bounds); the last q frame (a tongue in the lower daughter or not); the count of cells with q < 0.5 in the lower daughter in W86_H's 0.0215 s write (the CE, with forensics report 23's probe); **the arrival sign test:** H2a predicts sign(X_H - X_W86) = -sign(X_S41 - X_W86) at 21.5 ms with |X_H - X_W86| >= 2 |X_S41 - X_W86|, the branch-sensitivity reading predicts no relation. Reported, not gated | -- | -- |\\n\\n**The lines against the instrument.** The two squeezing runs differ by 0.07 um in T (6.21 and 6.28) although their rest rules differ, and W86 reads 2.56. The gap between the HOLD and SQUEEZE lines (1.5 um) is 20 times that spread; each line sits about 1 um from the control it stands for; the v_end lines sit 2.5x from each control.\\n\\n**What each outcome decides (the conclusions are Alireza's to accept):**\\n- **HOLD:** a finer step reproduces W86's near-hold. Today's rule at the standard tolerance is on the side the finer step confirms. That is consistent with H2a, which predicted it; H2b (the branch-sensitivity reading) is weakened, not excluded: one more perturbation of this size landed on the hold. W86 stays in the 2-D summary as a near-hold confirmed at half the tolerance (one refinement, said so).\\n- **SQUEEZE:** W86's near-hold is not reproduced by a finer step, so it is not a time-converged result (H2b, or the converged outcome is the squeeze). W86 is reported as borderline. Whether a third tolerance (0.0025, about 1.6x the cost again) is worth it is his call.\\n- **INCONCLUSIVE:** no claim; the curve is reported.\",\n  \"_what_a_failing_run_looks_like\": \"**A FAILING run or reading of this child (design sec. 3, column FAILING):**\\n- R-b (rows 1-2 against MCA_W86's): any logged key other than the listed exceptions differs, any of dtBeAcc, dtTransport, dtTransient not exactly 0.5 x MCA_W86's, or row 1's dtBeAccMax not smaller: NO READING (the build is not today's rule, or the tolerance did not act).\\n- V-0: the log's last row is not t 0.02155 or there is no full write at 0.0215 s in one session (a clock stop): W86_H is continued in a second session and the reading is recorded with \\\"a second restart inside the arrival\\\".\\n- V-1: any stepped row whose rate differs from (Num/D)/Dt by more than 1e-12, or any row that logs transientDPeak, transientCoh or transientRateF0: NO READING.\\n- V-2: the echo beAccuracyEpsilon is not 0.005, or fewer than 1,320 rows to 0.02155 s: NO READING (the run was not finer).\\n- Setup: the stopAtClockTime backstop fires before 0.02155 s; a FatalError; the SEED_FROM tarball is not the gate tarball of run 20261112-121136.\",\n  \"_every_number_and_its_source\": {\n   \"inherited\": \"Every key is MCA_W86's (run 20261126-054415; its child text is in archive/retiredChildren.json) except child_id, be_accuracy_epsilon, end_time_s, write_interval_s, write_schedule, wall_budget_h and the prose: design sec. 2.2 \\\"MCA_W86's configuration with beAccuracyEpsilon 0.005 instead of 0.01 ... Same as MCA_W86: the mesh, the seed, every material and numerical key but that one, the end time and the write schedule (W86_S41's and W86_S41C's schedules, so the 0.0215 s state is a written one)\\\".\",\n   \"be_accuracy_epsilon\": \"0.005 = MCA_W86's 0.01 / 2 (design sec. 2.2; exact in IEEE arithmetic, so the three bounds it scales are exactly half, gate R-b). A runtime key (phaseClotProperties beAccuracyEpsilon) inside the solver's range (0, 5e-2] and the generator's (create_cases.py S26_EPS_MAX, s26_epsilon_refusal); the library is the live build (S26 and later read it). The solver echoes it in PHASE_CLOT_S26_CONFIG (gate V-2).\",\n   \"end_time_s\": \"0.02155 s = the 0.0215 s cap + 5e-5 s (one maximum step past the write), W86_S41's end, the pattern of MCA_W86 (full write 0.0484, endTime 0.04845): the generator's end rule needs the end (dtMax/2, 0.1 x the movie interval] past the last mark.\",\n   \"write_interval_s\": \"0.0215 s = end_time_s - 5e-5: OF-13 writes only at a write time or on writeNow (Time.C L1196-1255), so with MCA_W86's 0.0242 nothing would be written at 0.0215; ONE full write there is the continuation's start.\",\n   \"write_schedule\": \"movie [0, 0.0187, 0.0011] + [0.01935, 0.0215, 0.00215] and be [0, 0.0121, 0.0121] = W86_S41's (design sec. 2.2: \\\"W86_S41's and W86_S41C's schedules\\\"): MCA_W86's windows cut at the 0.0215 cap, the last movie mark ON the 0.0215 write.\",\n   \"wall_budget_h\": \"9.7 h = MCA_W86's own budget (design sec. 4). Priced 7.4 to 8.3 h at 15.0 to 16.7 s a step (1,015 rows become about 1,785 to 21.55 ms, x1.76; a lower bound, the replay does not model how the step grows back after a cut): the margin is 1.17x to 1.31x. A clock stop writes a restartable state and a second session continues it.\",\n   \"price_basis\": \"steps_upper 8634 and clock_stop_sets 8, as W86_S41's: ceilings for the generator's log and output sizing; the expected row count (about 1,785) is far below.\",\n   \"output\": \"about 340 MB (W86_S41's tarball; design sec. 4): the same cells, fields and schedule, child_cap_gib 4.4 inherited.\"\n  }\n  }"
+  },
+  {
+   "child_id": "W86_HC",
+   "series": "y_mca",
+   "batches": [
+    100
+   ],
+   "seq": 3,
+   "prev": "W86_H",
+   "retired_on": "2026-11-29",
+   "last_release": {
+    "sha8": "ee1bbf98",
+    "tag": "digest-00ae3aa8b181",
+    "zip": "packages/AM2020_main_case_colab_package.zip",
+    "zip_sha256": "ee1bbf98b6d57888ba962edd56d418bf4ad3e199320a347edc16b8c515c231f2",
+    "archived_by_the_next_release_as": "packages/archive_AM2020_main_case_ee1bbf98.zip"
+   },
+   "run_records": [
+    "20261129-022221-b100-w86-h.md",
+    "20261129-093023-b100-w86-hc.md"
+   ],
+   "run_release": {
+    "sha8": "ee1bbf98",
+    "tag": null,
+    "source": "run record 20261129-093023-b100-w86-hc.md"
+   },
+   "text": "  {\n  \"series\": \"y_mca\",\n  \"child_id\": \"W86_HC\",\n  \"adhesive_strength_pa\": 0.468,\n  \"be_div_scheme\": \"Gauss upwind\",\n  \"bond_hold_dilation\": 4,\n  \"bond_hold_penalty\": 10000000.0,\n  \"clot_erosion_rate\": 0.0,\n  \"platelet_bind_rate\": 5.04,\n  \"platelet_diffusivity\": 0.0,\n  \"platelet_inlet_density_m3\": 0.0,\n  \"platelet_number_density_m3\": 250000000000000.0,\n  \"platelet_yield_m3\": 4.6296e-17,\n  \"release_support_limit\": 0.5,\n  \"residual_chi\": 0.00022222,\n  \"skeleton_dilute_drag_rate\": 0.0,\n  \"skeleton_volume_fraction\": 0.45,\n  \"platelet_adhesion_speed\": 0.001209,\n  \"network_pressure_weight\": \"networkPresence\",\n  \"network_damage_onset_stretch\": 1.5,\n  \"network_damage_stretch_scale\": 1.0,\n  \"network_critical_stretch\": 1.8,\n  \"network_release_time_s\": 0.00033,\n  \"final_relaxation_unity\": true,\n  \"n_correctors\": 6,\n  \"proj_site_log\": \"yes\",\n  \"platelet_transport_only\": true,\n  \"material_label_basis\": \"transportedLabel\",\n  \"k0p_m2\": 1.3233024691358022e-17,\n  \"momentum_pressure_coupling\": \"blockCoupled\",\n  \"network_viscosity\": \"kelvinVoigt\",\n  \"tau_v_s\": 0.001474,\n  \"time_scale\": 0.6662239929172198,\n  \"Gc_j_m2\": 9.187645833333335e-05,\n  \"v_p_m3\": 4.6296e-17,\n  \"clot_erosion_tau_pa\": 0.12,\n  \"skeleton_law\": \"valanisLandelTrilinear\",\n  \"G0_phys_pa\": 36500.0,\n  \"skeleton_law_coeffs\": {\n   \"E1_pa\": 62.18324770146027,\n   \"E2_pa\": 37.13126112748116,\n   \"D1\": 0.188,\n   \"D2\": 0.261,\n   \"kappa\": 0.98\n  },\n  \"elastic_courant_modulus\": \"tangent\",\n  \"elastic_courant\": 0.5,\n  \"be_accuracy_epsilon\": 0.005,\n  \"delta_t_s\": 5e-06,\n  \"max_delta_t_s\": 5e-05,\n  \"end_time_s\": 0.04845,\n  \"write_interval_s\": 0.0242,\n  \"wall_budget_h\": 5.5,\n  \"clot_override\": {\n   \"width_D0\": 0.86,\n   \"length_D0\": 2.6666666666666665\n  },\n  \"clot_length_phys_m\": 0.008,\n  \"mm_role\": \"lt\",\n  \"mm_seed_child\": \"MCA_GATE\",\n  \"write_schedule\": {\n   \"movie\": [\n    [\n     0.0,\n     0.0484,\n     0.0011\n    ]\n   ],\n   \"be\": [\n    [\n     0.0,\n     0.0484,\n     0.0121\n    ]\n   ]\n  },\n  \"price_basis\": {\n   \"steps_upper\": 8634,\n   \"clock_stop_sets\": 8\n  },\n  \"child_cap_gib\": 4.4,\n  \"restart_kind\": \"continuation\",\n  \"restart_source_child\": \"W86_H\",\n  \"role\": \"W86 AT HALF THE STEP TOLERANCE, W86_HC, the continuation (research/designs/2026-11-28-S41-revert-and-W86-half-tolerance.md sec. 2.2, APPROVED in substance by Alireza 2026-11-28 17:56, DECISIONS D6 of docket research/investigations/20261127-0635-S41-two-part-transient-bound/; red team report 24 applied; BATCH 100 launch 2): a restart of W86_H's 0.0215 s write on the same build, the same be_accuracy_epsilon 0.005, to MCA_W86's end 0.04845 s (writes at 0.0242 and 0.0484 as MCA_W86). Launched only after R-a, R-b, V-0, V-1 and V-2 pass on W86_H; RESTART_FROM = W86_H's case-after-run tarball. It produces THE READING: T = X(0.04845) - X(0.02155) and v_end of clotXbar against the HOLD and SQUEEZE lines. Nothing here is a result until scripts/s41_score.py halftol scores it.\",\n  \"expectation\": \"## W86 at half the step tolerance (BATCH 100): pre-registration, verbatim from research/designs/2026-11-28-S41-revert-and-W86-half-tolerance.md section 3 (APPROVED in substance by Alireza 2026-11-28 17:56, DECISIONS D6 of docket research/investigations/20261127-0635-S41-two-part-transient-bound/; red team report 24 applied). Read at the last frame the run wrote, against the references at the same frame (MCA_W86, run 20261126-054415; the controls W86_S41, W86_S41C and W86_TC, returned).\\n**This child feeds:** gates V-1, V-3 and V-4 and THE READING (T and v_end of clotXbar: HOLD / SQUEEZE / INCONCLUSIVE), and the report of the matched-time curve, the last q frame and the count of cells with q < 0.5 in the lower daughter\\n\\n## 3. Pre-registration (written before the build)\\nInstrument for the reading: `clotXbar` of PHASE_CLOT_MOMENTUM, as in the rest probe. **T** = X(0.04845) - X(0.02155). **v_end** = [X(0.04845) - X(0.045)] / 3.45 ms. Controls, by the same reader: MCA_W86 T 2.5568 um, v_end 0.0399 um/ms; W86_S41C 6.2110, 0.4086; W86_TC 6.2814, 0.4310.\\n\\n| gate | reading | PASS | what a FAILING run or reading looks like |\\n|---|---|---|---|\\n| R-a revert, local (release time) | sha256 of the three solver files | equal to the three values of sec. 2.1 | any difference: the release is refused. Negative test: a one-character change in each file must fail |\\n| R-b revert, in W86_H's log | rows 1-2 of W86_H against MCA_W86's rows 1-2 (MCA_W86's row 2 is already transient-bound, and row 1 prints the eps-dependent `dtBeAccMax`, so no whole row can be equal) | row 1: every logged key equal in every digit except wall-clock and memory keys and `dtBeAccMax`, and dtBeAccMax(W86_H) < dtBeAccMax(MCA_W86). Row 2: every key equal except time, deltaT, trim, `minBoundCell`, `minBoundQ`, `minBoundThetaIRC`, `minBoundRefTheta` (these seven read the new step), wall-clock and memory keys and `dtBeAccMax`, `dtBeAcc`, `dtTransport`, `dtTransient` (these four read the tolerance); binder `transient` in both; `dtBeAcc`, `dtTransport` and `dtTransient` of W86_H each exactly 0.5 x MCA_W86's (parsed doubles; exact in IEEE arithmetic because 0.005 = 0.01/2) | any other differing key, any of the three ratios not exactly 0.5, or row 1's `dtBeAccMax` not smaller: **NO READING** (the build is not today's rule, or the tolerance did not act as designed). The exception list is the numerics analyst's listing of the print site (`.C` L14036-14191 of the S40 source, report 27): every other key is level-n |\\n| V-0 launch 1 complete | W86_H's last row and its writes | t 0.02155 and a full write at 0.0215 s, in one session | a clock stop: W86_H is continued in a second session, and the reading is recorded with \\\"a second restart inside the arrival\\\" |\\n| V-1 today's rule | rate = (Num/D)/Dt on every stepped row of both children (1e-12); no row logs `transientDPeak`, `transientCoh` or `transientRateF0` | 0 defect rows | any defect row or S41 key: **NO READING** |\\n| V-2 the tolerance acted | the log's echo `beAccuracyEpsilon`; rows of W86_H to 0.02155 s | echo 0.005; at least 1,320 rows (1.3 x MCA_W86's 1,015; priced 1,785) | echo 0.01, or fewer than 1,320 rows: **NO READING** (the run was not finer) |\\n| V-3 restart (W86_HC) | `PHASE_CLOT_S25_RESTART state=restored`; its first row against W86_H's last logged step (clotXbar, maxVsClot) | restored; both within 1e-9 relative | refused or off by more than 1e-9: **NO READING** |\\n| V-4 complete | W86_HC's last row | t 0.04845 | the clock stops it earlier: T is NOT READ (a second session continues it) |\\n| **the reading** | T and v_end of W86_HC | **HOLD:** T <= 3.5 um AND v_end <= 0.10 um/ms AND the clot is not through before the rest window: |X_H(0.02155) - X_W86(0.02155)| <= 1.0 um (the three arrivals on file agree within 0.1 um; a clot already in a daughter would be many um ahead). **SQUEEZE:** T >= 5.0 um AND v_end >= 0.25 um/ms | anything else: **INCONCLUSIVE** (a partial slide, or a clot through before 21.55 ms); the matched-time curve against the three controls is reported |\\n| report | arrival at matched time against MCA_W86 and W86_S41 (X, clotUxbar, RELEASED stock at 21.5 ms); rows and binder census per 2.5 ms (`transport` counted with the accuracy bounds); the last q frame (a tongue in the lower daughter or not); the count of cells with q < 0.5 in the lower daughter in W86_H's 0.0215 s write (the CE, with forensics report 23's probe); **the arrival sign test:** H2a predicts sign(X_H - X_W86) = -sign(X_S41 - X_W86) at 21.5 ms with |X_H - X_W86| >= 2 |X_S41 - X_W86|, the branch-sensitivity reading predicts no relation. Reported, not gated | -- | -- |\\n\\n**The lines against the instrument.** The two squeezing runs differ by 0.07 um in T (6.21 and 6.28) although their rest rules differ, and W86 reads 2.56. The gap between the HOLD and SQUEEZE lines (1.5 um) is 20 times that spread; each line sits about 1 um from the control it stands for; the v_end lines sit 2.5x from each control.\\n\\n**What each outcome decides (the conclusions are Alireza's to accept):**\\n- **HOLD:** a finer step reproduces W86's near-hold. Today's rule at the standard tolerance is on the side the finer step confirms. That is consistent with H2a, which predicted it; H2b (the branch-sensitivity reading) is weakened, not excluded: one more perturbation of this size landed on the hold. W86 stays in the 2-D summary as a near-hold confirmed at half the tolerance (one refinement, said so).\\n- **SQUEEZE:** W86's near-hold is not reproduced by a finer step, so it is not a time-converged result (H2b, or the converged outcome is the squeeze). W86 is reported as borderline. Whether a third tolerance (0.0025, about 1.6x the cost again) is worth it is his call.\\n- **INCONCLUSIVE:** no claim; the curve is reported.\",\n  \"_what_a_failing_run_looks_like\": \"**A FAILING run or reading of this child (design sec. 3, column FAILING):**\\n- V-3: no `PHASE_CLOT_S25_RESTART state=restored` line, or its first row differs from W86_H's last logged step in clotXbar or maxVsClot by more than 1e-9 relative: NO READING.\\n- V-1: any stepped row whose rate differs from (Num/D)/Dt by more than 1e-12, or any row that logs an S41 key: NO READING.\\n- V-4: the last row is not t 0.04845 (the clock stops it earlier): T is NOT READ and a second session continues it.\\n- The reading: anything other than HOLD (T <= 3.5 um AND v_end <= 0.10 um/ms AND |X_H(0.02155) - X_W86(0.02155)| <= 1.0 um) or SQUEEZE (T >= 5.0 um AND v_end >= 0.25 um/ms) is INCONCLUSIVE (a partial slide, or a clot through before 21.55 ms); the matched-time curve against the controls is reported and no claim is made.\\n- Setup: restart_driver exits 2, 3 or 4 (the source's last full write is not at its endTime 0.0215 s, a dictionary differs beyond endTime and the write windows, or the state lacks the S34 markers); a FatalError.\",\n  \"_every_number_and_its_source\": {\n   \"inherited\": \"Every key is W86_H's (so MCA_W86's but the tolerance) except child_id, end_time_s, write_interval_s, write_schedule, wall_budget_h, restart_kind, restart_source_child and the prose: create_cases.py continuation_refusal (CONTINUATION_FREE). It carries W86_S41C's definition with be_accuracy_epsilon 0.005 (design sec. 2.2) and no solver_library pin (the live build: S40 source).\",\n   \"be_accuracy_epsilon\": \"0.005 as W86_H (the same value on both, or the continuation would differ from its source: continuation_refusal; restart_driver refuses a restart whose dictionaries differ).\",\n   \"end_time_s, write_interval_s\": \"0.04845 s and 0.0242 s = MCA_W86's (design sec. 2.2: \\\"to 0.04845 s\\\"); write times count from beginTime 0, which uniform/time carries across the restart (OF-13 Time.C L231-242, TimeIO.C L240), so the writes fall at 0.0242 and 0.0484 as MCA_W86's.\",\n   \"write_schedule\": \"MCA_W86's own: movie [0, 0.0484, 0.0011], be [0, 0.0484, 0.0121] (CONTINUATION_FREE holds write_schedule; the generator's end rule holds: endTime 0.04845 is 5e-5 past the last movie mark 0.0484).\",\n   \"restart_kind\": \"continuation: restart_driver masks controlDict endTime and writeInterval and the movieSet*/beSet* windows and refuses a source write that is not the source's last scheduled write.\",\n   \"wall_budget_h\": \"5.5 h = the design's clock budget (sec. 4). Priced 3.6 to 4.0 h at 15.0 to 16.7 s a step (623 rows become about 870 after 21.55 ms, x1.40; a lower bound): the margin is 1.38x to 1.53x.\",\n   \"output\": \"about 580 MB (W86_S41C's tarball; design sec. 4): the same cells, fields and schedule, child_cap_gib 4.4 inherited.\"\n  }\n  }"
   }
  ],
  "series": {
@@ -4421,6 +4475,27 @@
     "W86_S41C",
     "W86_TC"
    ]
+  },
+  "100": {
+   "tables": {
+    "BATCHES": "(\"W86_H W86_HC\", 15.2, \"BATCH 100 (W86 AT HALF THE STEP TOLERANCE, S41 REVERTED; research/designs/2026-11-28-S41-revert-and-W86-half-tolerance.md, APPROVED in substance by Alireza 2026-11-28 17:56, DECISIONS D6 of docket research/investigations/20261127-0635-S41-two-part-transient-bound/; red team report 24 applied). TWO launches on the 1-core runtime, each its own Colab session, in order: 1 = W86_H, MCA_W86's configuration with beAccuracyEpsilon 0.005 instead of 0.01 as a SEEDED cold start from the gate tarball of run 20261112-121136 to 0.02155 s with a full write at 0.0215 s; 2 = W86_HC, its continuation from W86_H's 0.0215 s write to 0.04845 s (launch it only after R-a, R-b, V-0, V-1 and V-2 pass). The solver is the S40 source again (release 139dcb52); no reference library is built. Does a finer step hold W86's near-hold at the fork or squeeze it into the lower daughter? The pre-registration is each child's `expectation`, verbatim.)\")",
+    "LAUNCHES": "{1: (\"W86_H\", 9.7), 2: (\"W86_HC\", 5.5)}",
+    "PROBE_RUNS/2": "('W86_HC', 'W86_H', 'W86_H-returned-run', '21.5', None, None)",
+    "ONE_CORE_BATCHES": true,
+    "LAUNCH_CONCURRENCY": "1",
+    "PROBE_LAUNCHES": "(2,)",
+    "SEED_LAUNCHES": "(1,)"
+   },
+   "comments": [
+    "    # BATCH 100 (the half-tolerance W86; design research/designs/2026-11-28-S41-revert-and-W86-half-tolerance.md sec. 2.2 and 4): launch 1 = W86_H (9.7 h backstop, priced 7.4 to 8.3 h), launch 2 = W86_HC (5.5 h backstop, priced 3.6 to 4.0 h). Hours = the children's wall budgets.",
+    "# BATCH 100 is the half-tolerance W86 (BATCHES[100], LAUNCHES[100], SEED_LAUNCHES, PROBE_LAUNCHES, PROBE_RUNS; design research/designs/2026-11-28-S41-revert-and-W86-half-tolerance.md, docket research/investigations/20261127-0635-S41-two-part-transient-bound/): TWO launches, each its own 1-core Colab runtime, in order. Launch 1 (W86_H): SEED_FROM = the OLD gate tarball (run 20261112-121136), RESTART_FROM empty; refused with SEED_FROM empty or RESTART_FROM set. Launch 2 (W86_HC): RESTART_FROM = W86_H's case-after-run tarball (its 0.0215 s write), SEED_FROM empty; refused with RESTART_FROM empty or SEED_FROM set. No reference library is cloned or built for either launch (REFERENCE_LIBRARY_BY_BATCH has no entry for BATCH 100)."
+   ],
+   "retired_on": "2026-11-29",
+   "reason": "returned and retired from the active set on 2026-11-29 (children W86_H W86_HC; design 2026-11-25-active-set-release.md); its rows are in cases/AM2020_planar_mural_detachment/archive/retiredChildren.json (key batches), the run reproduces from release ee1bbf98 (tag digest-00ae3aa8b181) or the release its run record names, not from this package",
+   "children": [
+    "W86_H",
+    "W86_HC"
+   ]
   }
  },
  "log": [
@@ -5202,6 +5277,118 @@
    ],
    "controls_sha256_before": "ea8452724e42f0fd30574f1d5ac19a4c4b6ad08833d5dca97c351ad561120209",
    "controls_sha256_after": "2527fbbfc486b06a4dc462f6b8cdfd77dce0f9ac07dd3cdde3cccd6241c5c00d"
+  },
+  {
+   "on": "2026-11-29",
+   "retired": [
+    "W86_H",
+    "W86_HC"
+   ],
+   "series": [],
+   "batches": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100
+   ],
+   "controls_sha256_before": "975d5f6ecf5ea0eda642ec26a0e51496376e5b2094a5414f6fa5f6e05f76c39e",
+   "controls_sha256_after": "c97487dc8895e36030a9717220bf1005e0baf4eec3aeb91d1d7eb53b2ae68d80"
   }
  ],
  "top_order": [
@@ -5279,5 +5466,5 @@
   },
   "_what": "create_cases.py INTERVAL_LEGACY_CONTROLDICT_SHA256 as it stood at the retirement (CE ruling R5): {child id: sha256 of its WRITTEN controlDict}. revive of any of these ids needs its pin put back in create_cases.py, with INTERVAL_LEGACY_MAP_SHA256 recomputed (interval_legacy_map_sha), or generation refuses it."
  },
- "integrity_sha256": "4e20ea4de3ad496736b5266d089065bcd729bed95d3b39f0aaf729538e020f95"
+ "integrity_sha256": "b16a7984a6d7177356231355aa51681343552d3e250e1ce199f86a7031c3134a"
 }
