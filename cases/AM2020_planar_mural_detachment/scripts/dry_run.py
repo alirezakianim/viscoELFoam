@@ -517,8 +517,8 @@ def clot_override_checks(only: str | None = None) -> None:
     key with no override or on the gate. The width bounds and the pin come from the controls (the widest daughter, D0), never from a number typed here."""
     lts = [c["child_id"] for c in controls_children() if c["series"] == "y_mca" and c.get("mm_role") == "lt"]
     gate = role_child("y_mca", mm_role="gate")
-    assert len(lts) >= 2 and all("clot_override" in c for c in controls_children() if c["child_id"] in lts), lts
-    W, R = lts[0], lts[1]
+    assert len(lts) >= 1 and all("clot_override" in c for c in controls_children() if c["child_id"] in lts), lts
+    W, R = lts[0], lts[1] if len(lts) > 1 else lts[0]   # S43 (BATCH 102) stages one clot child: each row is its own mutation, so one child carries both roles
     sc = _Scratch("ov")
     try:
         c0 = sc.controls()
@@ -1137,14 +1137,14 @@ def s33_tooling_checks(only: str | None = None) -> None:
 # Run alone: python3 -B -c "import dry_run; dry_run.s34tt_checks('<section>')"   (sections: expect, refusals, patched, units; about 30 s per generation)
 #   gen       each new child generates alone; its controls entry differs from MCA_S29's only in the keys its cell names; its generated files differ from MCA_S29's in child.json and constant/phaseClotProperties only,
 #             and the dictionary differs in exactly the lines its cell names (G, E1, E2 for 36.5 kPa; the two stretches for 1.50 / 1.80); the clot block and the write plan (4.321 GiB) are MCA_S29's.
-#   expect    (re-aimed, BATCH 101) W86_TK and W86_LC carry the S42 design 2026-11-29-S42-skeleton-law-tension-branch.md sec. 12 verbatim at the end of `expectation`; three plants (a line removed, the G3 band [7, 45] -> [7, 46] %, a clause added) are refused on each.
+#   expect    (re-aimed, BATCH 102) W86_DT carries the S43 design 2026-11-30-S43-tension-only-damage-driver.md sec. 12 and 12a verbatim at the end of `expectation`; three plants (a line removed, the P1 band [0.70, 1.30] -> [0.70, 1.31], a clause added) are refused.
 #   halftol   RETIRED with W86_H / W86_HC (BATCH 100 retired; no active child is a continuation, so the continuation refusals it tested are reached by none; OI-147: a batch that adds a restart or probe child brings it back from the release that last held it)
 #   refusals  R1-R7, R9 and the non-Y series: each one-key negative in a scratch controls is refused for its own words (see the table in design section 5).
 #   patched   R8 and R10: the writer that keeps the series' G is refused by the readback and, with the readback removed, writes the defect; the exemption's key set too narrow is refused as "differs from its gate".
 #   units     R11: y_gate/y_mm_units.py exits 0; four defects planted in a copy (E1 = G0, a child_material that ignores G0, the table at 29.3 kPa, the E2 ratio dropped) each make it exit 1.
 #   preempt   the s32 negative "the source edited, the probe not" with the three ids absent from its tuple is pre-empted by the pairs rule ("differs from its gate"), and with them present it fails on "differs from its source".
 #   batch91   the notebook's BATCH 91: BATCHES / LAUNCHES / seeds / restarts / launch_plan refusals; every launch's filter generates by itself, one child, 4.321 GiB.
-TENSION_DESIGN = "research/designs/2026-11-29-S42-skeleton-law-tension-branch.md"     # (re-aimed at the BATCH 101 build: the half-tolerance design 2026-11-28-S41-revert-and-W86-half-tolerance.md is on file, its children retired)
+TENSION_DESIGN = "research/designs/2026-11-30-S43-tension-only-damage-driver.md"     # (re-aimed at the BATCH 102 build: the S42 design 2026-11-29-S42-skeleton-law-tension-branch.md is on file, its children W86_TK / W86_LC retired; before, at the BATCH 101 build: the half-tolerance design 2026-11-28-S41-revert-and-W86-half-tolerance.md is on file, its children retired)
 
 
 def _s34tt_edit(pid, **kw):
@@ -1166,16 +1166,16 @@ def s34tt_child() -> str:
 
 
 def _s34tt_expect_section() -> None:
-    """The two S42 children carry the pre-registration of TENSION_DESIGN sec. 12 (from "## 12. Pre-registration" to "## 13. Decisions") verbatim after one heading and one feeds line: the expectation
-    ENDS with that text, character for character, on both. Three plants must each be refused; a controls text that is not an exact slice of the design makes THIS section fail (it never edits either)."""
+    """The S43 child W86_DT carries the pre-registration of TENSION_DESIGN sec. 12 and 12a (from "## 12. Pre-registration" to "## 13. Decisions") verbatim after one heading and one feeds line: the expectation
+    ENDS with that text, character for character. Three plants must each be refused; a controls text that is not an exact slice of the design makes THIS section fail (it never edits either)."""
     # RE-AIMED at the BATCH 100 build (2026-11-28; the S41 children W86_S41, W86_S41C and W86_TC retired): each active clot child's expectation ENDS with sec. 3 of HALFTOL_DESIGN verbatim ("## 3. Pre-registration" up to
     # "## 4. Cost"), after one heading and one 'This child feeds' line. Three plants per child (a line removed, T <= 3.5 -> 3.6 um, a clause added) are refused.
     controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
     kids = {c["child_id"]: c for c in controls["children"]}
     d = (S262_REPO / TENSION_DESIGN).read_text()
     stage = {"3": d[d.index("## 12. Pre-registration"):d.index("## 13. Decisions")].rstrip("\n")}
-    want = {"W86_TK": "3", "W86_LC": "3"}
-    assert set(want) <= set(kids) and "G4 the step is unchanged" in stage["3"] and "Prediction P1" in stage["3"] and "[7, 45] %" in stage["3"] and len(stage["3"]) > 2500, {k: len(v) for k, v in stage.items()}
+    want = {"W86_DT": "3"}      # RE-AIMED at the BATCH 102 build (2026-11-30; W86_TK and W86_LC retired): the S43 design's sec. 12 + 12a, three plants as before, the P1 band [0.70, 1.30] altered in the plant
+    assert set(want) <= set(kids) and "**G4** the median deltaT ratio" in stage["3"] and "**P1 (regression, pre-registered):**" in stage["3"] and "[0.70, 1.30]" in stage["3"] and "## 12a." in stage["3"] and len(stage["3"]) > 2500, {k: len(v) for k, v in stage.items()}
 
     def defects(texts: dict) -> list:
         out = []
@@ -1194,11 +1194,11 @@ def _s34tt_expect_section() -> None:
             assert isinstance(kids[cid][key], str) and len(kids[cid][key]) > 200, (cid, key)
     for N in want:
         line2 = [l for l in stage[want[N]].split("\n") if l.strip()][2]
-        altered = good[N].replace("[7, 45] %", "[7, 46] %")
-        for label, texts in ((f"a line removed from {N}", {N: good[N].replace(line2, "")}), (f"a word altered in {N} (the G3 band [7, 45] % -> [7, 46] %)", {N: altered}),
+        altered = good[N].replace("[0.70, 1.30]", "[0.70, 1.31]")
+        for label, texts in ((f"a line removed from {N}", {N: good[N].replace(line2, "")}), (f"a word altered in {N} (the P1 band [0.70, 1.30] -> [0.70, 1.31])", {N: altered}),
                              (f"a clause added to {N}", {N: good[N] + " (the band may be widened after the run.)"})):
             assert good[N] != texts[N] and defects(texts), label
-    print(f"   S42 expect: {sorted(want)} carry the S42 design's sec. 12 verbatim ({len(stage['3'])} characters); 3 plants refused on each")
+    print(f"   S43 expect: {sorted(want)} carry the S43 design's sec. 12 and 12a verbatim ({len(stage['3'])} characters); 3 plants refused on each")
 
 
 def _s34tt_refusals_section() -> None:
@@ -1295,7 +1295,7 @@ def _s42_tension_section() -> None:
     D = s34tt_child()
     kids = {c["child_id"]: c for c in json.loads((CASE / "constant" / "mainCaseControls.json").read_text())["children"]}
     tension = {k for k, _dk in gen.S42_LT_TENSION}
-    cc = {k: v for k, v in kids[D]["skeleton_law_coeffs"].items() if k not in tension}     # the five-key base: since BATCH 101 the first active lt child (W86_TK) already carries the three, W86_LC does not; the section builds the eight-key and the refused variants itself
+    cc = {k: v for k, v in kids[D]["skeleton_law_coeffs"].items() if k not in tension}     # the five-key base: the first active lt child (W86_DT, since BATCH 102) carries none of the three (W86_TK, which did, is retired); the section builds the eight-key and the refused variants itself
     assert len(cc) == 5 and not (tension & set(cc)), (D, sorted(cc))
     c8 = dict(cc, E2t_pa=gen.Y_MM_TENSION["e2t"] * 0.5 * cc["E1_pa"], D1t=gen.Y_MM_TENSION["D1t"], D2t=gen.Y_MM_TENSION["D2t"])
     seen = {}
@@ -2673,13 +2673,18 @@ WATCHER_KINDS = (({"verdict": "FAIL", "clauses": [
                  ({"verdict": "WATCHER_ERROR", "reason": "no 0.005 frame", "clauses": []}, True),
                  ("{ not json", True),
                  ({"verdict": "NOT_REACHED", "reason": "the child ended first"}, False))
-WATCHER_WAVES = ((0, 1, 2), (3, 4))
+def _watcher_ids() -> list:
+    return [c["child_id"] for role in ("lt", "gate") for c in controls_children() if c["series"] == "y_mca" and c.get("mm_role") == role]
+
+
+# Three clot-solver children: two waves. Two (S43, BATCH 102: one clot child and the gate): three waves of a stopped and an unstopped kind each, the PASS kind (1) used twice.
+WATCHER_WAVES = ((0, 1, 2), (3, 4)) if len(_watcher_ids()) >= 3 else ((0, 1), (2, 4), (3, 1))
 
 
 def watcher_records(wave: int) -> dict:
-    ids = [c["child_id"] for role in ("lt", "gate") for c in controls_children() if c["series"] == "y_mca" and c.get("mm_role") == role]
+    ids = _watcher_ids()
     kinds = WATCHER_WAVES[wave]
-    assert len(ids) >= len(kinds) and sorted(k for w in WATCHER_WAVES for k in w) == list(range(len(WATCHER_KINDS))), (ids, WATCHER_WAVES)
+    assert len(ids) >= len(kinds) and {k for w in WATCHER_WAVES for k in w} == set(range(len(WATCHER_KINDS))), (ids, WATCHER_WAVES)
     return {cid: k for cid, k in zip(ids, kinds)}
 
 
@@ -2712,9 +2717,11 @@ def main() -> int:
     KEPT = kept_children()
     ACTIVE = active_ids()
     lt_cold = role_child("y_mca", mm_role="lt")                                        # the first clot child (it starts from its gate)
-    lt_second = role_child("y_mca", mm_role="lt", index=1)                             # a second clot child (no active child restarts from a written state: the old role is gone)
+    n_lt = sum(1 for c in controls_children() if c["series"] == "y_mca" and c.get("mm_role") == "lt")
+    # S43 (BATCH 102) stages ONE clot child; the crash and incomplete scenarios below are separate variants, so one child can carry both.
+    lt_second = role_child("y_mca", mm_role="lt", index=1) if n_lt > 1 else lt_cold  # a second clot child when there is one
     ax_steady = role_child("ax_ret", ax_role="steady")                                 # the round vessel's stock-solver child
-    assert len(set(ACTIVE)) == len(ACTIVE) == KEPT and {lt_cold, lt_second, ax_steady} <= set(ACTIVE) and lt_cold != lt_second, (ACTIVE, lt_cold, lt_second, ax_steady)
+    assert len(set(ACTIVE)) == len(ACTIVE) == KEPT and {lt_cold, lt_second, ax_steady} <= set(ACTIVE) and (lt_cold != lt_second or n_lt == 1), (ACTIVE, lt_cold, lt_second, ax_steady)
 
     def healthy(r, code):
         assert code == 0, f"exit {code}"

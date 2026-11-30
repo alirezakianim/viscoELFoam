@@ -1341,6 +1341,14 @@ class phaseClotAxisymmetricFluid
                                   // with thetaC + thetaH >= 1e-9, for the
                                   // HoverRaw count. Not restart state: it
                                   // starts again at 0 on a restart.
+    bool s43ReseedH_;             // S43 (design 2026-11-30-S43 section 7
+                                  // item 5): true until restoreRestartState()
+                                  // restores a state dictionary; the first
+                                  // solveDamage() then sets H := chi psi+raw
+                                  // (an H read from a seed is in the old
+                                  // driver's measure) instead of the max.
+    bool s43ReseedLogged_;        // S43: the PHASE_CLOT_S43 reseedH line is
+                                  // printed once, at the first solveDamage().
     //  S34 T (design 2026-11-19-S34 section 2.1), log-only: per cell, from
     //  the last solveContentComponents() of this step, ref/theta before the
     //  step, after the predictor, and the largest ratio before the step over
@@ -2959,14 +2967,9 @@ class phaseClotAxisymmetricFluid
     //  expression at l1 = lc (damagePartitionKernel::progressiveCeiling).
     scalar progressiveDamageCeiling() const;
 
-    //- S34 B: the isochoric energy per unit G the damage driver stores at
-    //  be with the driver's J (skeletonLawKernel::damageEnergy), refused
-    //  under LT where be is not SPD.
-    scalar damageIsochoricEnergy(const symmTensor& beV, const scalar JV) const;
-
-    //- S34 B (DECISIONS D5): w_c per unit G, damageIsochoricEnergy at the
-    //  incompressible uniaxial be = diag(lc^2, 1/lc, 1/lc), lc the rupture
-    //  stretch networkCriticalStretch_.
+    //- S43 (design 2026-11-30-S43 section 7 item 4): the threshold per unit
+    //  G the phase field uses, wT = w(lc) (skeletonLawKernel::
+    //  tensileThresholdEnergy), lc the rupture stretch networkCriticalStretch_.
     scalar damageThresholdEnergy() const;
 
     //- S23 rev. 4.1 section 13.2 item 1: the torn set T = isSkel AND d* >=

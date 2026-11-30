@@ -1344,8 +1344,175 @@ def s34_dictionary(case: Path) -> dict:
     lc = re.search(r"^\s*networkCriticalStretch\s+([-\d.eE+]+)\s*;", t, re.M)
     law = re.search(r"^\s*skeletonLaw\s+(\w+)\s*;", t, re.M)
     blk = re.search(r"^\s*skeletonLawCoeffs\s*\{([^}]*)\}", t, re.M)
+    top = lambda k: (lambda m: float(m.group(1)) if m else None)(re.search(r"^" + k + r"\s+([-\d.eE+]+)\s*;", t, re.M))
     return {"lc": float(lc.group(1)) if lc else None, "law": law.group(1) if law else "shipped",
-            "coeffs": {k: float(v) for k, v in re.findall(r"(\w+)\s+([-\d.eE+]+)\s*;", blk.group(1))} if blk else None}
+            "coeffs": {k: float(v) for k, v in re.findall(r"(\w+)\s+([-\d.eE+]+)\s*;", blk.group(1))} if blk else None,
+            # S43: the tensile driver's arguments, as the solver reads them (top-level keys; None when absent: not measured)
+            "phi0": top("skeletonVolumeFraction"), "kappa": top("networkPressureCoeff"), "phiSMax": top("phiSMax"), "residualChi": top("residualChi")}
+
+
+# ---- S43 (design 2026-11-30-S43 rev. 3 sections 4, 10, 12 G2/G3c): the tensile damage driver ----
+S43_REL = 1e-9          # G2: the PHASE_CLOT_S43 line prints %.17g; this port's tauHat is exact and its Simpson wT good to ~1e-15
+S43_DRV_KEYS = ("nOnset", "nOnsetTail", "nOnsetVolumetricDriven", "nOnsetVolumetricDrivenEdge", "nOnsetPacked")
+
+
+def s43_tau(law: str, coeffs: dict | None):
+    """tauHat(l) per unit G: neo-Hookean l^2; LT/C-A A + B l + C l^2 on lt_table's segment (k = #breaks at or below l, skeletonLawKernel::segOf)."""
+    if law != "valanisLandelTrilinear":
+        return lambda l: l * l
+    hi, abc = lt_table(coeffs)
+    return lambda l: (lambda A, B, C: A + B * l + C * l * l)(*abc[sum(x <= l for x in hi)])
+
+
+def s43_threshold(lc: float, law: str, coeffs: dict | None) -> float:
+    """S43's wT = w(lc) = int_1^lc tauHat(x)/x dx per unit G: neo-Hookean (lc^2 - 1)/2; LT by Simpson (lt_w), not the solver's closed form."""
+    return lt_w(*lt_table(coeffs), lc) if law == "valanisLandelTrilinear" else 0.5 * (lc * lc - 1.0)
+
+
+def s43_expected(d: dict) -> dict:
+    """sc, wT and the four spots (design section 10) computed here from the dictionary, not by the solver's kernel: lbar = (1.9, 1.05, 1/1.995)
+    made isochoric, occ 1 (thetaNetRef phi0) at J_a 0.7 / 1.0 / 1.3, and the edge cell at J_a 0.7 with thetaNetRef = residualChi phi0;
+    sig' = tauHat(lbar_i) - mean - J_a occ kappa (pole - phi0)(a - phi0)/(a (pole - a)), a = phi0/J_a; spot = <max sig'/sc>^2, None beyond the pole."""
+    lc, law, co = d["lc"], d["law"], d["coeffs"]
+    tau = s43_tau(law, co)
+    sc = (2.0 / 3.0) * (tau(lc) - tau(lc ** -0.5))
+    wt = s43_threshold(lc, law, co)
+    phi0, kap, rchi = d["phi0"], d["kappa"], d["residualChi"]
+    pole = 1.0 if law == "valanisLandelTrilinear" else d["phiSMax"]
+    lb = (1.9, 1.05, 1.0 / 1.995)
+    cb = (lb[0] * lb[1] * lb[2]) ** (1.0 / 3.0)
+    t = [tau(x / cb) for x in lb]
+    dev = max(t) - sum(t) / 3.0
+    spots = {}
+    for key, ja, ref in (("spot07", 0.7, phi0), ("spot10", 1.0, phi0), ("spot13", 1.3, phi0), ("spotEdge", 0.7, rchi * phi0)):
+        a = phi0 / ja
+        if not 0 < a < pole:
+            spots[key] = None
+            continue
+        occ = min(1.0, ref / (rchi * phi0))
+        r = (dev - ja * occ * kap * (pole - phi0) * (a - phi0) / (a * (pole - a))) / sc
+        spots[key] = max(r, 0.0) ** 2
+    return {"sc": sc, "wT": wt, **spots}
+
+
+def s43_check(text: str, d: dict, cfg: dict | None) -> tuple:
+    """G-S43 (design section 12 G2 and G3c), on a log whose PHASE_CLOT_S34_CONFIG carries damageDriver=tensileStress (an S43 build; else (None, N/A)).
+    G2: damageCriticalStress = sc; one PHASE_CLOT_S43 spot line whose sc, wT and spot07/spot10/spot13/spotEdge equal s43_expected to S43_REL (`none` only where
+      the state lies beyond the pole). G3c: every PHASE_CLOT_DAMAGE_DRIVER line carries S43_DRV_KEYS (non-negative integers, each population inside nOnset,
+      the edge count inside the volumetric-driven one) and maxSigRatio (a number or none), and nOnsetVolumetricDrivenEdge = 0 on EVERY line. The reseed line
+      (PHASE_CLOT_S43 reseedH=<0|1> nReseeded=<n>, once) must be present and readable where a DAMAGE_DRIVER line is; its value is REPORTED (V7 reads it).
+    Logged, not gated: nOnset, nOnsetTail, nOnsetVolumetricDriven, nOnsetPacked, maxSigRatio. Then the expansion watch (s43_watch, rev. 3.1
+    sec. 12a: T1, T2 gated). Returns (why or None, report dict)."""
+    if not cfg or cfg.get("damageDriver") is None:
+        return None, {"s43": False, "note": "N/A: no damageDriver on PHASE_CLOT_S34_CONFIG (a pre-S43 build: today's driver)"}
+    rep: dict = {"s43": True}
+    if cfg.get("damageDriver") != "tensileStress":
+        return f"damageDriver {cfg.get('damageDriver')!r} is not 'tensileStress'", rep
+    need = [k for k in ("lc", "phi0", "kappa", "residualChi") if d.get(k) is None] + (["phiSMax"] if d["law"] != "valanisLandelTrilinear" and d.get("phiSMax") is None else [])
+    if need:
+        return f"the dictionary lacks {need} (not measured)", rep
+    want = s43_expected(d)
+    rep["expected"] = want
+
+    def num(v):
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return None
+        return x if math.isfinite(x) else None
+    sc = num(cfg.get("damageCriticalStress"))
+    if sc is None or abs(sc - want["sc"]) > S43_REL * want["sc"]:
+        return f"damageCriticalStress {cfg.get('damageCriticalStress')!r} is not sc {want['sc']!r}", rep
+    spot = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S43 (sc=.*)$", text, re.M)]
+    if len(spot) != 1:
+        return f"{len(spot)} PHASE_CLOT_S43 spot lines (one expected)", rep
+    rep["spots"] = spot[0]
+    for k in ("sc", "wT", "spot07", "spot10", "spot13", "spotEdge"):
+        w, v = want[k], spot[0].get(k)
+        if w is None:
+            if v != "none":
+                return f"PHASE_CLOT_S43 {k}={v!r}: the state lies beyond the pole, so none was due", rep
+        elif num(v) is None or abs(num(v) - w) > S43_REL * max(abs(w), 1.0):
+            return f"PHASE_CLOT_S43 {k}={v!r} is not {w!r}", rep
+    drv = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_DAMAGE_DRIVER (.*)$", text, re.M)]
+    rs = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S43 (reseedH=.*)$", text, re.M)]
+    rep.update(driver_lines=len(drv), reseed_lines=len(rs))
+    if drv and len(rs) != 1:
+        return f"{len(rs)} PHASE_CLOT_S43 reseedH lines on a log with {len(drv)} PHASE_CLOT_DAMAGE_DRIVER lines (one expected)", rep
+    if rs:
+        rh, nr = rs[0].get("reseedH"), num(rs[0].get("nReseeded"))
+        if rh not in ("0", "1") or nr is None or nr < 0 or nr != int(nr) or (rh == "0" and nr != 0):
+            return f"unreadable reseed line {rs[0]!r}", rep
+        rep.update(reseedH=int(rh), nReseeded=int(nr))
+    worst = {k: 0 for k in S43_DRV_KEYS}
+    sig_max, edge_lines = None, 0
+    for ln in drv:
+        v = [num(ln.get(k)) for k in S43_DRV_KEYS]
+        ms = ln.get("maxSigRatio")
+        if None in v or any(x < 0 or x != int(x) for x in v) or not (ms == "none" or num(ms) is not None):
+            return f"a PHASE_CLOT_DAMAGE_DRIVER line without readable {S43_DRV_KEYS + ('maxSigRatio',)}: {ln.get('time')!r}", rep
+        n, tail, vol, edge, packed = v
+        if max(tail, vol, packed) > n or edge > vol:
+            return f"PHASE_CLOT_DAMAGE_DRIVER time={ln.get('time')}: a population above its parent ({dict(zip(S43_DRV_KEYS, v))})", rep
+        worst = {k: max(worst[k], x) for k, x in zip(S43_DRV_KEYS, v)}
+        edge_lines += edge > 0
+        if ms != "none":
+            sig_max = num(ms) if sig_max is None else max(sig_max, num(ms))
+    rep.update(worst={k: int(x) for k, x in worst.items()}, max_sig_ratio=sig_max, edge_lines=edge_lines)
+    if not drv:
+        return "no PHASE_CLOT_DAMAGE_DRIVER line on an S43 log (G3c not measured)", rep
+    if edge_lines:
+        return f"nOnsetVolumetricDrivenEdge > 0 on {edge_lines} of {len(drv)} lines (worst {int(worst['nOnsetVolumetricDrivenEdge'])}): the dilation drive acts on the edge (OI-152)", rep
+    why_w, rep["watch"] = s43_watch(text, len(drv), num)
+    return why_w, rep
+
+
+S43_WATCH_INT = ("nOnsetA", "nOnsetE", "nOnsetDilationOnly", "nOnsetDilationOnlyEdge")
+S43_WATCH_HC = ("HcA", "HcE", "HcDilationExcess")
+S43_T2_SHARE = 0.5      # sec. 12a T2: the expansion supplies more than half of the damage drive over the run
+S43_T4_DIL = 0.5        # sec. 12a T4: maxDilationRatio above 0.5 implicates the expansion in an instability
+
+
+def s43_watch(text: str, n_drv: int, num) -> tuple:
+    """The expansion watch (design rev. 3.1 sections 10 and 12a; DECISIONS D1a), on an S43 log: one PHASE_CLOT_S43_WATCH line per
+    PHASE_CLOT_DAMAGE_DRIVER line, each readable (S43_WATCH_INT non-negative integers, nOnsetE and nOnsetDilationOnly within nOnsetA, the edge
+    within DilationOnly; S43_WATCH_HC finite, HcDilationExcess >= 0; maxDilationRatio a number or none). Gated: T1 (nOnsetDilationOnlyEdge >= 1
+    at any step) and T2 (sum HcDilationExcess > S43_T2_SHARE x sum HcA). Reported for the CE (not automatic): T3 (a dilation-only onset at
+    chi >= 0.25: the lines and the worst), the clearing statement (HcDilationExcess = 0 at every step), and T4's input (the steps with
+    maxDilationRatio > S43_T4_DIL, the maximum with its cell, chi, J_a and thetaNetRef/theta). T4 and T5 need W86_LC's log and P1/G4."""
+    ws = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S43_WATCH (.*)$", text, re.M)]
+    rep: dict = {"lines": len(ws)}
+    if len(ws) != n_drv:
+        return f"{len(ws)} PHASE_CLOT_S43_WATCH lines on a log with {n_drv} PHASE_CLOT_DAMAGE_DRIVER lines (one per step: the expansion watch, D1a)", rep
+    sums = {k: 0.0 for k in S43_WATCH_HC}
+    t1 = t3 = t4 = 0
+    worst_t3, dil_max, positive = 0, None, 0
+    for w in ws:
+        v = [num(w.get(k)) for k in S43_WATCH_INT]
+        h = [num(w.get(k)) for k in S43_WATCH_HC]
+        md = w.get("maxDilationRatio")
+        if None in v or None in h or any(x < 0 or x != int(x) for x in v) or not (md == "none" or num(md) is not None):
+            return f"a PHASE_CLOT_S43_WATCH line without readable {S43_WATCH_INT + S43_WATCH_HC + ('maxDilationRatio',)}: {w.get('time')!r}", rep
+        on_a, on_e, dil, edge = v
+        if max(on_e, dil) > on_a or edge > dil or h[2] < 0:
+            return f"PHASE_CLOT_S43_WATCH time={w.get('time')}: inconsistent ({dict(zip(S43_WATCH_INT + S43_WATCH_HC, v + h))}; rA >= rE makes each a subset, excess >= 0)", rep
+        sums = {k: sums[k] + x for k, x in zip(S43_WATCH_HC, h)}
+        positive += h[2] > 0
+        t1 += edge > 0
+        t3 += dil - edge > 0
+        worst_t3 = max(worst_t3, int(dil - edge))
+        if md != "none":
+            t4 += num(md) > S43_T4_DIL
+            if dil_max is None or num(md) > num(dil_max["maxDilationRatio"]):
+                dil_max = {k: w.get(k) for k in ("time", "maxDilationRatio", "cellMaxDil", "chiMaxDil", "JaMaxDil", "refRatioMaxDil")}
+    rep.update(sums=sums, cleared=positive == 0, excess_steps=positive, t1_lines=t1, t3_bulk_lines=t3, t3_worst=worst_t3,
+               t4_dilation_steps=t4, max_dilation=dil_max)
+    if t1:
+        return f"T1: nOnsetDilationOnlyEdge > 0 on {t1} of {len(ws)} steps: the expansion acts on the diffuse edge (sec. 12a: revert to E)", rep
+    if sums["HcDilationExcess"] > S43_T2_SHARE * sums["HcA"]:
+        return (f"T2: sum HcDilationExcess {sums['HcDilationExcess']:.6g} > {S43_T2_SHARE} x sum HcA {sums['HcA']:.6g}: the expansion supplies more "
+                f"than half of the damage drive (sec. 12a: revert to E)"), rep
+    return None, rep
 
 
 S42_LT_REL = 1e-9     # PHASE_CLOT_LT_TENSION prints %.17g; the port's polynomials are exact and its Simpson w is good to ~1e-15 there, a wrong branch (LT for C-A: tauHat at 1.3251 0.62 vs 1.54) fails far above it
@@ -1441,8 +1608,10 @@ def s34_report(text: str, case: Path) -> dict:
         why_wc = "networkCriticalStretch is not in constant/phaseClotProperties (not measured)"
     elif d["law"] == "valanisLandelTrilinear" and not (d["coeffs"] and all(k in d["coeffs"] for k in ("E1", "E2", "D1", "D2"))):
         why_wc = "skeletonLaw valanisLandelTrilinear without skeletonLawCoeffs E1 E2 D1 D2 (not measured)"
+    elif (out["config"] or {}).get("damageDriver") == "tensileStress":
+        want = s43_threshold(lc, d["law"], d["coeffs"])          # S43: the threshold is wT = w(lc); sc and the spots are G-S43's
     else:
-        want = s34_damage_energy(lc, d["law"], d["coeffs"])
+        want = s34_damage_energy(lc, d["law"], d["coeffs"])      # no damageDriver: a pre-S43 build, today's driver (w_c)
     if why_wc is None:
         c = out["config"]
         if c is None:
@@ -1537,10 +1706,13 @@ def s34_report(text: str, case: Path) -> dict:
     hc_gated_why = why_hc if s36 else None
     why_lt = s42_lt_check(text, d)
     out["lt_tension"] = {"ok": why_lt is None, "why": why_lt}
-    out["ok"] = why_wc is None and why_t is None and hc_gated_why is None and why_lt is None
+    why_s43, out["s43"] = s43_check(text, d, out["config"])
+    out["s43"]["ok"], out["s43"]["why"] = why_s43 is None, why_s43
+    out["ok"] = why_wc is None and why_t is None and hc_gated_why is None and why_lt is None and why_s43 is None
     out["reason"] = None if out["ok"] else "; ".join(
         ([f"G-S34-WC: {why_wc}: the phase field's threshold is not the driver's energy at the rupture stretch (S34 2.3, D5)"] if why_wc else [])
         + ([f"G-S42-LT: {why_lt}: the solver built another law than the dictionary names (S42 section 10)"] if why_lt else [])
+        + ([f"G-S43: {why_s43}: the damage driver is not the designed tensile driver, or it drives the edge by volume (S43 sections 10, 12)"] if why_s43 else [])
         + ([f"G-S34-TEAR: {why_t}: the tear law fired below its criterion (S34 section 7)"] if why_t else [])
         + ([f"G-S34-HC: {hc_gated_why}: the damage solve broke its maximum principle where Hc = 0 (S36 section 7, D6)"] if hc_gated_why else [])) + ": inadmissible."
     return out

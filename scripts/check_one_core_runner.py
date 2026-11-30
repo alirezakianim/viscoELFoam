@@ -131,10 +131,10 @@ def main() -> int:
             assert "no full intact write" in str(error) and "0.0002" in str(error), error
         print("  a child with only frames is refused at the start of the session, naming its directories")
         try:
-            ns["stage_restart"](str(d), ["MCA_STEADY", "W86_TK"], CASE_SCRIPTS / "restart_driver.py", tmp / "dest")
+            ns["stage_restart"](str(d), ["MCA_STEADY", "W86_DT"], CASE_SCRIPTS / "restart_driver.py", tmp / "dest")
             raise AssertionError("a child absent from the source was accepted")
         except RuntimeError as error:
-            assert "holds no directory for child 'W86_TK'" in str(error), error
+            assert "holds no directory for child 'W86_DT'" in str(error), error
         print("  a selected child absent from the source is refused")
         tar = tmp / "case-after-run-X.tar.gz"
         (tmp / "pk" / "case-after-run-X" / "runs").mkdir(parents=True)
@@ -244,21 +244,20 @@ def main() -> int:
             except nbsel.LaunchError as error:
                 assert words in str(error), (words, error)
         print("  a synthetic baseline child with --baseline-solver parses; without it (or with --s36-solver instead) it is refused at the start; a baseline or s36 library no selected child names is refused as built for nothing")
-        for only in ("W86_TK", "W86_LC", "MCA_GATE", "MCA_STEADY", "AX_STEADY"):
+        for only in ("W86_DT", "MCA_GATE", "MCA_STEADY", "AX_STEADY"):
             nbsel.runner_accepts(base + ["--only", only], CONTROLS)
         print("  a synthetic s36 child with --s36-solver parses; without it (or with --baseline-solver instead) it is refused at the start; a library for a child that names none is refused as built for nothing; the active children that name no library parse without one")
         print("the S37 reference library (no active child names solver_library s37 since BATCH 100, so its positive case retired with W86_TC; OI-147), on the REAL controls:")
         assert ns["REFERENCE_LIBRARIES"]["s37"][0] == "PHASE_CLOT_S37_LIBBIN" and ns["REFERENCE_LIBRARIES"]["s37"][1] == "s37_libbin" and ns["REFERENCE_LIBRARIES"]["s37"][4] == "s37_solver"
-        for argv_, words in ((base + ["--only", "W86_TK", "--s37-solver", nbsel.FAKE_SOLVER], "built for nothing"),
-                             (base + ["--only", "W86_LC", "--s37-solver", nbsel.FAKE_SOLVER], "built for nothing"),
-                             (base + ["--only", "W86_TK", "--s37-solver", nbsel.FAKE_SOLVER, "--s36-solver", nbsel.FAKE_SOLVER], "built for nothing"),
-                             (base + ["--only", "W86_TK", "--s37-solver", nbsel.FAKE_SOLVER, "--baseline-solver", nbsel.FAKE_SOLVER], "built for nothing")):
+        for argv_, words in ((base + ["--only", "W86_DT", "--s37-solver", nbsel.FAKE_SOLVER], "built for nothing"),
+                             (base + ["--only", "W86_DT", "--s37-solver", nbsel.FAKE_SOLVER, "--s36-solver", nbsel.FAKE_SOLVER], "built for nothing"),
+                             (base + ["--only", "W86_DT", "--s37-solver", nbsel.FAKE_SOLVER, "--baseline-solver", nbsel.FAKE_SOLVER], "built for nothing")):
             try:
                 nbsel.runner_accepts(argv_, CONTROLS)
                 raise AssertionError(f"accepted: {argv_[-4:]}")
             except nbsel.LaunchError as error:
                 assert words in str(error), (words, error)
-        print("  W86_TK or W86_LC (the live build, no library) with --s37-solver, or an s36 / baseline library beside it, is refused as built for nothing")
+        print("  W86_DT (the live build, no library) with --s37-solver, or an s36 / baseline library beside it, is refused as built for nothing")
     print("ONE-CORE RUNNER OK")
     return 0
 

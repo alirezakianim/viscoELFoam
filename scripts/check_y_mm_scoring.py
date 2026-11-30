@@ -167,6 +167,13 @@ def d6_cases(mod, role="lt", cid="MCA_X"):
     add("Y path: a pre-S34 log (no refHullOut) is not gated by the hull (N/A)", ypre["s34_hull_ok"] is True and ypre["admissible"] is True)
     ygate = y_child(ylog(hc_line(), 3), "gate")
     add("Y path, role gate (MCA_GATE's): refHullOut 3 is inadmissible with reason G-S34-hull", ygate["admissible"] is False and str(ygate["bounds_reason"]).startswith("G-S34-hull"))
+    # S43 (design 2026-11-30-S43 section 9, V6): the threshold reader branches on damageDriver (absent = today's driver)
+    ys43 = y_child(CFG.replace("\n", " damageDriver=tensileStress damageCriticalStress=1.4483870967741935\n") + dt_lines(1) + hc_line() + fct(0))
+    add("Y path: an S43 log (damageDriver=tensileStress) carrying today's w_c 0.346411 is inadmissible with reason G-S34-WC",
+        ys43["admissible"] is False and "G-S34-WC" in str(ys43["bounds_reason"]))
+    ykey = y_child(CFG.replace("0.34641129032258083", "0.70125") + dt_lines(1) + hc_line() + fct(0))
+    add("Y path: a log WITHOUT damageDriver carrying S43's wT 0.70125 is inadmissible with reason G-S34-WC (absent = today's driver)",
+        ykey["admissible"] is False and "G-S34-WC" in str(ykey["bounds_reason"]))
     h = mod.s34_hull_gate(mod.s10_report(fct(2), None))
     add("s34_hull_gate: refHullOut 2 -> (False, reason G-S34-hull); 0 -> (True, None)", h[0] is False and h[1].startswith("G-S34-hull") and mod.s34_hull_gate(mod.s10_report(fct(0), None)) == (True, None))
     return R

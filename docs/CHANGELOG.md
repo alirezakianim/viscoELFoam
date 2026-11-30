@@ -3,6 +3,36 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 8a37ffa2 (2026-11-30): damage driven by the network's tensile stress only; the held-clot case with the new driver (BATCH 102)
+
+### Solver
+
+- The phase-field damage is now driven by the network's tensile stress only.
+  The previous driver was the whole isochoric energy, so a squeezed direction
+  drove damage as much as a stretched one, and a clot compressed to 75 %
+  strain, which does not tear in experiments, was damaged from about 45 %.
+- The new driver is the Rankine maximum of the network's principal stress per
+  fibre: the deviator of the skeleton law's own tauHat minus J_a times the
+  network pressure (J_a the network's volume ratio). It is compared with the
+  same stress at the uniaxial state of the rupture stretch, so the onset in
+  undrained uniaxial tension is unchanged. Packing relieves the driver;
+  network dilation adds to it.
+- The whole driver lives in one host-tested kernel function,
+  `tensileDriverRatio`, which the cell loop, the boundary loop and the
+  start-up check line all call.
+- Restart: H is reseeded once from the new driver on a cold start or a seed;
+  a state written by an earlier build is refused (it cannot be continued).
+- New log lines: `PHASE_CLOT_S43` (critical stress, threshold, reseed, spot
+  values) and `PHASE_CLOT_S43_WATCH` (per step: what the dilation term adds
+  against the same driver without it); the field `damageDilationExcess` is
+  written at each write. The config line gains `damageDriver=tensileStress`.
+
+### Case and tooling
+
+- Gate G-S43 in the assessor reads the new lines.
+- BATCH 102: `W86_DT`, the held-clot case with the new driver, from the same
+  seed as the previous control. BATCH 101 is retired.
+
 ## Release 6c065d86 (2026-11-30): an optional tension branch for the skeleton law; the held-clot case with and without it (BATCH 101)
 
 ### Solver

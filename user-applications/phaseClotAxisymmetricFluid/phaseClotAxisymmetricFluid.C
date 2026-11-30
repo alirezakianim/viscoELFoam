@@ -1069,6 +1069,8 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         dimensionedVector("zero", dimLength, Zero)
     ),
     HrawMax_(0),
+    s43ReseedH_(true),
+    s43ReseedLogged_(false),
     fsiOmega_(1.0),
     couplingResidual_(0.0),
     couplingResidual0_(0.0),
@@ -3213,12 +3215,89 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     // S34 B (DECISIONS D5): the phase field's threshold per unit G, w_c, and
     // the uniaxial rupture stretch it stands for (lc, refused above unless
     // > 1); solveDamage drives Dg with max(H - chi G w_c, 0).
-    Info<< "PHASE_CLOT_S34_CONFIG"
-        << " damageThresholdStretch=" << networkCriticalStretch_
-        << " damageThresholdEnergy=" << damageThresholdEnergy()
-        << " damageThresholdLaw=" << skeletonLaw_
-        << " damageLaplacian=" << "GaussLinearUncorrected"
-        << endl;
+    // S43 (design 2026-11-30-S43 sections 4, 7 items 2 and 4, 8, 10): the
+    // tensile driver's critical stress sc and threshold wT per unit G, at lc.
+    // Refused, never clamped: a broken table (sc or wT not > 0), and a
+    // residualChi not > 0, which the driver's occupancy min(1, thetaNetRef/
+    // (residualChi phi0)) (networkPresence()'s) divides by.
+    const scalar s43Sc = skeletonLawKernel::tensileCriticalStress
+    (
+        skeletonLawLT_, skeletonLawTable_, networkCriticalStretch_
+    );
+    const scalar s43WT = damageThresholdEnergy();
+    if (!(s43Sc > 0) || !(s43WT > 0))
+    {
+        FatalErrorInFunction
+            << "S43: the tensile damage driver at networkCriticalStretch "
+            << networkCriticalStretch_ << " has critical stress sc = " << s43Sc
+            << " and threshold wT = " << s43WT << " (skeletonLaw "
+            << skeletonLaw_ << "); both must be > 0 (a monotone law gives "
+            << "them for lc > 1): the law's table is broken."
+            << exit(FatalError);
+    }
+    if (!(residualChi_ > 0))
+    {
+        FatalErrorInFunction
+            << "S43: residualChi is " << residualChi_ << "; the tensile damage "
+            << "driver's occupancy min(1, thetaNetRef/(residualChi*"
+            << "skeletonVolumeFraction)) (networkPresence()'s) divides by it. "
+            << "Set residualChi > 0." << exit(FatalError);
+    }
+    {
+        std::ostringstream os;
+        os.precision(17);
+        os << s43Sc;
+        Info<< "PHASE_CLOT_S34_CONFIG"
+            << " damageThresholdStretch=" << networkCriticalStretch_
+            << " damageThresholdEnergy=" << damageThresholdEnergy()
+            << " damageThresholdLaw=" << skeletonLaw_
+            << " damageLaplacian=" << "GaussLinearUncorrected"
+            << " damageDriver=" << "tensileStress"
+            << " damageCriticalStress=" << os.str().c_str()
+            << endl;
+    }
+    // The spots (design section 10, read by G2 against the kernel test): the
+    // one-cell state lbar = (1.9, 1.05, 1/1.995) (det be = 1), occ 1, at J_a
+    // 0.7, 1.0, 1.3 (thetaNetRef = phi0), and a partly deposited cell at J_a
+    // 0.7 (thetaNetRef = residualChi phi0, the smallest network at occ 1;
+    // chi = (a - phi0 + thetaNetRef)/phi0 = 0.4288 there), where only a
+    // content-weighted build differs. A state beyond the law's pole has no
+    // value: printed as none.
+    {
+        const double phi0 = skeletonVolumeFraction_;
+        const double evS[3] = {1.9*1.9, 1.05*1.05, 1.0/(1.995*1.995)};
+        const double JaS[4] = {0.7, 1.0, 1.3, 0.7};
+        const double refS[4] =
+            {phi0, phi0, phi0, residualChi_*skeletonVolumeFraction_};
+        const char* const keyS[4] = {"spot07", "spot10", "spot13", "spotEdge"};
+        std::ostringstream os;
+        os.precision(17);
+        os << "PHASE_CLOT_S43 sc=" << s43Sc << " wT=" << s43WT;
+        for (int k = 0; k < 4; ++k)
+        {
+            double ratioS = 0, shareS = 0, ratioES = 0, ratioDevS = 0;
+            bool devS = false;
+            os << " " << keyS[k] << "=";
+            if
+            (
+                skeletonLawKernel::tensileDriverRatio
+                (
+                    skeletonLawLT_, skeletonLawTable_, evS, phi0/JaS[k],
+                    refS[k], phi0, networkPole(), networkPressureCoeff_,
+                    residualChi_, s43Sc, ratioS, shareS, devS, ratioES,
+                    ratioDevS
+                )
+            )
+            {
+                os << shareS;
+            }
+            else
+            {
+                os << "none";
+            }
+        }
+        Info<< os.str().c_str() << endl;
+    }
 
     // ---- S26 (design 2026-10-17-S26 rev. 2 + rev. 2.1, D7) -----------------
     // The be accuracy bound's declared per-step tolerance on the be stress
@@ -5310,52 +5389,15 @@ Foam::solvers::phaseClotAxisymmetricFluid::progressiveDamageCeiling() const
 
 
 Foam::scalar
-Foam::solvers::phaseClotAxisymmetricFluid::damageIsochoricEnergy
-(
-    const symmTensor& beV,
-    const scalar JV
-) const
-{
-    const double beA[6] =
-        {beV.xx(), beV.xy(), beV.xz(), beV.yy(), beV.yz(), beV.zz()};
-    double eE[3] = {0, 0, 0};
-    vector evE(Zero);
-    if (skeletonLawLT_)
-    {
-        evE = eigenValues(beV);
-        eE[0] = evE.x();
-        eE[1] = evE.y();
-        eE[2] = evE.z();
-    }
-    double WV = 0;
-    if
-    (
-        !skeletonLawKernel::damageEnergy
-        (
-            skeletonLawLT_, skeletonLawTable_, beA, eE, JV, WV
-        )
-    )
-    {
-        FatalErrorInFunction
-            << "skeletonLaw valanisLandelTrilinear: be = " << beV
-            << " (eigenvalues " << evE << ", J " << JV << ") is "
-            << "not SPD, so LT's energy has no real stretches."
-            << exit(FatalError);
-    }
-    return WV;
-}
-
-
-Foam::scalar
 Foam::solvers::phaseClotAxisymmetricFluid::damageThresholdEnergy() const
 {
-    // S34 B (design section 2.3; DECISIONS D5): the energy the driver of H
-    // stores, by the driver's own function, at the uniaxial state of the
-    // rupture stretch, incompressible in the driver's measure (det be = 1,
-    // so J = 1 and the volumetric half 0.5 K <ln J>+^2 is 0).
-    const scalar lc = networkCriticalStretch_;
-    const symmTensor beU(sqr(lc), 0, 0, 1/lc, 0, 1/lc);
-    return damageIsochoricEnergy(beU, sqrt(det(beU)));
+    // S43 (design 2026-11-30-S43 sections 4, 7 item 4): the threshold the
+    // phase field uses, wT = w(lc) per unit G, the energy the tensile driver
+    // psi+ = G wT <max sig'/sc>^2 stores when max sig' reaches sc.
+    return skeletonLawKernel::tensileThresholdEnergy
+    (
+        skeletonLawLT_, skeletonLawTable_, networkCriticalStretch_
+    );
 }
 
 
@@ -9059,68 +9101,111 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
         0.5*bulkK*sqr(trPos) + GField_*magSqr(devEps)
     );
 
+    // S43 per cell, for the PHASE_CLOT_DAMAGE_DRIVER counts below: max sig'/sc,
+    // whether the deviator alone reaches sc, and J_a; and for the expansion
+    // watch (rev. 3.1 sec. 10, D1a) rE, driver E's ratio on the same state.
+    scalarField s43Ratio(Dg_.size(), 0.0);
+    boolList s43DevAbove(Dg_.size(), false);
+    scalarField s43Ja(Dg_.size(), 1.0);
+    scalarField s43RatioE(Dg_.size(), 0.0);
     {
-        // THE SAME ENERGY, REACHED WITHOUT A DISPLACEMENT FIELD.
+        // From be directly (the Eulerian formulation never forms F): its
+        // eigenvalues are frame-indifferent, so is the driver.
         //
-        // The Eulerian formulation carries be = F F^T on the current
-        // configuration and never forms F, so the two invariants the neo-
-        // Hookean psi+ needs have to come from be directly:
-        //
-        //     J     = sqrt(det be)            since det be = det(F F^T) = J^2
-        //     I1bar = J^(-2/3) tr(be)         since tr(F F^T) = tr(F^T F) = I1
-        //
-        // Both are frame-indifferent in the strong sense that matters here: a
-        // superposed rigid rotation Q sends be -> Q be Q^T, which changes every
-        // component and leaves det and tr alone. That is checked offline in
-        // scripts/check_b_transport_algebra.py (case_damage_energy), which
-        // evaluates psi+ by this route and by the grad(Us) route on five
-        // deformations including a rotated one and agrees to 2.2e-16, with a
-        // planted J = det(be) bug caught by that case and no other.
-        //
-        // Same floor, same reason as the branch below: the floor has to bound
-        // J^(-2/3), not merely keep the logarithm finite.
-        const volScalarField J
+        // S43 (design 2026-11-30-S43 rev. 3 sections 4, 7 items 1 and 3;
+        // DECISIONS D1, driver A): the damage is driven by the network's
+        // tensile stress per fibre only, source 193 eq (62)'s Rankine max:
+        //     psi+raw = G wT <max_i sig'_i / sc>^2,
+        //     sig'_i = tauHat(lbar_i) - mean_j tauHat(lbar_j)
+        //            - J_a occ pnU/((1 + etaRes) G),
+        // assembled WHOLE by skeletonLawKernel::tensileDriverRatio from be's
+        // eigenvalues, the argument a of networkPressure() (J_a = phi0/a),
+        // thetaNetRef, phi0, the pole, networkPressureCoeff and residualChi,
+        // the values networkPressure() and networkPresence() use. Compressed
+        // directions do not drive; packing relieves, dilation drives. It
+        // replaces the isochoric energy Wiso (which counted the compressed
+        // axes) and the volumetric half 0.5 K <ln J>+^2 (0: J_be = 1).
+        const scalar sc = skeletonLawKernel::tensileCriticalStress
         (
-            max
-            (
-                sqrt(max(det(be_), dimensionedScalar("zero", dimless, 0))),
-                dimensionedScalar("Jfloor", dimless, 1e-3)
-            )
+            skeletonLawLT_, skeletonLawTable_, networkCriticalStretch_
         );
-        const volScalarField lnJPos
-        (
-            max(log(J), dimensionedScalar("zero", dimless, 0))
-        );
-        // S34 B (design section 2.3; DECISIONS D5): ONE energy function per
-        // cell for both laws, damageIsochoricEnergy, so that the threshold
-        // w_c (damageThresholdEnergy) is this same function at the rupture
-        // stretch. Neo-Hookean: 0.5 (I1bar - 3), I1bar = J^(-2/3) tr(be).
-        // LT (S25 A, design section 2A, physics 08 Q1): LT's own isochoric
-        // energy, G0 sum_i w(lbar_i) (w' = tauHat/l; 0.5 G (I1bar - 3) is
-        // the same sum for tauHat = l^2). Both with today's vol/dev split:
-        // the same J and the same volumetric half.
-        volScalarField Wiso("Wiso", 0.0*lnJPos);
+        const scalar wT = damageThresholdEnergy();
+        const scalar phi0 = skeletonVolumeFraction_;
+        const scalar pole = networkPole();
+        const volScalarField aS43(networkPressureArgument());
+        volScalarField shareS43("tensileDriverShare", 0.0*aS43);
         {
-            scalarField& WI = Wiso.primitiveFieldRef();
-            const symmTensorField& beW = be_.primitiveField();
-            const scalarField& JW = J.primitiveField();
-            forAll(WI, celli)
+            scalarField& shI = shareS43.primitiveFieldRef();
+            const symmTensorField& beI = be_.primitiveField();
+            const scalarField& aI = aS43.primitiveField();
+            const scalarField& refI = thetaNetRef_.primitiveField();
+            forAll(shI, celli)
             {
-                WI[celli] = damageIsochoricEnergy(beW[celli], JW[celli]);
+                const vector evV(eigenValues(beI[celli]));
+                const double evA[3] = {evV.x(), evV.y(), evV.z()};
+                double ratio = 0, ratioE = 0, ratioDev = 0;
+                bool devAbove = false;
+                if
+                (
+                    !skeletonLawKernel::tensileDriverRatio
+                    (
+                        skeletonLawLT_, skeletonLawTable_, evA, aI[celli],
+                        refI[celli], phi0, pole, networkPressureCoeff_,
+                        residualChi_, sc, ratio, shI[celli], devAbove,
+                        ratioE, ratioDev
+                    )
+                )
+                {
+                    FatalErrorInFunction
+                        << "S43 tensile driver at cell " << celli << ": be = "
+                        << beI[celli] << " (eigenvalues " << evV << "), "
+                        << "network argument a = " << aI[celli]
+                        << " (pole " << pole << "), residualChi "
+                        << residualChi_ << ", sc " << sc << ": be is not "
+                        << "SPD or a lies outside (0, pole)."
+                        << exit(FatalError);
+                }
+                s43Ratio[celli] = ratio;
+                s43DevAbove[celli] = devAbove;
+                s43Ja[celli] = phi0/aI[celli];
+                s43RatioE[celli] = ratioE;
             }
-            volScalarField::Boundary& WB = Wiso.boundaryFieldRef();
-            forAll(WB, patchi)
+            volScalarField::Boundary& shB = shareS43.boundaryFieldRef();
+            forAll(shB, patchi)
             {
                 const symmTensorField& beP = be_.boundaryField()[patchi];
-                const scalarField& JP = J.boundaryField()[patchi];
-                forAll(WB[patchi], facei)
+                const scalarField& aP = aS43.boundaryField()[patchi];
+                const scalarField& refP = thetaNetRef_.boundaryField()[patchi];
+                forAll(shB[patchi], facei)
                 {
-                    WB[patchi][facei] =
-                        damageIsochoricEnergy(beP[facei], JP[facei]);
+                    const vector evV(eigenValues(beP[facei]));
+                    const double evA[3] = {evV.x(), evV.y(), evV.z()};
+                    double ratio = 0, ratioE = 0, ratioDev = 0;
+                    bool devAbove = false;
+                    if
+                    (
+                        !skeletonLawKernel::tensileDriverRatio
+                        (
+                            skeletonLawLT_, skeletonLawTable_, evA, aP[facei],
+                            refP[facei], phi0, pole, networkPressureCoeff_,
+                            residualChi_, sc, ratio, shB[patchi][facei],
+                            devAbove, ratioE, ratioDev
+                        )
+                    )
+                    {
+                        FatalErrorInFunction
+                            << "S43 tensile driver at patch "
+                            << mesh_.boundary()[patchi].name() << " face "
+                            << facei << ": be = " << beP[facei]
+                            << " (eigenvalues " << evV << "), network "
+                            << "argument a = " << aP[facei] << " (pole "
+                            << pole << "): be is not SPD or a lies outside "
+                            << "(0, pole)." << exit(FatalError);
+                    }
                 }
             }
         }
-        psiPlusRaw = 0.5*bulkK*sqr(lnJPos) + GField_*Wiso;
+        psiPlusRaw = GField_*wT*shareS43;
     }
 
     // WEIGHT THE DRIVING ENERGY BY THE SOLID FRACTION.
@@ -9181,7 +9266,39 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
     }
 
     // Irreversibility: H is the running maximum of psi+.
-    H_ = max(H_, psiPlus);
+    // S43 (design section 7 item 5): on the first solveDamage() of a run
+    // without uniform/phaseClotState (a cold start or a seed), H := psi+:
+    // an H read from the seed is in the old driver's measure, so it is
+    // replaced, not maxed. A restored S43 state keeps the running maximum.
+    if (!s43ReseedLogged_)
+    {
+        label nReseeded = 0;
+        if (s43ReseedH_)
+        {
+            const scalarField& hR = H_.primitiveField();
+            const scalarField& pR = psiPlus.primitiveField();
+            forAll(hR, celli)
+            {
+                if (hR[celli] > pR[celli])
+                {
+                    ++nReseeded;
+                }
+            }
+        }
+        Info<< "PHASE_CLOT_S43 reseedH=" << (s43ReseedH_ ? 1 : 0)
+            << " nReseeded=" << returnReduce(nReseeded, sumOp<label>())
+            << endl;
+    }
+    if (s43ReseedH_)
+    {
+        H_ = psiPlus;
+        s43ReseedH_ = false;
+    }
+    else
+    {
+        H_ = max(H_, psiPlus);
+    }
+    s43ReseedLogged_ = true;
     H_.correctBoundaryConditions();
 
     // WHERE the driving energy lives, by phase. Three bins, so a run says for
@@ -9262,6 +9379,48 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
             }
             reduce(hOverRaw, sumOp<label>());
         }
+        // S43 (design section 10; red team 09 changes 3-4), over ALL cells:
+        // onset chi psi+raw > chi G wT; of those, chi < 0.01 (tail), the
+        // deviator alone below sc (volumetric-driven: only dilation can do
+        // it), and of those chi < 0.25 (edge, G3c), and J_a < 1 (packed);
+        // maxSigRatio = max sig'/sc over chi >= 0.01 (none: no such cell).
+        label nOnset = 0, nOnsetTail = 0, nOnsetVol = 0, nOnsetVolEdge = 0;
+        label nOnsetPacked = 0, nSigCells = 0;
+        scalar maxSigRatio = -great;
+        {
+            const scalar wTD = damageThresholdEnergy();
+            const scalarField& rawIn = psiPlusRaw.primitiveField();
+            const scalarField& chiIn = chiDamage.primitiveField();
+            const scalarField& gIn = GField_.primitiveField();
+            forAll(rawIn, celli)
+            {
+                const scalar chiC = chiIn[celli];
+                if (chiC >= 0.01)
+                {
+                    ++nSigCells;
+                    maxSigRatio = max(maxSigRatio, s43Ratio[celli]);
+                }
+                if (!(chiC*rawIn[celli] > chiC*gIn[celli]*wTD))
+                {
+                    continue;
+                }
+                ++nOnset;
+                nOnsetTail += chiC < 0.01;
+                nOnsetPacked += s43Ja[celli] < 1;
+                if (!s43DevAbove[celli])
+                {
+                    ++nOnsetVol;
+                    nOnsetVolEdge += chiC < 0.25;
+                }
+            }
+            reduce(nOnset, sumOp<label>());
+            reduce(nOnsetTail, sumOp<label>());
+            reduce(nOnsetVol, sumOp<label>());
+            reduce(nOnsetVolEdge, sumOp<label>());
+            reduce(nOnsetPacked, sumOp<label>());
+            reduce(nSigCells, sumOp<label>());
+            reduce(maxSigRatio, maxOp<scalar>());
+        }
         Info<< "PHASE_CLOT_DAMAGE_DRIVER time=" << runTime.userTimeValue()
             << " Hbulk=" << returnReduce(hBulk, maxOp<scalar>())
             << " Hinterface=" << returnReduce(hInterface, maxOp<scalar>())
@@ -9270,9 +9429,140 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
             << " Hshell=" << returnReduce(hShell, maxOp<scalar>())
             << " DgCore=" << returnReduce(dgCore, maxOp<scalar>())
             << " DgShell=" << returnReduce(dgShell, maxOp<scalar>())
-            << " maxDg=" << gMax(Dg_)
+            << " nOnset=" << nOnset
+            << " nOnsetTail=" << nOnsetTail
+            << " nOnsetVolumetricDriven=" << nOnsetVol
+            << " nOnsetVolumetricDrivenEdge=" << nOnsetVolEdge
+            << " nOnsetPacked=" << nOnsetPacked
+            << " maxSigRatio=";
+        if (nSigCells > 0)
+        {
+            Info<< maxSigRatio;
+        }
+        else
+        {
+            Info<< "none";
+        }
+        Info<< " maxDg=" << gMax(Dg_)
             << " HoverRaw=" << hOverRaw
             << " HrawMax=" << HrawMax_ << endl;
+
+        // S43 expansion watch (design rev. 3.1 sections 10, 12a; DECISIONS
+        // D1a), over ALL cells, A (rA, shipped) against E (rE, dilation
+        // dropped) on the same state: onset counts under each; the cells over
+        // onset under A only, and of those chi < 0.25 (edge, T1); HcA / HcE
+        // the instantaneous chi G wT <r^2 - 1> summed and HcDilationExcess =
+        // HcA - HcE (T2, the clearing statement; >= 0 since rA >= rE, exactly
+        // 0 where A = E: psi E is formed in psiPlusRaw's own order). Over chi
+        // >= 0.01 (so theta >= 0.01 phi0 > 0: thetaNetRef/theta is defined)
+        // maxDilationRatio = max(rA - rE) = J_a occ max(-pnU, 0)/sc, with its
+        // cell (processor-local id), chi, J_a and thetaNetRef/theta. At a
+        // write, the field damageDilationExcess holds each cell's excess.
+        {
+            const scalar wTW = damageThresholdEnergy();
+            const scalarField& rawIn = psiPlusRaw.primitiveField();
+            const scalarField& chiIn = chiDamage.primitiveField();
+            const scalarField& gIn = GField_.primitiveField();
+            const scalarField& refIn = thetaNetRef_.primitiveField();
+            const scalarField& thCIn = thetaC_.primitiveField();
+            const scalarField& thHIn = thetaH_.primitiveField();
+            scalarField dilExcess(rawIn.size(), 0.0);
+            label nOnA = 0, nOnE = 0, nDil = 0, nDilEdge = 0;
+            scalar hcA = 0, hcE = 0;
+            scalar maxDil = -great, chiMaxDil = -great, jaMaxDil = -great;
+            scalar refMaxDil = -great;
+            label cellMaxDil = -1;
+            forAll(rawIn, celli)
+            {
+                const scalar chiC = chiIn[celli];
+                const scalar chiG = chiC*gIn[celli];
+                const scalar rE = s43RatioE[celli];
+                const scalar rEp = rE < 0 ? 0.0 : rE;
+                const scalar psiA = chiC*rawIn[celli];
+                const scalar psiE = chiC*(gIn[celli]*wTW*(rEp*rEp));
+                const bool onA = psiA > chiG*wTW;
+                const bool onE = psiE > chiG*wTW;
+                nOnA += onA;
+                nOnE += onE;
+                if (onA && !onE)
+                {
+                    ++nDil;
+                    nDilEdge += chiC < 0.25;
+                }
+                const scalar hA =
+                    skeletonLawKernel::thresholdedDriver(psiA, chiG, wTW);
+                const scalar hE =
+                    skeletonLawKernel::thresholdedDriver(psiE, chiG, wTW);
+                hcA += hA;
+                hcE += hE;
+                dilExcess[celli] = hA - hE;
+                const scalar dil = s43Ratio[celli] - rE;
+                if (chiC >= 0.01 && dil > maxDil)
+                {
+                    maxDil = dil;
+                    cellMaxDil = celli;
+                    chiMaxDil = chiC;
+                    jaMaxDil = s43Ja[celli];
+                    refMaxDil = refIn[celli]/(thCIn[celli] + thHIn[celli]);
+                }
+            }
+            reduce(nOnA, sumOp<label>());
+            reduce(nOnE, sumOp<label>());
+            reduce(nDil, sumOp<label>());
+            reduce(nDilEdge, sumOp<label>());
+            reduce(hcA, sumOp<scalar>());
+            reduce(hcE, sumOp<scalar>());
+            const scalar gMaxDil = returnReduce(maxDil, maxOp<scalar>());
+            if (maxDil != gMaxDil)
+            {
+                cellMaxDil = -1;
+                chiMaxDil = jaMaxDil = refMaxDil = -great;
+            }
+            reduce(cellMaxDil, maxOp<label>());
+            reduce(chiMaxDil, maxOp<scalar>());
+            reduce(jaMaxDil, maxOp<scalar>());
+            reduce(refMaxDil, maxOp<scalar>());
+            Info<< "PHASE_CLOT_S43_WATCH time=" << runTime.userTimeValue()
+                << " nOnsetA=" << nOnA
+                << " nOnsetE=" << nOnE
+                << " nOnsetDilationOnly=" << nDil
+                << " nOnsetDilationOnlyEdge=" << nDilEdge
+                << " HcA=" << hcA
+                << " HcE=" << hcE
+                << " HcDilationExcess=" << hcA - hcE
+                << " maxDilationRatio=";
+            if (nSigCells > 0)
+            {
+                Info<< gMaxDil << " cellMaxDil=" << cellMaxDil
+                    << " chiMaxDil=" << chiMaxDil
+                    << " JaMaxDil=" << jaMaxDil
+                    << " refRatioMaxDil=" << refMaxDil;
+            }
+            else
+            {
+                Info<< "none cellMaxDil=none chiMaxDil=none JaMaxDil=none "
+                    << "refRatioMaxDil=none";
+            }
+            Info<< endl;
+
+            if (runTime.writeTime())
+            {
+                volScalarField damageDilationExcess
+                (
+                    IOobject
+                    (
+                        "damageDilationExcess", runTime.name(), mesh_,
+                        IOobject::NO_READ, IOobject::NO_WRITE
+                    ),
+                    mesh_,
+                    dimensionedScalar("zero", H_.dimensions(), 0),
+                    extrapolatedCalculatedFvPatchScalarField::typeName
+                );
+                damageDilationExcess.primitiveFieldRef() = dilExcess;
+                damageDilationExcess.correctBoundaryConditions();
+                damageDilationExcess.write();
+            }
+        }
     }
 
     // (Gc/ell)(Dg - ell^2 lap Dg) = 2 (1 - Dg) Hc
@@ -9286,12 +9576,11 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
     // on.
     //
     // S34 B (design section 2.3, DECISIONS D1 and D5): the equation is driven
-    // by Hc = max(H - chi G w_c, 0), source 67 eq. 126's form, not by H. w_c
-    // is the driver's own energy per unit G at the incompressible uniaxial
-    // state of the rupture stretch (damageThresholdEnergy), in the measure H
-    // stores (chi psi+raw), so the phase field acts only past the energy at
-    // which the fibre law tears. H itself, its transport and its readers
-    // above are unchanged.
+    // by Hc = max(H - chi G w_c, 0), source 67 eq. 126's form, not by H.
+    // S43: w_c is wT = w(lc) (damageThresholdEnergy), the energy the tensile
+    // driver stores when max sig' reaches sc, so Hc = chi G wT <(max sig'/
+    // sc)^2 - 1> (source 193 eq (62)). H itself, its transport and its
+    // readers above are unchanged in form.
     const scalar wcS34 = damageThresholdEnergy();
     volScalarField Hc("Hc", H_);
     {
@@ -19743,6 +20032,14 @@ namespace
         "s18pWindow0", "s18pWindow1",
         "s18pWindowDumped0", "s18pWindowDumped1"
     };
+    // S43 (design 2026-11-30-S43 section 7 item 5): the damage driver H was
+    // accumulated with. A pre-S43 state lacks it and is refused (all-or-
+    // none): its H is in the old driver's measure, and chains do not span
+    // builds; a pre-S43 run is restarted from its release tag.
+    const char* const s43StateWords[] =
+    {
+        "damageDriver"
+    };
 }
 
 
@@ -19771,6 +20068,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::storeRestartState()
     d.set("s18pWindow1", s18pWindow_[1]);
     d.set("s18pWindowDumped0", s18pWindowDumped_[0]);
     d.set("s18pWindowDumped1", s18pWindowDumped_[1]);
+    d.set("damageDriver", word("tensileStress"));
 }
 
 
@@ -19795,6 +20093,10 @@ void Foam::solvers::phaseClotAxisymmetricFluid::restoreRestartState()
         if (!d.found(k)) { missing.append(word(k)); }
     }
     for (const char* k : s25StateLabels)
+    {
+        if (!d.found(k)) { missing.append(word(k)); }
+    }
+    for (const char* k : s43StateWords)
     {
         if (!d.found(k)) { missing.append(word(k)); }
     }
@@ -19823,6 +20125,17 @@ void Foam::solvers::phaseClotAxisymmetricFluid::restoreRestartState()
     s18pWindow_[1] = d.lookup<label>("s18pWindow1");
     s18pWindowDumped_[0] = d.lookup<label>("s18pWindowDumped0");
     s18pWindowDumped_[1] = d.lookup<label>("s18pWindowDumped1");
+    const word damageDriver(d.lookup<word>("damageDriver"));
+    if (damageDriver != "tensileStress")
+    {
+        FatalErrorInFunction
+            << "uniform/phaseClotState damageDriver is " << damageDriver
+            << ": this build drives the damage by the tensile stress only "
+            << "(design 2026-11-30-S43), so an H accumulated by another "
+            << "driver cannot continue here." << exit(FatalError);
+    }
+    // S43: a restored S43 state keeps H's running maximum (no reseed).
+    s43ReseedH_ = false;
     Info<< "PHASE_CLOT_S25_RESTART state=restored"
         << " explicitDiffusionRate=" << explicitDiffusionRate_
         << " s26ElasticRate=" << s26ElasticRate_
