@@ -3,6 +3,65 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release d0438378 (2026-12-01): the network tears on its fibre stress; the damage driver drops the expansion term; a new held-clot baseline (BATCH 103)
+
+### Solver
+
+- The network's tear rule now reads the stress carried by its fibres. Until
+  this release a skeleton cell tore when its largest total stretch reached the
+  rupture stretch lc. In a cell whose network had been packed or swollen the
+  fibres themselves could be well below lc at that moment: in the last
+  held-clot run, 1726 of 2231 tear events had a fibre stretch below lc.
+- A skeleton cell now tears when sigE >= sc. sigE is the network's stress per
+  fibre: the Rankine maximum of the deviator of the skeleton law's own tauHat,
+  less the packing relief max(J_a p_n, 0)/((1 + etaRes) G), with J_a the
+  network's volume ratio. sc is the same stress at the uniaxial state of lc,
+  so the tear stretch in undrained uniaxial tension is unchanged.
+- The damage ramp before the tear reads the same measure through the
+  equivalent uniaxial stretch L = f^-1(sigE), found by bisection on
+  [lf, lc]; it is zero at and below f(lf).
+- The volumetric override is evaluated first and is unchanged. The
+  non-skeleton branch is unchanged. A kernel refusal outside the override is a
+  FatalError.
+- The stretch frozen at a tear is the value at which the stress first reached
+  sc along the cell's own logarithmic strain path (`tearRayStretch`); at a
+  ramp raise it is the largest stretch, and at an override transfer it is
+  min(l1, lc). The released network's b1 reads the same value.
+- The phase-field damage driver keeps the packing relief only: network
+  dilation no longer adds to it. The state word is
+  `damageDriver=tensileStressPackingOnly`; a state written by an earlier build
+  is refused, and the message says to start cold from a seed.
+- Known consequence: the tear rule and the phase-field onset are now the same
+  test, and the tear runs first, so the phase field does not start from new
+  loading in a skeleton cell that holds network. The fracture energy does not
+  shape new tearing in this release.
+- No new dictionary key and no switch.
+
+### Logging
+
+- New start-up line `PHASE_CLOT_S44` (the state word, sc, wT, the driver's
+  spot values and the kernel's L at the uniaxial lc state).
+- `PHASE_CLOT_S23_EVENT` and `PHASE_CLOT_S18_DAMAGE` carry L, ratioE and the
+  fibre stretch lbar1 of each event.
+- `PHASE_CLOT_RUPTURE` counts stretch events, events with a fibre stretch
+  below lc (`eventsBelowLc`, 0 by construction), ramp cells, ramp cells below
+  lf, and the content each event tore.
+- New line `PHASE_CLOT_S44_REF`: the deposited reference content before and
+  after its transport step.
+- `PHASE_CLOT_DT` ends with three more keys: the transient bound's largest
+  cell and the split of its numerator between intact and released network.
+
+### Case and tooling
+
+- BATCH 103: W86_FS, the held-clot case of BATCH 102 from the same seed on
+  this build; it is the new baseline. Every movie frame also carries the
+  deposited reference content (`movie_extra_fields`). BATCH 102 is retired.
+- Assessor: gate G-S43 accepts only the new state word and checks the new
+  spot values; the tear check reads the fibre stretch on a log of this build.
+- Host tests for the tear law, the event value and the driver; the dry run's
+  checks of the time-step line and of the restart refusals follow the new
+  keys.
+
 ## Release 8a37ffa2 (2026-11-30): damage driven by the network's tensile stress only; the held-clot case with the new driver (BATCH 102)
 
 ### Solver

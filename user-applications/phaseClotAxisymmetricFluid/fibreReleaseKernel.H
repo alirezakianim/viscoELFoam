@@ -615,22 +615,25 @@ inline Rotation rotateStretch
 //  content moved to the pending share at a stretch l1 = sqrt(b1) freezes at
 //  min(l1, lc) (docket 09 rule 4). One expression for the law and its unit
 //  test (l1 3.0 -> 2.8).
-//  S33 2.1: the rule reads the total stretch, so the crossing value is the
-//  isochoric stretch at which it reaches lc: lc cbrt(theta/ref) in a
-//  compacted cell (it can only cross along b1), lc in a dilated one (today's
-//  value). Divides by ref only; every caller sits inside present (ref >
-//  residualContent >= 0).
-inline double crossingStretch(const double lc, const double ref, const double theta)
-{
-    return std::max(lc, lc*std::cbrt(theta/ref));
-}
-
+//  S44 R5 (design 2026-12-01-S44 rev. 1 section 3; red team 07 C1; it
+//  replaces S33's crossing on the total stretch): the frozen value lE by
+//  the kind of transfer, l1 = sqrt(b1):
+//    stressTear (sigE >= sc): lTear, the log-ray root lbar1^s*
+//      (skeletonLawKernel::tearRayStretch; lc in an undrained uniaxial
+//      state, so l1 3.0 -> 2.8 at lc 2.8 still holds);
+//    stressRamp (a raise by the stress ramp, sigE < sc): l1 (nothing has
+//      crossed);
+//    otherwise (the volumetric override, and the isochoric rule of a present
+//      non-skeleton cell, R4): min(l1, lc), today's value there.
+//  transferB1's denominator reads the same lE. No division.
 inline double eventStretch
 (
-    const double b1, const double lc, const double ref, const double theta
+    const double b1, const double lc, const bool stressTear,
+    const bool stressRamp, const double lTear
 )
 {
-    return std::min(std::sqrt(b1), crossingStretch(lc, ref, theta));
+    const double l1 = std::sqrt(b1);
+    return stressTear ? lTear : stressRamp ? l1 : std::min(l1, lc);
 }
 
 

@@ -13,12 +13,13 @@ tests skeletonLawKernel::damageEnergy and thresholdedDriver with their mutations
      weight, no Wiso, no volumetric half), each refusing (FatalError) where the kernel does;
   D3 damageThresholdEnergy returns tensileThresholdEnergy(law, table, lc) = wT;
   D4 the start-up refusals: sc or wT not > 0, residualChi not > 0 (FatalError);
-  D5 PHASE_CLOT_S34_CONFIG prints the stretch, w_c (= wT), damageDriver=tensileStress and damageCriticalStress;
+  D5 PHASE_CLOT_S34_CONFIG prints the stretch, w_c (= wT), damageDriver=tensileStressPackingOnly (S44) and damageCriticalStress;
   D8 the PHASE_CLOT_S43 spot line: tensileDriverRatio at lbar (1.9, 1.05, 1/1.995), J_a 0.7/1.0/1.3 and the edge cell;
-  D9 the reseed: damageDriver written with every state, a present state without it refused (all-or-none), another value
-     refused, H := chi psi+ on the first solveDamage only without a restored state, logged once;
+  D9 the reseed: damageDriver written with every state; S44 (design 2026-12-01-S44 rev. 1 section 7): checked FIRST, a state
+     without it or with any other word (S43's tensileStress) refused naming a cold start; H := chi psi+ on the first
+     solveDamage only without a restored state, logged once;
   D10 the per-step counts on PHASE_CLOT_DAMAGE_DRIVER (nOnset, Tail, VolumetricDriven, VolumetricDrivenEdge, Packed, maxSigRatio);
-  D11 (rev. 3.1, DECISIONS D1a) the expansion watch: rE kept per cell from the same kernel call, A against E on the same state,
+  D11 (rev. 3.1, DECISIONS D1a; S44 section 8) the watch: rA kept per cell from the same kernel call (E ships), A against E,
      PHASE_CLOT_S43_WATCH every step, the field damageDilationExcess at a write; assess_case.s43_watch gates T1/T2 (fixtures below);
   D6 (DECISIONS D6, report 19) the Hc = 0 instrument: the Dg solve takes fvMatrix::solve()'s own dictionary, held as
      dgSolverDict; after the solve and before the clip, Dg_P - max over face neighbours (internal faces, coupled
@@ -80,12 +81,12 @@ S43_SETUP = ("constscalarsc=skeletonLawKernel::tensileCriticalStress(skeletonLaw
 S43_ALIAS_C = "constscalarField&aI=aS43.primitiveField();constscalarField&refI=thetaNetRef_.primitiveField();"
 S43_EV_C = "constvectorevV(eigenValues(beI[celli]));constdoubleevA[3]={evV.x(),evV.y(),evV.z()};"
 S43_CELL = ("if(!skeletonLawKernel::tensileDriverRatio(skeletonLawLT_,skeletonLawTable_,evA,aI[celli],refI[celli],phi0,pole,"
-            "networkPressureCoeff_,residualChi_,sc,ratio,shI[celli],devAbove,ratioE,ratioDev)){FatalErrorInFunction")
-S43_KEEP = "s43Ratio[celli]=ratio;s43DevAbove[celli]=devAbove;s43Ja[celli]=phi0/aI[celli];s43RatioE[celli]=ratioE;"
+            "networkPressureCoeff_,residualChi_,sc,ratio,shI[celli],devAbove,ratioA,ratioDev)){FatalErrorInFunction")
+S43_KEEP = "s43Ratio[celli]=ratio;s43DevAbove[celli]=devAbove;s43Ja[celli]=phi0/aI[celli];s43RatioA[celli]=ratioA;"
 S43_ALIAS_P = "constscalarField&aP=aS43.boundaryField()[patchi];constscalarField&refP=thetaNetRef_.boundaryField()[patchi];"
 S43_EV_P = "constvectorevV(eigenValues(beP[facei]));constdoubleevA[3]={evV.x(),evV.y(),evV.z()};"
 S43_PATCH = ("if(!skeletonLawKernel::tensileDriverRatio(skeletonLawLT_,skeletonLawTable_,evA,aP[facei],refP[facei],phi0,pole,"
-             "networkPressureCoeff_,residualChi_,sc,ratio,shB[patchi][facei],devAbove,ratioE,ratioDev)){FatalErrorInFunction")
+             "networkPressureCoeff_,residualChi_,sc,ratio,shB[patchi][facei],devAbove,ratioA,ratioDev)){FatalErrorInFunction")
 PSI = "psiPlusRaw=GField_*wT*shareS43;"
 THR = "returnskeletonLawKernel::tensileThresholdEnergy(skeletonLawLT_,skeletonLawTable_,networkCriticalStretch_);"
 REF_SC = ("constscalars43Sc=skeletonLawKernel::tensileCriticalStress(skeletonLawLT_,skeletonLawTable_,networkCriticalStretch_);"
@@ -93,19 +94,27 @@ REF_SC = ("constscalars43Sc=skeletonLawKernel::tensileCriticalStress(skeletonLaw
 REF_CHI = 'if(!(residualChi_>0)){FatalErrorInFunction<<"S43:residualChiis"'
 ECHO = ('Info<<"PHASE_CLOT_S34_CONFIG"<<"damageThresholdStretch="<<networkCriticalStretch_'
         '<<"damageThresholdEnergy="<<damageThresholdEnergy()<<"damageThresholdLaw="<<skeletonLaw_'
-        '<<"damageLaplacian="<<"GaussLinearUncorrected"<<"damageDriver="<<"tensileStress"'
+        '<<"damageLaplacian="<<"GaussLinearUncorrected"<<"damageDriver="<<"tensileStressPackingOnly"'
         '<<"damageCriticalStress="<<os.str().c_str()<<endl;')
 SPOT_STATE = ("constdoubleevS[3]={1.9*1.9,1.05*1.05,1.0/(1.995*1.995)};constdoubleJaS[4]={0.7,1.0,1.3,0.7};"
               "constdoublerefS[4]={phi0,phi0,phi0,residualChi_*skeletonVolumeFraction_};"
               'constchar*constkeyS[4]={"spot07","spot10","spot13","spotEdge"};')
-SPOT_HEAD = 'os<<"PHASE_CLOT_S43sc="<<s43Sc<<"wT="<<s43WT;'
+SPOT_HEAD = 'os<<"sc="<<s43Sc<<"wT="<<s43WT;'
 SPOT_CALL = ("if(skeletonLawKernel::tensileDriverRatio(skeletonLawLT_,skeletonLawTable_,evS,phi0/JaS[k],refS[k],phi0,"
-             'networkPole(),networkPressureCoeff_,residualChi_,s43Sc,ratioS,shareS,devS,ratioES,ratioDevS)){os<<shareS;}else{os<<"none";}')
+             'networkPole(),networkPressureCoeff_,residualChi_,s43Sc,ratioS,shareS,devS,ratioAS,ratioDevS)){os<<shareS;}else{os<<"none";}}'
+             'Info<<"PHASE_CLOT_S43"<<os.str().c_str()<<endl;')
+# S44 (design 2026-12-01-S44 rev. 1 sections 7, 8, 9 G2): the state word, the same spots and the kernel's unit value L(uniaxial lc)
+SPOT_S44 = ('o44<<"PHASE_CLOT_S44damageDriver="<<"tensileStressPackingOnly"<<os.str()<<"Luniaxial=";if(skeletonLawKernel::tensileState('
+            'skeletonLawLT_,skeletonLawTable_,evU,phi0,phi0,phi0,networkPole(),networkPressureCoeff_,residualChi_,stU)){o44<<'
+            'skeletonLawKernel::uniaxialStretch(skeletonLawLT_,skeletonLawTable_,stU.sigE,stU.sigE<s43Sc?1.0:lcU,stU.sigE<s43Sc?lcU:stU.l[2]);}'
+            'else{o44<<"none";}Info<<o44.str().c_str()<<endl;')
 RS_TABLE = 'constchar*consts43StateWords[]={"damageDriver"};'
-RS_STORE = 'd.set("damageDriver",word("tensileStress"));'
+RS_STORE = 'd.set("damageDriver",word("tensileStressPackingOnly"));'
 RS_MISSING = "for(constchar*k:s43StateWords){if(!d.found(k)){missing.append(word(k));}}if(missing.size())"
-RS_VALUE = ('constworddamageDriver(d.lookup<word>("damageDriver"));if(damageDriver!="tensileStress"){FatalErrorInFunction')
-RS_RESTORED = "<<exit(FatalError);}s43ReseedH_=false;Info<<"
+RS_VALUE = ('constworddamageDriver(d.found("damageDriver")?d.lookup<word>("damageDriver"):word("absent"));'
+            'if(damageDriver!="tensileStressPackingOnly"){FatalErrorInFunction')
+RS_COLD = '"word)cannotcontinuehere.Starttheruncoldfromaseed"<<"(norestart)."<<exit(FatalError);}'
+RS_RESTORED = 's18pWindowDumped_[1]=d.lookup<label>("s18pWindowDumped1");s43ReseedH_=false;Info<<'
 RS_LOG = ('Info<<"PHASE_CLOT_S43reseedH="<<(s43ReseedH_?1:0)<<"nReseeded="<<returnReduce(nReseeded,sumOp<label>())<<endl;}')
 RS_H = "if(s43ReseedH_){H_=psiPlus;s43ReseedH_=false;}else{H_=max(H_,psiPlus);}s43ReseedLogged_=true;"
 RS_INIT = "HrawMax_(0),s43ReseedH_(true),s43ReseedLogged_(false),"
@@ -178,7 +187,7 @@ def p_echo(src):
 
 def p_spot(src):
     f = flat(src)
-    seq = (ECHO, SPOT_STATE, SPOT_HEAD, SPOT_CALL)
+    seq = (ECHO, SPOT_STATE, SPOT_HEAD, SPOT_CALL, SPOT_S44)
     i = [f.find(x) for x in seq]
     return all(f.count(x) == 1 for x in seq) and i[0] >= 0 and i == sorted(i) and f.count("tensileDriverRatio(") == 3
 
@@ -188,7 +197,8 @@ def p_reseed(src):
     b = body(src, "solveDamage")
     rs = body(src, "restoreRestartState")
     return (all(f.count(x) == 1 for x in (RS_TABLE, RS_STORE, RS_INIT)) and all(rs.count(x) == 1 for x in (RS_MISSING, RS_VALUE, RS_RESTORED))
-            and rs.find(RS_MISSING) < rs.find(RS_VALUE) < rs.find(RS_RESTORED) and all(b.count(x) == 1 for x in (RS_LOG, RS_H))
+            and 0 <= rs.find(RS_VALUE) < rs.find(RS_MISSING) < rs.find(RS_RESTORED) and RS_COLD in rs
+            and rs.count("damageDriver!=") == 1 and all(b.count(x) == 1 for x in (RS_LOG, RS_H))
             and b.find(RS_LOG) < b.find(RS_H) and f.count("s43ReseedH_=") == 2 and f.count("s43ReseedH_(true)") == 1)
 
 
@@ -199,11 +209,11 @@ def p_counts(src):
 
 # D11 (design rev. 3.1 sections 7 item 1, 10, 12a; DECISIONS D1a): the expansion watch, rE kept per cell from the same kernel call,
 # psi E formed in psiPlusRaw's own order (so the excess is exactly 0 where A = E), the WATCH line every step, the field at a write.
-W_LOOP = ("constscalarrE=s43RatioE[celli];constscalarrEp=rE<0?0.0:rE;constscalarpsiA=chiC*rawIn[celli];"
-          "constscalarpsiE=chiC*(gIn[celli]*wTW*(rEp*rEp));constboolonA=psiA>chiG*wTW;constboolonE=psiE>chiG*wTW;nOnA+=onA;nOnE+=onE;"
+W_LOOP = ("constscalarrA=s43RatioA[celli];constscalarrAp=rA<0?0.0:rA;constscalarpsiA=chiC*(gIn[celli]*wTW*(rAp*rAp));"
+          "constscalarpsiE=chiC*rawIn[celli];constboolonA=psiA>chiG*wTW;constboolonE=psiE>chiG*wTW;nOnA+=onA;nOnE+=onE;"
           "if(onA&&!onE){++nDil;nDilEdge+=chiC<0.25;}constscalarhA=skeletonLawKernel::thresholdedDriver(psiA,chiG,wTW);"
           "constscalarhE=skeletonLawKernel::thresholdedDriver(psiE,chiG,wTW);hcA+=hA;hcE+=hE;dilExcess[celli]=hA-hE;"
-          "constscalardil=s43Ratio[celli]-rE;if(chiC>=0.01&&dil>maxDil)")
+          "constscalardil=rA-s43Ratio[celli];if(chiC>=0.01&&dil>maxDil)")
 W_PRINT = ('Info<<"PHASE_CLOT_S43_WATCHtime="<<runTime.userTimeValue()<<"nOnsetA="<<nOnA<<"nOnsetE="<<nOnE<<"nOnsetDilationOnly="<<nDil'
            '<<"nOnsetDilationOnlyEdge="<<nDilEdge<<"HcA="<<hcA<<"HcE="<<hcE<<"HcDilationExcess="<<hcA-hcE<<"maxDilationRatio=";'
            'if(nSigCells>0){Info<<gMaxDil<<"cellMaxDil="<<cellMaxDil<<"chiMaxDil="<<chiMaxDil<<"JaMaxDil="<<jaMaxDil'
@@ -270,20 +280,27 @@ MUTATIONS = (
     ("S43: the sc / wT refusal deleted", "    if (!(s43Sc > 0) || !(s43WT > 0))\n", "    if (false)\n", 3),
     ("S43: the residualChi refusal deleted", "    if (!(residualChi_ > 0))\n    {\n        FatalErrorInFunction\n            << \"S43",
      "    if (false)\n    {\n        FatalErrorInFunction\n            << \"S43", 3),
-    ("S43: damageDriver dropped from the config echo", '            << " damageDriver=" << "tensileStress"\n', "", 4),
+    ("S43: damageDriver dropped from the config echo", '            << " damageDriver=" << "tensileStressPackingOnly"\n', "", 4),
     ("S43: the edge spot at a full network (occ 1 everywhere: blind to B / E')", "{phi0, phi0, phi0, residualChi_*skeletonVolumeFraction_};",
      "{phi0, phi0, phi0, phi0};", 7),
     ("S43: the spot prints the ratio, not psi/thr", "                os << shareS;", "                os << ratioS;", 7),
-    ("S43: damageDriver not written with the state", '    d.set("damageDriver", word("tensileStress"));\n', "", 8),
-    ("S43: a state without damageDriver accepted", "    for (const char* k : s43StateWords)\n    {\n        if (!d.found(k)) { missing.append(word(k)); }\n    }\n", "", 8),
+    ("S43: damageDriver not written with the state", '    d.set("damageDriver", word("tensileStressPackingOnly"));\n', "", 8),
+    ("S44: a state without damageDriver accepted", '      : word("absent")\n', '      : word("tensileStressPackingOnly")\n', 8),
+    ("S44: an S43 parent (tensileStress, driver A) accepted", '    if (damageDriver != "tensileStressPackingOnly")\n',
+     '    if (damageDriver != "tensileStressPackingOnly" && damageDriver != "tensileStress")\n', 8),
+    ("S44: the refusal without its cold-start reason", '            << "(no restart)." << exit(FatalError);\n', '            << "." << exit(FatalError);\n', 8),
+    ("S44: the word checked after the all-or-none loop (a pre-S43 state refused without the cold-start reason)",
+     "    for (const char* k : s43StateWords)\n    {\n        if (!d.found(k)) { missing.append(word(k)); }\n    }\n",
+     "    for (const char* k : s43StateWords)\n    {\n        if (!d.found(k)) { missing.append(word(k)); }\n    }\n"
+     '    if (!d.found("damageDriver")) { FatalErrorInFunction << exit(FatalError); }\n', 8),
     ("S43: a restored state reseeded (H's history dropped on every restart)",
      "    // S43: a restored S43 state keeps H's running maximum (no reseed).\n    s43ReseedH_ = false;\n", "", 8),
     ("S43: the reseed on every step", "    if (s43ReseedH_)\n    {\n        H_ = psiPlus;", "    if (true)\n    {\n        H_ = psiPlus;", 8),
     ("S43: the edge count at the tail's chi", "                    nOnsetVolEdge += chiC < 0.25;", "                    nOnsetVolEdge += chiC < 0.01;", 9),
     ("S43: the edge count dropped from the line", '            << " nOnsetVolumetricDrivenEdge=" << nOnsetVolEdge\n', "", 9),
-    ("S43 watch: E formed from rA (the watch blind: excess 0 always)", "                const scalar rE = s43RatioE[celli];",
-     "                const scalar rE = s43Ratio[celli];", 10),
-    ("S43 watch: rE not kept from the kernel call", "                s43RatioE[celli] = ratioE;\n", "", 10),
+    ("S43 watch: A formed from rE (the watch blind: excess 0 always)", "                const scalar rA = s43RatioA[celli];",
+     "                const scalar rA = s43Ratio[celli];", 10),
+    ("S43 watch: rA not kept from the kernel call", "                s43RatioA[celli] = ratioA;\n", "", 10),
     ("S43 watch: the edge at the tail's chi", "                    nDilEdge += chiC < 0.25;", "                    nDilEdge += chiC < 0.01;", 10),
     ("S43 watch: maxDilationRatio over every chi (the lumen's thetaNetRef/theta)", "if (chiC >= 0.01 && dil > maxDil)", "if (dil > maxDil)", 10),
     ("S43 watch: HcDilationExcess dropped from the line", '                << " HcDilationExcess=" << hcA - hcE\n', "", 10),
@@ -339,16 +356,17 @@ FCT_S34 = "PHASE_CLOT_CONTENT_FCT time=1e-06 activeFaces=10 lambdaFluxMean=0.9 n
 S43_PROPS = LT_PROPS.replace("1.55", "1.8").replace("49.91696322336399", "62.18324770146027").replace("29.80673838452597", "37.13126112748116") + (
     "skeletonVolumeFraction 0.45;\nnetworkPressureCoeff 0.98;\nphiSMax 0.6;\nresidualChi 0.00022222;\n")
 S43_SPOTS = dict(sc="1.0807127624343336", wT="0.34067913245440334", spot07="0.47613589239460463", spot10="0.96685533286953562",
-                 spot13="1.6403838244665758", spotEdge="0.47613589239460463")
+                 spot13="0.96685533286953562", spotEdge="0.47613589239460463")      # S44: E (dilation dropped); driver A's 1.6403838244665758 is the S43 value
 
 
 S43_WATCH_OK = dict(nOnsetA=1, nOnsetE=1, nOnsetDilationOnly=0, nOnsetDilationOnlyEdge=0, HcA=0.215897, HcE=0.215897, HcDilationExcess=0,
                     maxDilationRatio=0.249163, cellMaxDil=80117, chiMaxDil=0.6437, JaMaxDil=1.25531, refRatioMaxDil=1.316)    # se13_v5_replay W86_LC t=0.0242
 
 
-def s43_log(wc="0.34067913245440334", drv="tensileStress", crit="1.0807127624343336", reseed="PHASE_CLOT_S43 reseedH=1 nReseeded=3\n", edge=0,
-            drop_key=None, watch=None, n_watch=2, **spots):
+def s43_log(wc="0.34067913245440334", drv="tensileStressPackingOnly", crit="1.0807127624343336", reseed="PHASE_CLOT_S43 reseedH=1 nReseeded=3\n", edge=0,
+            drop_key=None, watch=None, n_watch=2, s44_n=1, s44_word="tensileStressPackingOnly", luni="1.8", s44_spots=None, **spots):
     sp = {**S43_SPOTS, **spots}
+    s44line = (f"PHASE_CLOT_S44 damageDriver={s44_word} " + " ".join(f"{k}={v}" for k, v in {**sp, **(s44_spots or {})}.items()) + f" Luniaxial={luni}\n") * s44_n
     wl = "PHASE_CLOT_S43_WATCH time=1e-06 " + " ".join(f"{k}={v}" for k, v in {**S43_WATCH_OK, **(watch or {})}.items()) + "\n"
     line = (f"PHASE_CLOT_DAMAGE_DRIVER time=1e-06 Hbulk=0 Hinterface=0 Hblood=0 Hcore=0 Hshell=0 DgCore=0 DgShell=0 nOnset=1 nOnsetTail=0 "
             f"nOnsetVolumetricDriven={edge} nOnsetVolumetricDrivenEdge={edge} nOnsetPacked=1 maxSigRatio=1.0275 maxDg=0 HoverRaw=0 HrawMax=0\n")
@@ -356,13 +374,13 @@ def s43_log(wc="0.34067913245440334", drv="tensileStress", crit="1.0807127624343
         line = re.sub(r" " + drop_key + r"=\S+", "", line)
     return (f"PHASE_CLOT_S34_CONFIG damageThresholdStretch=1.8 damageThresholdEnergy={wc} damageThresholdLaw=valanisLandelTrilinear"
             + (f" damageDriver={drv} damageCriticalStress={crit}" if drv else "") + "\n"
-            + CFG.split("\n", 1)[1] + "PHASE_CLOT_S43 " + " ".join(f"{k}={v}" for k, v in sp.items()) + "\n" + reseed + line * 2 + wl * n_watch)
+            + CFG.split("\n", 1)[1] + "PHASE_CLOT_S43 " + " ".join(f"{k}={v}" for k, v in sp.items()) + "\n" + s44line + reseed + line * 2 + wl * n_watch)
 
 
-def ev(b="stretch", lt=1.56, l1=1.3, ind=0.5, rl=1.0, rs=1.1, keys=True):
+def ev(b="stretch", lt=1.56, l1=1.3, ind=0.5, rl=1.0, rs=1.1, keys=True, lbar1=None):
     t = (f"PHASE_CLOT_S23_EVENT time=1e-06 step=1 cell=7 x=0 y=0 branch={b} R=1 theta=0.2 ref=0.2 ind={ind} dStarBefore=0 d=1 "
          f"lambda1={l1} lambdaTotal={lt} lambdaF={l1} refReset=true")
-    return t + (f" Rold=1 Rlow={rl} RstencilD={rs}\n" if keys else "\n")
+    return t + (f" Rold=1 Rlow={rl} RstencilD={rs}" if keys else "") + (f" L=1.9 ratioE=1.2 lbar1={lbar1}" if lbar1 is not None else "") + "\n"
 
 
 def s34(mod, props, log):
@@ -395,14 +413,26 @@ def assess_cases(mod):
         ("TEAR: a non-skeleton stretch event at lambda1 1.56 passes", s34(mod, NH_PROPS, CFG_NH + ev(lt=-1, l1=1.56))["ok"] is True),
         ("TEAR: an event 1e-15 below lc (round-off of the test) passes", s34(mod, NH_PROPS, CFG_NH + ev(lt=repr(1.55 * (1 - 1e-15))))["ok"] is True),
         ("TEAR: an event line without lambdaTotal and lambda1 fails (unreadable)", s34(mod, NH_PROPS, CFG_NH + "PHASE_CLOT_S23_EVENT time=1 branch=stretch Rlow=1 RstencilD=1\n")["tear"]["ok"] is False),
-        ("S43: a good S43 log (W86_LC's dictionary, the kernel test's values) passes; reseedH 1, 3 cells reported",
+        ("S44: a good S44 log (W86_LC's dictionary, the kernel test's values, E's spots, the unit line) passes; reseedH 1, 3 cells reported",
          (lambda r: r["ok"] is True and r["s43"]["ok"] is True and r["s43"]["reseedH"] == 1 and r["s43"]["nReseeded"] == 3)(s34(mod, S43_PROPS, s43_log() + ev(lt=1.81)))),
         ("S43 G-S34-WC: an S43 log printing today's w_c 0.496247 fails", s34(mod, S43_PROPS, s43_log(wc="0.49624689279197504") + ev(lt=1.81))["wc"]["ok"] is False),
         ("S43 G-S34-WC: a log WITHOUT damageDriver printing wT 0.340679 fails (absent = today's driver: w_c expected)",
          s34(mod, S43_PROPS, s43_log(drv=None) + ev(lt=1.81))["wc"]["ok"] is False),
         ("S43 G2: damageCriticalStress without the 2/3 (1.62107) fails", s34(mod, S43_PROPS, s43_log(crit="1.6210691436515003") + ev(lt=1.81))["s43"]["ok"] is False),
         ("S43 G2: damageDriver=energy fails", s34(mod, S43_PROPS, s43_log(drv="energy") + ev(lt=1.81))["s43"]["ok"] is False),
-        ("S43 G2: spot13 of E (dilation dropped, 0.966855) fails", s34(mod, S43_PROPS, s43_log(spot13="0.96685533286953562") + ev(lt=1.81))["ok"] is False),
+        ("S44 G2: spot13 of driver A (dilation kept, 1.640384) on the S43 line fails", s34(mod, S43_PROPS, s43_log(spot13="1.6403838244665758") + ev(lt=1.81))["ok"] is False),
+        ("S44 G2: damageDriver=tensileStress (S43's word, driver A) fails", s34(mod, S43_PROPS, s43_log(drv="tensileStress") + ev(lt=1.81))["s43"]["ok"] is False),
+        ("S44 G2: no PHASE_CLOT_S44 line fails; two lines fail", s34(mod, S43_PROPS, s43_log(s44_n=0) + ev(lt=1.81))["ok"] is False and s34(mod, S43_PROPS, s43_log(s44_n=2) + ev(lt=1.81))["ok"] is False),
+        ("S44 G2: the S44 line's word tensileStress fails", s34(mod, S43_PROPS, s43_log(s44_word="tensileStress") + ev(lt=1.81))["ok"] is False),
+        ("S44 G2: spot13 1.640384 on the S44 line only (the S43 line right) fails", s34(mod, S43_PROPS, s43_log(s44_spots=dict(spot13="1.6403838244665758")) + ev(lt=1.81))["ok"] is False),
+        ("S44 G2: Luniaxial 1.79 fails; 1.8 + 5e-12 fails; none fails; 1.8 + 5e-13 passes",
+         all(s34(mod, S43_PROPS, s43_log(luni=u) + ev(lt=1.81))["ok"] is False for u in ("1.79", "1.800000000005", "none"))
+         and s34(mod, S43_PROPS, s43_log(luni="1.8000000000005") + ev(lt=1.81))["ok"] is True),
+        ("S44 TEAR: a stretch event with lambdaTotal 1.70 (R0's measure, a packed cell) and lbar1 1.9 passes; the same log read by R0 would fail",
+         s34(mod, S43_PROPS, s43_log() + ev(lt=1.70, lbar1=1.9))["ok"] is True and s34(mod, S43_PROPS, s43_log() + ev(lt=1.70))["tear"]["ok"] is False),
+        ("S44 TEAR: a stretch event with lbar1 1.7 (below lc 1.8) fails, however large lambdaTotal is", s34(mod, S43_PROPS, s43_log() + ev(lt=2.5, lbar1=1.7))["tear"]["ok"] is False),
+        ("S44 TEAR: lbar1=none (a non-skeleton event) keeps the old reading: lambda1 1.40 fails, 1.85 passes",
+         s34(mod, S43_PROPS, s43_log() + ev(lt=-1, l1=1.40, lbar1="none"))["tear"]["ok"] is False and s34(mod, S43_PROPS, s43_log() + ev(lt=-1, l1=1.85, lbar1="none"))["ok"] is True),
         ("S43 G2: spotEdge of E' (0) fails", s34(mod, S43_PROPS, s43_log(spotEdge="0") + ev(lt=1.81))["ok"] is False),
         ("S43 G2: spot07 with (1 + etaRes) kept (0.4761354877) fails", s34(mod, S43_PROPS, s43_log(spot07="0.47613548767845") + ev(lt=1.81))["ok"] is False),
         ("S43 G2: no PHASE_CLOT_S43 spot line fails", s34(mod, S43_PROPS, re.sub(r"PHASE_CLOT_S43 sc=.*\n", "", s43_log()) + ev(lt=1.81))["ok"] is False),
@@ -416,11 +446,11 @@ def assess_cases(mod):
              s34(mod, S43_PROPS, s43_log() + ev(lt=1.81))["s43"]["watch"])),
         ("S43 watch: no PHASE_CLOT_S43_WATCH line fails; one line for two steps fails", s34(mod, S43_PROPS, s43_log(n_watch=0) + ev(lt=1.81))["ok"] is False
          and s34(mod, S43_PROPS, s43_log(n_watch=1) + ev(lt=1.81))["ok"] is False),
-        ("S43 watch T1: nOnsetDilationOnlyEdge 1 fails", s34(mod, S43_PROPS, s43_log(watch=dict(nOnsetE=0, nOnsetDilationOnly=1, nOnsetDilationOnlyEdge=1))
-                                                              + ev(lt=1.81))["ok"] is False),
-        ("S43 watch T2: HcDilationExcess 0.12 of HcA 0.215897 (> 0.5) fails; 0.10 passes, not cleared",
-         s34(mod, S43_PROPS, s43_log(watch=dict(HcE=0.095897, HcDilationExcess=0.12)) + ev(lt=1.81))["ok"] is False
-         and (lambda r: r["ok"] is True and r["s43"]["watch"]["cleared"] is False)(s34(mod, S43_PROPS, s43_log(watch=dict(HcE=0.115897, HcDilationExcess=0.10)) + ev(lt=1.81)))),
+        ("S44 watch T1: nOnsetDilationOnlyEdge 1 (what A would have done at the edge) is REPORTED, not gated: ok stays True, t1_lines 2",
+         (lambda r: r["ok"] is True and r["s43"]["watch"]["t1_lines"] == 2)(s34(mod, S43_PROPS, s43_log(watch=dict(nOnsetE=0, nOnsetDilationOnly=1, nOnsetDilationOnlyEdge=1)) + ev(lt=1.81)))),
+        ("S44 watch T2: HcDilationExcess 0.12 of HcA 0.215897 (> 0.5) is REPORTED, not gated: ok True, t2_share 0.556, not cleared",
+         (lambda r: r["ok"] is True and r["s43"]["watch"]["cleared"] is False and abs(r["s43"]["watch"]["t2_share"] - 0.12 / 0.215897) < 1e-12)(
+             s34(mod, S43_PROPS, s43_log(watch=dict(HcE=0.095897, HcDilationExcess=0.12)) + ev(lt=1.81)))),
         ("S43 watch T3: a bulk dilation-only onset passes and is reported (2 lines, worst 1); T4 input: maxDilationRatio 0.6 counted",
          (lambda r: r["ok"] is True and r["s43"]["watch"]["t3_bulk_lines"] == 2 and r["s43"]["watch"]["t3_worst"] == 1
           and r["s43"]["watch"]["t4_dilation_steps"] == 2)(s34(mod, S43_PROPS, s43_log(watch=dict(nOnsetA=2, nOnsetDilationOnly=1, maxDilationRatio=0.6)) + ev(lt=1.81)))),
@@ -461,20 +491,26 @@ A_MUTATIONS = (
     ("'both' events not gated", '        elif br == "volumetric":\n', '        elif br in ("volumetric", "both"):\n'),
     ("lambdaTotal -1 read as the stretch", "m = lt if lt is not None and lt > 0 else l1", "m = lt if lt is not None else l1"),
     ("unreadable event lines skipped", 'without a readable branch and stretch" if unread', 'without a readable branch and stretch" if False'),
-    ("tear tolerance widened to 1e-2", "below += m < lc * (1.0 - S34_TEAR_REL)", "below += m < lc * (1.0 - 1e-2)"),
+    ("tear tolerance widened to 1e-2", "below += m < lc * (1.0 - (S44_LBAR1_REL if lb is not None else S34_TEAR_REL))", "below += m < lc * (1.0 - 1e-2)"),
     ("the event sort gated", 'out["ok"] = why_wc is None and why_t is None', 'out["ok"] = why_wc is None and why_t is None and srt["defect"] == 0'),
     ("the gate left out of the Y path's admissible", '"admissible": completed_s34,', '"admissible": completed,'),
     ("the gate left out of assess_child's admissible", ADMIT_S34, "and wp_ok and dry_ok\n"),
-    ("S43: the driver branch ignored (w_c expected on an S43 log)", '    elif (out["config"] or {}).get("damageDriver") == "tensileStress":\n', "    elif False:\n"),
+    ("S43: the driver branch ignored (w_c expected on an S44 log)", '    elif (out["config"] or {}).get("damageDriver") is not None:\n', "    elif False:\n"),
+    ("S44: S43's word accepted by the config check", '    if cfg.get("damageDriver") != S44_DRIVER:\n', '    if cfg.get("damageDriver") not in (S44_DRIVER, "tensileStress"):\n'),
+    ("S44: the PHASE_CLOT_S44 line not required", "    if len(s44) != 1:\n", "    if len(s44) > 1:\n"),
+    ("S44: the S44 line's spots not read", '    for tag, line in (("PHASE_CLOT_S43", spot[0]), ("PHASE_CLOT_S44", s44[0])):\n', '    for tag, line in (("PHASE_CLOT_S43", spot[0]),):\n'),
+    ("S44: Luniaxial not compared with lc", '    if lu is None or abs(lu - d["lc"]) > S44_LUNI_ABS:\n', "    if lu is None:\n"),
+    ("S44: the tear gate reads lambdaTotal again (R0's measure)", "        if lb is not None:\n            m = lb\n", "        if False:\n            m = lb\n"),
+    ("S44: the lbar1 tolerance 0.2 (blind to an event at 1.7)", "below += m < lc * (1.0 - (S44_LBAR1_REL if lb is not None else S34_TEAR_REL))", "below += m < lc * (1.0 - (0.2 if lb is not None else S34_TEAR_REL))"),
     ("S43: G3c blind", "    if edge_lines:\n", "    if False:\n"),
     ("S43: the spot tolerance at 1e-6 (blind to (1 + etaRes))", "abs(num(v) - w) > S43_REL * max(abs(w), 1.0)", "abs(num(v) - w) > 1e-6 * max(abs(w), 1.0)"),
     ("S43: G-S43 left out of ok", "and why_lt is None and why_s43 is None", "and why_lt is None"),
     ("S43: the reseed line not required", "    if drv and len(rs) != 1:\n", "    if drv and len(rs) > 1:\n"),
     ("S43 watch: the WATCH lines not required", "    if len(ws) != n_drv:\n", "    if len(ws) > n_drv:\n"),
-    ("S43 watch: T1 blind", "    if t1:\n", "    if False:\n"),
-    ("S43 watch: T2 blind", 'if sums["HcDilationExcess"] > S43_T2_SHARE * sums["HcA"]:', "if False:"),
-    ("S43 watch: the watch left out of G-S43", "    why_w, rep[\"watch\"] = s43_watch(text, len(drv), num)\n    return why_w, rep\n",
-     "    why_w, rep[\"watch\"] = s43_watch(text, len(drv), num)\n    return None, rep\n"),
+    ("S44 watch: T1 gated again (S43's revert trigger on a driver that no longer carries the expansion)", "    if gated and t1:\n", "    if t1:\n"),
+    ("S44 watch: T2 gated again", 'if gated and sums["HcDilationExcess"] > S43_T2_SHARE * sums["HcA"]:', 'if sums["HcDilationExcess"] > S43_T2_SHARE * sums["HcA"]:'),
+    ("S44 watch: the watch left out of G-S43", "num, gated=False)      # S44: the watch reports what driver A would have added; T1 / T2 were S43's revert triggers and gate nothing here\n    return why_w, rep\n",
+     "num, gated=False)      # S44: the watch reports what driver A would have added; T1 / T2 were S43's revert triggers and gate nothing here\n    return None, rep\n"),
 )
 
 
@@ -504,7 +540,10 @@ def check_assessor() -> bool:
             caught = ADMIT_S34 not in mt
         else:
             m = load_assess(mt)
-            caught = not all(r for _, r in assess_cases(m) + y_path_cases(m))
+            try:
+                caught = not all(r for _, r in assess_cases(m) + y_path_cases(m))
+            except Exception:      # a mutated assessor that crashes on a fixture is caught by it (the S44 line read without a guard)
+                caught = True
         print(("CAUGHT " if caught else "MISSED ") + f"(A: {label})")
         ok &= caught
     return ok

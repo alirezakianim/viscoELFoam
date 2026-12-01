@@ -99,12 +99,13 @@ def damage_is_kliuchnikov_eq6(src: str) -> bool:
     # S33 2.1: the law moved into networkPressureKernel::tearLaw, one call
     # for the damage target and the tear test; Eq. 6 on the isochoric
     # stretch (non-skeleton cells) and on the total stretch (skeleton cells).
+    # S44 (design 2026-12-01-S44 rev. 1 R2): in skeleton cells Eq. 6's form on L = f^-1(sigE), the stress-equivalent stretch.
     k = flat(NPK.read_text())
     return (
-        "constnetworkPressureKernel::TearLawtl=networkPressureKernel::tearLaw(present,isSkelC,refI[celli],theta,b1,lc,lf,dlf,Rc);constscalardsLaw=tl.dsLaw;" in b
+        "constnetworkPressureKernel::TearLawtl=networkPressureKernel::tearLaw(present,isSkelC,refI[celli],theta,b1,stR.sigE,scR,sLfR,rampStretch,lc,lf,dlf,Rc);constscalardsLaw=tl.dsLaw;" in b
         and "constdoublel1=std::sqrt(b1);if(l1>=lc){t.stretchTear=true;}"
         "elseif(l1>lf){t.dsLaw=1.0-std::exp(-(l1-lf)/(2.0*dlf));}" in k
-        and "t.dsLaw=1.0-std::exp(-(totalStretch(ref,theta,b1)-lf)/(2.0*dlf));" in k
+        and "t.L=stretchOf(sigE);t.dsLaw=1.0-std::exp(-(t.L-lf)/(2.0*dlf));" in k
         and "reduce(damageStepMax,maxOp<scalar>());" in b
     )
 

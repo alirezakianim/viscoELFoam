@@ -461,6 +461,8 @@ inline double hcGateTolerance
 //  stress per unit G, (2/3)(tauHat(lc) - tauHat(lc^-1/2)): the largest
 //  principal deviator at the incompressible uniaxial state of lc (source 193
 //  eq (60) as a calibration). Neo-Hookean (lt false): tauHat = l^2.
+//  S44: at any stretch x it is f(x), the uniaxial stress the rupture ramp
+//  inverts (uniaxialStretch) and f(lf), the ramp's lower edge.
 inline double tensileCriticalStress(const bool lt, const Law& L, const double lc)
 {
     const double q = 1.0/std::sqrt(lc);
@@ -474,33 +476,33 @@ inline double tensileThresholdEnergy(const bool lt, const Law& L, const double l
     return lt ? energy1(L, lc) : 0.5*(lc*lc - 1.0);
 }
 
-//- S43 (design sections 4, 7 item 1; DECISIONS D1, driver A): THE WHOLE
-//  driver, so the assembly the host test checks is the one the solver runs.
-//  Per unit G, with lbar_i the isochoric stretches of be (eigenvalues ev):
-//      sig'_i = tauHat(lbar_i) - mean_j tauHat(lbar_j) - J_a occ pnU
+//- S44 (design 2026-12-01-S44 rev. 1 section 3, E1-E4): THE NETWORK'S
+//  STRESS PER FIBRE at one state, per unit G, the one assembly both rules
+//  read (the damage driver, tensileDriverRatio below, and the rupture loop,
+//  R1-R3 and R5). With lbar_i the isochoric stretches of be (eigenvalues ev):
+//      dev_i = tauHat(lbar_i) - mean_j tauHat(lbar_j),  dev = max_i dev_i
 //      J_a = phi0/a,  occ = min(1, thetaNetRef/(residualChi phi0)),
 //      pnU = coeff (phiSMax - phi0)(a - phi0)/(a (phiSMax - a)),
+//      X = J_a occ pnU,  XE = max(X, 0)  (E3: packing relieves, dilation
+//      adds nothing),  sigE = max_i dev_i - XE  (E4),
 //  networkPressure()'s intrinsic undegraded pressure over (1 + etaRes) G and
-//  networkPresence()'s occupancy at the same arguments. Packing (pnU > 0)
-//  relieves, dilation (pnU < 0) drives. No content weight enters.
-//  ratio = max_i sig'_i/sc (rA, the shipped driver); share = <ratio>^2 =
-//  psi+/(G wT) (a NaN passes, never becomes 0); devAbove: the deviator alone
-//  reaches sc. The expansion watch (rev. 3.1 sec. 7 item 1, DECISIONS D1a),
-//  on the same state: ratioE (rE) the same with the pressure term's dilation
-//  part dropped (max(pnU, 0): driver E), ratioDev (rDev) the deviator alone.
-//  rA >= rE, equal wherever the cell is packed; rE = rDev where dilated;
-//  rA - rE = J_a occ max(-pnU, 0)/sc.
-//  False (nothing meaningful written) where be has no real stretches, a lies
-//  outside (0, phiSMax), residualChi phi0 or sc is not > 0: the caller
-//  refuses, never clamps.
-inline bool tensileDriverRatio
+//  networkPresence()'s occupancy at the same arguments. sigA = max_i dev_i -
+//  X is S43's driver A, kept for the watch only. l: the stretches, ascending
+//  (l[2] = lbar1). False (nothing meaningful written) where be has no real
+//  stretches, a lies outside (0, phiSMax) or residualChi phi0 is not > 0:
+//  the caller refuses, never clamps.
+struct TensileState
+{
+    double l[3];
+    double dev, X, XE, sigE, sigA;
+};
+
+inline bool tensileState
 (
     const bool lt, const Law& L, const double ev[3],
     const double a, const double thetaNetRef, const double phi0,
     const double phiSMax, const double coeff, const double residualChi,
-    const double sc,
-    double& ratio, double& share, bool& devAbove,
-    double& ratioE, double& ratioDev
+    TensileState& st
 )
 {
     const double det = ev[0]*ev[1]*ev[2];
@@ -509,12 +511,11 @@ inline bool tensileDriverRatio
         !(std::isfinite(det) && det > 0)
      || !(a > 0 && a < phiSMax)
      || !(residualChi*phi0 > 0)
-     || !(sc > 0)
     )
     {
         return false;
     }
-    double l[3];
+    double* const l = st.l;
     if (!stretches(ev, std::pow(det, -1.0/3.0), l))
     {
         return false;
@@ -530,7 +531,7 @@ inline bool tensileDriverRatio
     const double occR = thetaNetRef/(residualChi*phi0);
     const double occ = occR < 1.0 ? occR : 1.0;
     const double X = Ja*occ*pnU;
-    const double XE = X > 0 ? X : 0.0;    // E: packing only (D1a watch)
+    const double XE = X > 0 ? X : 0.0;    // E3: packing only
     double dev = -HUGE_VAL;
     double sig = -HUGE_VAL;
     double sigE = -HUGE_VAL;
@@ -543,13 +544,136 @@ inline bool tensileDriverRatio
         sig = s > sig ? s : sig;
         sigE = sE > sigE ? sE : sigE;
     }
-    ratio = sig/sc;
+    st.dev = dev;
+    st.X = X;
+    st.XE = XE;
+    st.sigE = sigE;
+    st.sigA = sig;
+    return true;
+}
+
+//- S43 (design sections 4, 7 item 1) and S44 (design 2026-12-01-S44 rev. 1
+//  section 3 E3, E5; W86_DT docket DECISIONS D1): THE WHOLE driver, so the
+//  assembly the host test checks is the one the solver runs. ratio = sigE/sc
+//  (rE, the shipped driver: packing relieves, dilation adds nothing); share
+//  = <ratio>^2 = psi+/(G wT) (a NaN passes, never becomes 0); devAbove: the
+//  deviator alone reaches sc. The watch (S43 rev. 3.1 sec. 7 item 1, kept by
+//  S44 section 8), on the same state: ratioA (rA) S43's driver A, the
+//  pressure term with its dilation part, and ratioDev (rDev) the deviator
+//  alone. rA >= rE, equal wherever the cell is packed; rE = rDev where
+//  dilated; rA - rE = J_a occ max(-pnU, 0)/sc, what A would have added.
+//  False (nothing meaningful written) where tensileState is, or sc is not
+//  > 0: the caller refuses, never clamps.
+inline bool tensileDriverRatio
+(
+    const bool lt, const Law& L, const double ev[3],
+    const double a, const double thetaNetRef, const double phi0,
+    const double phiSMax, const double coeff, const double residualChi,
+    const double sc,
+    double& ratio, double& share, bool& devAbove,
+    double& ratioA, double& ratioDev
+)
+{
+    TensileState st;
+    if
+    (
+        !(sc > 0)
+     || !tensileState
+        (
+            lt, L, ev, a, thetaNetRef, phi0, phiSMax, coeff, residualChi, st
+        )
+    )
+    {
+        return false;
+    }
+    ratio = st.sigE/sc;
     const double rp = ratio < 0 ? 0.0 : ratio;
     share = rp*rp;
-    devAbove = !(dev/sc < 1.0);
-    ratioE = sigE/sc;
-    ratioDev = dev/sc;
+    devAbove = !(st.dev/sc < 1.0);
+    ratioA = st.sigA/sc;
+    ratioDev = st.dev/sc;
     return true;
+}
+
+//- S44 R2 (design 2026-12-01-S44 rev. 1 section 3): L = f^-1(sig), the
+//  undrained uniaxial stretch carrying the stress sig, with f(x) =
+//  tensileCriticalStress(lt, L, x) = (2/3)(tauHat(x) - tauHat(x^-1/2)) (the
+//  same expression sc = f(lc) is, so f(lc) == sc to the bit). f is strictly
+//  increasing (report 03: min f' > 0 on [1, 4], both laws), so the root on
+//  the caller's bracket [lo, hi], f(lo) <= sig <= f(hi), is unique; bisected
+//  until the bracket is two adjacent doubles, returning its upper end (f(hi)
+//  >= sig). No division.
+inline double uniaxialStretch
+(
+    const bool lt, const Law& L, const double sig, double lo, double hi
+)
+{
+    for (;;)
+    {
+        const double mid = lo + 0.5*(hi - lo);
+        if (!(mid > lo && mid < hi))
+        {
+            return hi;
+        }
+        if (tensileCriticalStress(lt, L, mid) < sig)
+        {
+            lo = mid;
+        }
+        else
+        {
+            hi = mid;
+        }
+    }
+}
+
+//- S44 R5 (design 2026-12-01-S44 rev. 1 section 3; red team 07 C1): THE
+//  EVENT VALUE AT A TEAR. On the log-ray lbar_i(s) = lbar_i^s (be's own axes,
+//  XE held), sigE(s) = max_i tauHat(lbar_i^s) - mean_j tauHat(lbar_j^s) - XE
+//  runs from -XE < sc at s = 0 (lbar = 1) to sigE(1) >= sc (the tear: the
+//  caller's precondition). s* is its root on [0, 1], bisected until the
+//  bracket is two adjacent doubles (sigE(lo) < sc <= sigE(hi)), and the
+//  content freezes at lE = lbar1^s*. sigE(s) was monotone on this ray in
+//  every state tested (red team 07: 0 non-monotone of 2249 LT and 1316 C-A
+//  tear states; lE >= 1.8002 at lc 1.8), so the root is the smallest. In an
+//  undrained uniaxial state the ray stays uniaxial and lE = lc to round-off.
+//  l: tensileState's stretches, ascending.
+inline double tearRayStretch
+(
+    const bool lt, const Law& L, const double l[3], const double XE,
+    const double sc
+)
+{
+    double lo = 0.0;
+    double hi = 1.0;
+    for (;;)
+    {
+        const double s = lo + 0.5*(hi - lo);
+        if (!(s > lo && s < hi))
+        {
+            return std::pow(l[2], hi);
+        }
+        double t[3];
+        for (int i = 0; i < 3; ++i)
+        {
+            const double li = std::pow(l[i], s);
+            t[i] = lt ? tauHat(L, li) : li*li;
+        }
+        const double mean = (t[0] + t[1] + t[2])/3.0;
+        double dev = -HUGE_VAL;
+        for (int i = 0; i < 3; ++i)
+        {
+            const double d = t[i] - mean;
+            dev = d > dev ? d : dev;
+        }
+        if (dev - XE < sc)
+        {
+            lo = s;
+        }
+        else
+        {
+            hi = s;
+        }
+    }
 }
 
 } // End namespace skeletonLawKernel

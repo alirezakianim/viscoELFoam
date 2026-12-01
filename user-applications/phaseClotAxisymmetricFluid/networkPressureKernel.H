@@ -116,45 +116,72 @@ inline double totalStretch(const double ref, const double theta, const double b1
 }
 
 
-//- S33 2.1 (design 2026-11-18-S33-fixes-release rev. 4): THE TEAR LAW, one
-//  call for both the damage target and the stretch-tear test of
+//- S23 section 2.1 / S44 R3: the volumetric override, isSkel and ref >= Rc
+//  theta (a product: no division). The rupture loop evaluates it FIRST and
+//  reads no stress there (design 2026-12-01-S44 rev. 1 section 3, R3).
+inline bool volumetricTear
+(
+    const bool isSkel, const double ref, const double theta, const double Rc
+)
+{
+    return isSkel && ref >= Rc*theta;
+}
+
+
+//- S33 2.1 (design 2026-11-18-S33-fixes-release rev. 4) and S44 (design
+//  2026-12-01-S44 rev. 1 section 3, R1-R4): THE TEAR LAW, one call for both
+//  the damage target and the stretch-tear test of
 //  ruptureOverstretchedNetwork(), so the two cannot read different measures.
-//  In a skeleton cell the measure is source 32's TOTAL stretch
-//  lt = cbrt(ref/theta) sqrt(b1), tested as the product
-//  lt3 = ref b1 sqrt(b1) against lc^3 theta (no division). In a present cell
-//  that is not skeleton the content is not real (ref/theta is a quotient of
-//  two near-zero fields) and the law reads the isochoric sqrt(b1). The S23
-//  volumetric override (isSkel and ref >= Rc theta) is kept verbatim.
+//  R3: the volumetric override (volumetricTear) is evaluated first; where it
+//  fires d* = 1 and nothing else is read. R1: elsewhere a skeleton cell tears
+//  iff sigE >= sc (the network's largest stress per fibre with packing
+//  relief only, skeletonLawKernel::tensileState, at the critical stress sc
+//  = f(lc)): no inverse, no division. R2: for f(lf) = sigLf < sigE < sc the
+//  ramp d* = 1 - exp(-(L - lf)/(2 dlf)) on L = f^-1(sigE), the caller's
+//  stretchOf(sigE) (a bracketed solve on [lf, lc], called only here), and L
+//  is returned (-1 where the ramp did not run). R4: in a present cell that
+//  is not skeleton the content is not real (ref/theta is a quotient of two
+//  near-zero fields) and the law reads the isochoric sqrt(b1), unchanged.
+//  sigE is read only in a present skeleton cell outside the override.
 struct TearLaw
 {
     double dsLaw;       //- d*_law: 0, the progressive value, or 1
-    bool stretchTear;   //- the stretch criterion reached (lc)
+    bool stretchTear;   //- the stretch criterion reached (sc, or lc)
     bool volTear;       //- the volumetric override fired
+    double L;           //- the ramp's L = f^-1(sigE); -1 elsewhere
 };
 
+template<class StretchOf>
 inline TearLaw tearLaw
 (
     const bool present, const bool isSkel,
     const double ref, const double theta, const double b1,
+    const double sigE, const double sc, const double sigLf,
+    const StretchOf& stretchOf,
     const double lc, const double lf, const double dlf, const double Rc
 )
 {
-    TearLaw t = {0.0, false, false};
+    TearLaw t = {0.0, false, false, -1.0};
     if (!present)
     {
         return t;
     }
+    t.volTear = volumetricTear(isSkel, ref, theta, Rc);
+    if (t.volTear)
+    {
+        t.dsLaw = 1.0;
+        return t;
+    }
     if (isSkel)
     {
-        const double lt3 = ref*b1*std::sqrt(b1);
-        if (lt3 >= lc*lc*lc*theta)
+        if (sigE >= sc)
         {
             t.stretchTear = true;
         }
-        else if (lt3 > lf*lf*lf*theta)
+        else if (sigE > sigLf)
         {
-            // here theta > 0 and ref/theta < lc^3/b1^(3/2) <= lc^3
-            t.dsLaw = 1.0 - std::exp(-(totalStretch(ref, theta, b1) - lf)/(2.0*dlf));
+            t.L = stretchOf(sigE);
+            t.dsLaw = 1.0 - std::exp(-(t.L - lf)/(2.0*dlf));
         }
     }
     else
@@ -169,8 +196,7 @@ inline TearLaw tearLaw
             t.dsLaw = 1.0 - std::exp(-(l1 - lf)/(2.0*dlf));
         }
     }
-    t.volTear = isSkel && ref >= Rc*theta;
-    if (t.stretchTear || t.volTear)
+    if (t.stretchTear)
     {
         t.dsLaw = 1.0;
     }

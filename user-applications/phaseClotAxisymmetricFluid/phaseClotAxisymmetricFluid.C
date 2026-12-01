@@ -2660,6 +2660,8 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     s261TransientVsOldNorm_ = 0;
     s261TransientUNorm_ = 0;
     s261TransientDt_ = 0;
+    s44TransientNum2Intact_ = 0;
+    s44TransientNum2NotIntact_ = 0;
     // S37 (design 2026-11-21 rev. 2, section 7): the block's ramp weights
     // and the DT-line instruments, log-only and not persisted (`none` until
     // updateTransientRate() has run; transientF7 needs a previous dVs).
@@ -3252,7 +3254,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
             << " damageThresholdEnergy=" << damageThresholdEnergy()
             << " damageThresholdLaw=" << skeletonLaw_
             << " damageLaplacian=" << "GaussLinearUncorrected"
-            << " damageDriver=" << "tensileStress"
+            << " damageDriver=" << "tensileStressPackingOnly"
             << " damageCriticalStress=" << os.str().c_str()
             << endl;
     }
@@ -3272,10 +3274,10 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         const char* const keyS[4] = {"spot07", "spot10", "spot13", "spotEdge"};
         std::ostringstream os;
         os.precision(17);
-        os << "PHASE_CLOT_S43 sc=" << s43Sc << " wT=" << s43WT;
+        os << " sc=" << s43Sc << " wT=" << s43WT;
         for (int k = 0; k < 4; ++k)
         {
-            double ratioS = 0, shareS = 0, ratioES = 0, ratioDevS = 0;
+            double ratioS = 0, shareS = 0, ratioAS = 0, ratioDevS = 0;
             bool devS = false;
             os << " " << keyS[k] << "=";
             if
@@ -3284,7 +3286,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
                 (
                     skeletonLawLT_, skeletonLawTable_, evS, phi0/JaS[k],
                     refS[k], phi0, networkPole(), networkPressureCoeff_,
-                    residualChi_, s43Sc, ratioS, shareS, devS, ratioES,
+                    residualChi_, s43Sc, ratioS, shareS, devS, ratioAS,
                     ratioDevS
                 )
             )
@@ -3296,7 +3298,41 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
                 os << "none";
             }
         }
-        Info<< os.str().c_str() << endl;
+        Info<< "PHASE_CLOT_S43" << os.str().c_str() << endl;
+        // S44 (design 2026-12-01-S44 rev. 1 sections 7, 8, 9 G2): the state
+        // word, sc, wT and the same spots (driver E's share, the shipped
+        // one), and the kernel's unit value: L = f^-1(sigE) at the undrained
+        // uniaxial state of lc (be = diag(lc^2, 1/lc, 1/lc), J_a 1, occ 1),
+        // lc to round-off; solved on [1, lc] below sc, on [lc, lbar1] at or
+        // above it (L <= lbar1); none where the kernel refuses the state.
+        const double lcU = networkCriticalStretch_;
+        const double evU[3] = {lcU*lcU, 1.0/lcU, 1.0/lcU};
+        skeletonLawKernel::TensileState stU;
+        std::ostringstream o44;
+        o44.precision(17);
+        o44 << "PHASE_CLOT_S44 damageDriver=" << "tensileStressPackingOnly"
+            << os.str() << " Luniaxial=";
+        if
+        (
+            skeletonLawKernel::tensileState
+            (
+                skeletonLawLT_, skeletonLawTable_, evU, phi0, phi0, phi0,
+                networkPole(), networkPressureCoeff_, residualChi_, stU
+            )
+        )
+        {
+            o44 << skeletonLawKernel::uniaxialStretch
+            (
+                skeletonLawLT_, skeletonLawTable_, stU.sigE,
+                stU.sigE < s43Sc ? 1.0 : lcU,
+                stU.sigE < s43Sc ? lcU : stU.l[2]
+            );
+        }
+        else
+        {
+            o44 << "none";
+        }
+        Info<< o44.str().c_str() << endl;
     }
 
     // ---- S26 (design 2026-10-17-S26 rev. 2 + rev. 2.1, D7) -----------------
@@ -4425,6 +4461,14 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
     // cells only (where the rule reads it); -1 while no such cell exists.
     scalar lTotalIntactMax = -1, lTotalRupturedMax = -1;
     scalar rupContent = 0, allContent = 0;
+    // S44 (design 2026-12-01-S44 rev. 1 section 8): per-event counters
+    // (stretch events, those at indicator >= 0.25, those whose kernel lbar1
+    // is below lc (1 - 1e-9)), the stress ramp's raises and those with sigE
+    // <= f(lf), and the content events move (all events; stretch events in
+    // skeleton cells whose total stretch is below lc: R0 would not fire).
+    label nEvStretch = 0, nEvStretchBulk25 = 0, nEvBelowLc = 0;
+    label nRampCells = 0, nRampBelowLf = 0;
+    scalar evContent = 0, evContentTotalBelowLc = 0;
     {
         // S16 C: THE LAW ACTS ON THE PARTITION, and d (ruptured_) is derived
         // from it afterwards. Per cell, with s = P1 + (P2 + P3) the content,
@@ -4443,8 +4487,11 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
         //   The release acts in every cell with a pending share; the target
         //   rises only where network exists (the S14 presence test), because
         //   l1 means nothing where there is none.
-        //   S33 2.1: in skeleton cells l1 is source 32's TOTAL stretch
-        //   cbrt(ref/theta) sqrt(b1) (networkPressureKernel::tearLaw).
+        //   S44 (design 2026-12-01-S44 rev. 1 section 3, R1-R4; it replaces
+        //   S33 2.1's total stretch): in skeleton cells the law reads the
+        //   network's largest stress per fibre sigE (packing relief only)
+        //   against sc = f(lc), the ramp on L = f^-1(sigE); the volumetric
+        //   override first (networkPressureKernel::tearLaw).
         //
         //   progressiveDamage / criticalStretch under the partition: d* = d,
         //   set as S15 / S14 set d (P2 stays 0).
@@ -4454,6 +4501,29 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
         // S17 A: fibreRelease is this event and this release; what it adds
         // is the pending share's fibre (below, "S17 A").
         const scalar lc = networkCriticalStretch_;
+        // S44 R1-R3: the stress measure on this loop's own be, a (network-
+        // PressureArgument()) and thetaNetRef, by the kernel the damage
+        // driver assembles from; sc = f(lc) and f(lf) by the same function,
+        // so the tear test and the ramp's bracket [lf, lc] are exact.
+        const scalar scR = skeletonLawKernel::tensileCriticalStress
+        (
+            skeletonLawLT_, skeletonLawTable_, lc
+        );
+        const scalar sLfR = skeletonLawKernel::tensileCriticalStress
+        (
+            skeletonLawLT_, skeletonLawTable_, lf
+        );
+        const scalar phi0R = skeletonVolumeFraction_;
+        const scalar poleR = networkPole();
+        const volScalarField aR(networkPressureArgument());
+        const scalarField& aRI = aR.primitiveField();
+        const auto rampStretch = [&](const double sig)
+        {
+            return skeletonLawKernel::uniaxialStretch
+            (
+                skeletonLawLT_, skeletonLawTable_, sig, lf, lc
+            );
+        };
         const scalar r =
             runTime.deltaTValue()/networkReleaseTime_;
         const scalarField& oI = thetaIntact_.oldTime().primitiveField();
@@ -4530,23 +4600,59 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
             // stretch statistics are those of the S14/S15 loop.
             scalar b1 = 1;
             const bool present = refI[celli] > residualContent;
+            // S44 R3: the volumetric override first, and no stress read
+            // there; in every other present skeleton cell the kernel on this
+            // loop's be, a and thetaNetRef, whose refusal (be not SPD, a
+            // outside (0, pole)) is fatal.
+            const bool stressCell =
+                present && isSkelC
+             && !networkPressureKernel::volumetricTear
+                (
+                    isSkelC, refI[celli], theta, Rc
+                );
+            skeletonLawKernel::TensileState stR = {{1, 1, 1}, 0, 0, 0, 0, 0};
             if (present)
             {
-                b1 = cmptMax(eigenValues(bI[celli]));
+                const vector evR(eigenValues(bI[celli]));
+                b1 = cmptMax(evR);
+                const double evRA[3] = {evR.x(), evR.y(), evR.z()};
+                if
+                (
+                    stressCell
+                 && !skeletonLawKernel::tensileState
+                    (
+                        skeletonLawLT_, skeletonLawTable_, evRA, aRI[celli],
+                        refI[celli], phi0R, poleR, networkPressureCoeff_,
+                        residualChi_, stR
+                    )
+                )
+                {
+                    FatalErrorInFunction
+                        << "S44 rupture rule at cell " << celli << ": be = "
+                        << bI[celli] << " (eigenvalues " << evR << "), "
+                        << "network argument a = " << aRI[celli] << " (pole "
+                        << poleR << "), thetaNetRef " << refI[celli]
+                        << ", theta " << theta << ": be is not SPD or a lies "
+                        << "outside (0, pole) in a skeleton cell outside the "
+                        << "volumetric override (design 2026-12-01-S44 R3)."
+                        << exit(FatalError);
+                }
             }
-            // S33 2.1: ONE tearLaw call gives the damage target AND the
-            // stretch-tear test: the total stretch in skeleton cells (the
-            // product form), the isochoric one in a present non-skeleton
-            // cell, the S23 volumetric override kept verbatim.
+            // S33 2.1 / S44: ONE tearLaw call gives the damage target AND
+            // the stretch-tear test: the override first, the fibre stress in
+            // skeleton cells (R1, the ramp on L, R2), the isochoric stretch
+            // in a present non-skeleton cell (R4).
             const networkPressureKernel::TearLaw tl =
                 networkPressureKernel::tearLaw
                 (
-                    present, isSkelC, refI[celli], theta, b1, lc, lf, dlf, Rc
+                    present, isSkelC, refI[celli], theta, b1, stR.sigE, scR,
+                    sLfR, rampStretch, lc, lf, dlf, Rc
                 );
             const scalar dsLaw = tl.dsLaw;
             volTear = tl.volTear;
-            // S33 2.1: the total stretch where the rule reads it (skeleton
-            // cells), -1 elsewhere (the log's "not defined").
+            // S33 2.1: the total stretch in skeleton cells, -1 elsewhere (the
+            // log's "not defined"). S44: R0's measure, no longer the rule's,
+            // printed so what R0 would have done stays readable.
             const scalar lTotal =
                 present && isSkelC
               ? networkPressureKernel::totalStretch(refI[celli], theta, b1)
@@ -4572,6 +4678,42 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                 if (volTear) { ++nVol; }
                 if (stretchTear) { ++nStretch; }
             }
+            // S44 R5: the kind of this cell's transfer and, at a tear on
+            // the fibre stress, its log-ray event value (the transfer and
+            // the event line read the same lE).
+            const bool stressTear = stretchTear && isSkelC;
+            const bool stressRamp = stressCell && !tl.stretchTear && dsNew > ds;
+            const scalar lTearR =
+                stressTear
+              ? skeletonLawKernel::tearRayStretch
+                (
+                    skeletonLawLT_, skeletonLawTable_, stR.l, stR.XE, scR
+                )
+              : -1.0;
+            // S44 section 8 (log only): L, ratioE = sigE/sc and the kernel's
+            // lbar1 where the stress was read; L is the ramp's own, or at a
+            // tear the root on [lc, lbar1] (L <= lbar1); none elsewhere.
+            const auto s44EventKeys = [&]()
+            {
+                if (!stressCell)
+                {
+                    Info<< " L=none ratioE=none lbar1=none";
+                    return;
+                }
+                Info<< " L="
+                    << (
+                           tl.L >= 0 ? tl.L
+                         : tl.stretchTear
+                         ? skeletonLawKernel::uniaxialStretch
+                           (
+                               skeletonLawLT_, skeletonLawTable_, stR.sigE,
+                               lc, stR.l[2]
+                           )
+                         : -1.0
+                       )
+                    << " ratioE=" << stR.sigE/scR
+                    << " lbar1=" << stR.l[2];
+            };
             // maxIntactStretch as S15 (every cell with network) and S14
             // (cells not ruptured) define it; S33: its total-stretch twin
             // over skeleton cells.
@@ -4621,8 +4763,9 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                                (
                                    refI[celli], theta, b1
                                )
-                            << " dStar=" << dsNew
-                            << endl;
+                            << " dStar=" << dsNew;
+                        s44EventKeys();
+                        Info<< endl;
                     }
                     // D74 rev. 3.1, RUPTURE (intact -> pending; physics 32
                     // section 3, 83 Eq 2.4): J_I = ref_I/theta_I is kept, so
@@ -4683,28 +4826,21 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                                 };
                                 double ev[3], V[3][3];
                                 fibreReleaseKernel::eigSym(Bb, ev, V);
-                                transferB1 = max
-                                (
-                                    transferB1,
-                                    ev[0]/sqr
-                                    (
-                                        fibreReleaseKernel::crossingStretch
-                                        (
-                                            lc, refI[celli], theta
-                                        )
-                                    )
-                                );
-                                ++nTransfer;
-                                const double nE[3] = {V[0][0], V[1][0], V[2][0]};
                                 // be is SPD (a loss is fatal under C and
                                 // logged BE_SPD_LOST otherwise); a negative
                                 // b1 would give a NaN that
-                                // syncPendingFibres() refuses.
+                                // syncPendingFibres() refuses. S44 R5: lE
+                                // by the transfer's kind; lE > 0 (a root
+                                // stretch, sqrt(b1) or min(sqrt(b1), lc)).
                                 const scalar lE =
                                     fibreReleaseKernel::eventStretch
                                     (
-                                        ev[0], lc, refI[celli], theta
+                                        ev[0], lc, stressTear, stressRamp,
+                                        lTearR
                                     );
+                                transferB1 = max(transferB1, ev[0]/sqr(lE));
+                                ++nTransfer;
+                                const double nE[3] = {V[0][0], V[1][0], V[2][0]};
                                 double Bf[6];
                                 fibreReleaseKernel::fibre(nE, lE, Bf);
                                 const symmTensor Bmix
@@ -4919,7 +5055,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                             << " lambdaF="
                             << fibreReleaseKernel::eventStretch
                                (
-                                   b1, lc, refI[celli], theta
+                                   b1, lc, stressTear, stressRamp, lTearR
                                )
                             << " refReset=" << refReset
                             << " Rold="
@@ -4936,8 +5072,31 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                             << (
                                    s34RStencilD_.size() == bI.size()
                                  ? s34RStencilD_[celli] : -1.0
-                               )
-                            << endl;
+                               );
+                        s44EventKeys();
+                        Info<< endl;
+                        // S44 section 8: the per-event counters, on the
+                        // same population as these lines.
+                        const scalar movedR = sC*(dsNew - ds)*vol[celli];
+                        evContent += movedR;
+                        if (stretchTear)
+                        {
+                            ++nEvStretch;
+                            if (indI[celli] >= 0.25) { ++nEvStretchBulk25; }
+                            if (stressTear && stR.l[2] < lc*(1 - 1e-9))
+                            {
+                                ++nEvBelowLc;
+                            }
+                            if (isSkelC && lTotal < lc)
+                            {
+                                evContentTotalBelowLc += movedR;
+                            }
+                        }
+                    }
+                    if (stressRamp)
+                    {
+                        ++nRampCells;
+                        if (!(stR.sigE > sLfR)) { ++nRampBelowLf; }
                     }
                     if (refReset)
                     {
@@ -5098,6 +5257,13 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
     reduce(damageStepMax, maxOp<scalar>());
     reduce(rupContent, sumOp<scalar>());
     reduce(allContent, sumOp<scalar>());
+    reduce(nEvStretch, sumOp<label>());
+    reduce(nEvStretchBulk25, sumOp<label>());
+    reduce(nEvBelowLc, sumOp<label>());
+    reduce(nRampCells, sumOp<label>());
+    reduce(nRampBelowLf, sumOp<label>());
+    reduce(evContent, sumOp<scalar>());
+    reduce(evContentTotalBelowLc, sumOp<scalar>());
 
     Info<< "PHASE_CLOT_RUPTURE time=" << runTime.userTimeValue()
         << " criticalStretch=" << networkCriticalStretch_
@@ -5120,6 +5286,14 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
         // at the wall shear raises the stretch by 0.5-4% per step, so d by
         // at most ~0.02; a stretch jump like em58's 2.6 -> 5 would be ~0.5.
         << " damageStepMax=" << damageStepMax
+        // S44 section 8: the per-event counters (appended)
+        << " eventsStretch=" << nEvStretch
+        << " eventsStretchBulk25=" << nEvStretchBulk25
+        << " eventsBelowLc=" << nEvBelowLc
+        << " rampCells=" << nRampCells
+        << " rampBelowLf=" << nRampBelowLf
+        << " eventContent=" << evContent
+        << " eventContentTotalBelowLc=" << evContentTotalBelowLc
         << endl;
     // Late-slide probe measuring instrument: only when the key is present.
     if (tearGate_)
@@ -9101,28 +9275,31 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
         0.5*bulkK*sqr(trPos) + GField_*magSqr(devEps)
     );
 
-    // S43 per cell, for the PHASE_CLOT_DAMAGE_DRIVER counts below: max sig'/sc,
-    // whether the deviator alone reaches sc, and J_a; and for the expansion
-    // watch (rev. 3.1 sec. 10, D1a) rE, driver E's ratio on the same state.
+    // S43 per cell, for the PHASE_CLOT_DAMAGE_DRIVER counts below: max sig'/sc
+    // (S44: driver E's, the shipped one), whether the deviator alone reaches
+    // sc, and J_a; and for the watch (S43 rev. 3.1 sec. 10, kept by S44
+    // section 8) rA, driver A's ratio on the same state.
     scalarField s43Ratio(Dg_.size(), 0.0);
     boolList s43DevAbove(Dg_.size(), false);
     scalarField s43Ja(Dg_.size(), 1.0);
-    scalarField s43RatioE(Dg_.size(), 0.0);
+    scalarField s43RatioA(Dg_.size(), 0.0);
     {
         // From be directly (the Eulerian formulation never forms F): its
         // eigenvalues are frame-indifferent, so is the driver.
         //
-        // S43 (design 2026-11-30-S43 rev. 3 sections 4, 7 items 1 and 3;
-        // DECISIONS D1, driver A): the damage is driven by the network's
-        // tensile stress per fibre only, source 193 eq (62)'s Rankine max:
+        // S43 (design 2026-11-30-S43 rev. 3 sections 4, 7 items 1 and 3)
+        // and S44 (design 2026-12-01-S44 rev. 1 section 3 E3, E5; W86_DT
+        // docket DECISIONS D1, driver E): the damage is driven by the
+        // network's tensile stress per fibre only, source 193 eq (62)'s
+        // Rankine max:
         //     psi+raw = G wT <max_i sig'_i / sc>^2,
         //     sig'_i = tauHat(lbar_i) - mean_j tauHat(lbar_j)
-        //            - J_a occ pnU/((1 + etaRes) G),
+        //            - max(J_a occ pnU, 0)/((1 + etaRes) G),
         // assembled WHOLE by skeletonLawKernel::tensileDriverRatio from be's
         // eigenvalues, the argument a of networkPressure() (J_a = phi0/a),
         // thetaNetRef, phi0, the pole, networkPressureCoeff and residualChi,
         // the values networkPressure() and networkPresence() use. Compressed
-        // directions do not drive; packing relieves, dilation drives. It
+        // directions do not drive; packing relieves, dilation adds nothing. It
         // replaces the isochoric energy Wiso (which counted the compressed
         // axes) and the volumetric half 0.5 K <ln J>+^2 (0: J_be = 1).
         const scalar sc = skeletonLawKernel::tensileCriticalStress
@@ -9143,7 +9320,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
             {
                 const vector evV(eigenValues(beI[celli]));
                 const double evA[3] = {evV.x(), evV.y(), evV.z()};
-                double ratio = 0, ratioE = 0, ratioDev = 0;
+                double ratio = 0, ratioA = 0, ratioDev = 0;
                 bool devAbove = false;
                 if
                 (
@@ -9152,7 +9329,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
                         skeletonLawLT_, skeletonLawTable_, evA, aI[celli],
                         refI[celli], phi0, pole, networkPressureCoeff_,
                         residualChi_, sc, ratio, shI[celli], devAbove,
-                        ratioE, ratioDev
+                        ratioA, ratioDev
                     )
                 )
                 {
@@ -9168,7 +9345,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
                 s43Ratio[celli] = ratio;
                 s43DevAbove[celli] = devAbove;
                 s43Ja[celli] = phi0/aI[celli];
-                s43RatioE[celli] = ratioE;
+                s43RatioA[celli] = ratioA;
             }
             volScalarField::Boundary& shB = shareS43.boundaryFieldRef();
             forAll(shB, patchi)
@@ -9180,7 +9357,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
                 {
                     const vector evV(eigenValues(beP[facei]));
                     const double evA[3] = {evV.x(), evV.y(), evV.z()};
-                    double ratio = 0, ratioE = 0, ratioDev = 0;
+                    double ratio = 0, ratioA = 0, ratioDev = 0;
                     bool devAbove = false;
                     if
                     (
@@ -9189,7 +9366,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
                             skeletonLawLT_, skeletonLawTable_, evA, aP[facei],
                             refP[facei], phi0, pole, networkPressureCoeff_,
                             residualChi_, sc, ratio, shB[patchi][facei],
-                            devAbove, ratioE, ratioDev
+                            devAbove, ratioA, ratioDev
                         )
                     )
                     {
@@ -9448,12 +9625,13 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
             << " HrawMax=" << HrawMax_ << endl;
 
         // S43 expansion watch (design rev. 3.1 sections 10, 12a; DECISIONS
-        // D1a), over ALL cells, A (rA, shipped) against E (rE, dilation
-        // dropped) on the same state: onset counts under each; the cells over
-        // onset under A only, and of those chi < 0.25 (edge, T1); HcA / HcE
-        // the instantaneous chi G wT <r^2 - 1> summed and HcDilationExcess =
-        // HcA - HcE (T2, the clearing statement; >= 0 since rA >= rE, exactly
-        // 0 where A = E: psi E is formed in psiPlusRaw's own order). Over chi
+        // D1a), over ALL cells, A (rA, the watch: S44 section 8, what A
+        // would have added) against E (rE, shipped since S44) on the same
+        // state: onset counts under each; the cells over onset under A only,
+        // and of those chi < 0.25 (edge, T1); HcA / HcE the instantaneous chi
+        // G wT <r^2 - 1> summed and HcDilationExcess = HcA - HcE (T2; >= 0
+        // since rA >= rE, exactly 0 where A = E: psi A is formed in
+        // psiPlusRaw's own order, psi E is psiPlusRaw itself). Over chi
         // >= 0.01 (so theta >= 0.01 phi0 > 0: thetaNetRef/theta is defined)
         // maxDilationRatio = max(rA - rE) = J_a occ max(-pnU, 0)/sc, with its
         // cell (processor-local id), chi, J_a and thetaNetRef/theta. At a
@@ -9476,10 +9654,10 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
             {
                 const scalar chiC = chiIn[celli];
                 const scalar chiG = chiC*gIn[celli];
-                const scalar rE = s43RatioE[celli];
-                const scalar rEp = rE < 0 ? 0.0 : rE;
-                const scalar psiA = chiC*rawIn[celli];
-                const scalar psiE = chiC*(gIn[celli]*wTW*(rEp*rEp));
+                const scalar rA = s43RatioA[celli];
+                const scalar rAp = rA < 0 ? 0.0 : rA;
+                const scalar psiA = chiC*(gIn[celli]*wTW*(rAp*rAp));
+                const scalar psiE = chiC*rawIn[celli];
                 const bool onA = psiA > chiG*wTW;
                 const bool onE = psiE > chiG*wTW;
                 nOnA += onA;
@@ -9496,7 +9674,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
                 hcA += hA;
                 hcE += hE;
                 dilExcess[celli] = hA - hE;
-                const scalar dil = s43Ratio[celli] - rE;
+                const scalar dil = rA - s43Ratio[celli];
                 if (chiC >= 0.01 && dil > maxDil)
                 {
                     maxDil = dil;
@@ -11860,6 +12038,60 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveContentComponents
                     }
                 }
                 s34HullOut = returnReduce(out, sumOp<label>());
+            }
+
+            // S44 (design 2026-12-01-S44 rev. 1 section 8, OI-158; log
+            // only): the largest thetaNetRef before this block (the
+            // predictor's) and after it, each with its cell (processor-local
+            // id; -1 off the owning processor) and that cell's value on the
+            // other side of the block.
+            {
+                label cBefore = -1, cAfter = -1;
+                scalar rBefore = -great, rAfter = -great;
+                for (label c = 0; c < nC; ++c)
+                {
+                    if (refS34[c] > rBefore)
+                    {
+                        rBefore = refS34[c];
+                        cBefore = c;
+                    }
+                    if (XnewS34[0][c] > rAfter)
+                    {
+                        rAfter = XnewS34[0][c];
+                        cAfter = c;
+                    }
+                }
+                const scalar gBefore = returnReduce(rBefore, maxOp<scalar>());
+                const scalar gAfter = returnReduce(rAfter, maxOp<scalar>());
+                scalar beforeAfter = -great, afterBefore = -great;
+                if (cBefore >= 0 && rBefore == gBefore)
+                {
+                    beforeAfter = XnewS34[0][cBefore];
+                }
+                else
+                {
+                    cBefore = -1;
+                }
+                if (cAfter >= 0 && rAfter == gAfter)
+                {
+                    afterBefore = refS34[cAfter];
+                }
+                else
+                {
+                    cAfter = -1;
+                }
+                reduce(cBefore, maxOp<label>());
+                reduce(cAfter, maxOp<label>());
+                reduce(beforeAfter, maxOp<scalar>());
+                reduce(afterBefore, maxOp<scalar>());
+                Info<< "PHASE_CLOT_S44_REF time=" << runTime.userTimeValue()
+                    << " cellMaxBefore=" << cBefore
+                    << " refMaxBefore=" << gBefore
+                    << " refAfterAtMaxBefore=" << beforeAfter
+                    << " cellMaxAfter=" << cAfter
+                    << " refMaxAfter=" << gAfter
+                    << " refBeforeAtMaxAfter=" << afterBefore
+                    << " phi0=" << skeletonVolumeFraction_ << endl;
             }
 
             refS34 = XnewS34[0];
@@ -14562,6 +14794,23 @@ void Foam::solvers::phaseClotAxisymmetricFluid::prePredictor()
                 Info<< " transientF2=none transientF7=none"
                     << " transientNum2Ramp=none transientNum2S1=none"
                     << " nRampCells=none";
+            }
+            // S44 (design 2026-12-01-S44 rev. 1 section 8, OI-157),
+            // appended at the line's end: the transient bound's argmax cell
+            // (the numerator's largest term; processor-local id) and the
+            // numerator's sum split by thetaIntact/theta, on every step
+            // (`none` where the inputs are not known, as transientNum).
+            if (s261TransientInputsKnown_)
+            {
+                Info<< " transientCell=" << s27TransientCell_
+                    << " transientNum2Intact=" << s44TransientNum2Intact_
+                    << " transientNum2NotIntact="
+                    << s44TransientNum2NotIntact_;
+            }
+            else
+            {
+                Info<< " transientCell=none transientNum2Intact=none"
+                    << " transientNum2NotIntact=none";
             }
             Info<< endl;
         }
@@ -20068,7 +20317,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::storeRestartState()
     d.set("s18pWindow1", s18pWindow_[1]);
     d.set("s18pWindowDumped0", s18pWindowDumped_[0]);
     d.set("s18pWindowDumped1", s18pWindowDumped_[1]);
-    d.set("damageDriver", word("tensileStress"));
+    d.set("damageDriver", word("tensileStressPackingOnly"));
 }
 
 
@@ -20082,6 +20331,27 @@ void Foam::solvers::phaseClotAxisymmetricFluid::restoreRestartState()
     {
         Info<< "PHASE_CLOT_S25_RESTART state=seeded" << endl;
         return;
+    }
+    // S44 (design 2026-12-01-S44 rev. 1 section 7): FIRST the word of the
+    // driver H was accumulated with, so a state without it (pre-S43) is
+    // refused with the same reason as one written by another driver (S43's
+    // tensileStress, driver A): neither continues here, all or none.
+    const word damageDriver
+    (
+        d.found("damageDriver")
+      ? d.lookup<word>("damageDriver")
+      : word("absent")
+    );
+    if (damageDriver != "tensileStressPackingOnly")
+    {
+        FatalErrorInFunction
+            << "uniform/phaseClotState damageDriver is " << damageDriver
+            << ": this build (design 2026-12-01-S44) drives the damage by "
+            << "the packing-only tensile stress (tensileStressPackingOnly) "
+            << "and tears on the same stress, so a state written by another "
+            << "driver (S43's tensileStress, or a pre-S43 state without the "
+            << "word) cannot continue here. Start the run cold from a seed "
+            << "(no restart)." << exit(FatalError);
     }
     wordList missing;
     for (const char* k : s25StateScalars)
@@ -20125,15 +20395,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::restoreRestartState()
     s18pWindow_[1] = d.lookup<label>("s18pWindow1");
     s18pWindowDumped_[0] = d.lookup<label>("s18pWindowDumped0");
     s18pWindowDumped_[1] = d.lookup<label>("s18pWindowDumped1");
-    const word damageDriver(d.lookup<word>("damageDriver"));
-    if (damageDriver != "tensileStress")
-    {
-        FatalErrorInFunction
-            << "uniform/phaseClotState damageDriver is " << damageDriver
-            << ": this build drives the damage by the tensile stress only "
-            << "(design 2026-11-30-S43), so an H accumulated by another "
-            << "driver cannot continue here." << exit(FatalError);
-    }
     // S43: a restored S43 state keeps H's running maximum (no reseed).
     s43ReseedH_ = false;
     Info<< "PHASE_CLOT_S25_RESTART state=restored"
@@ -20232,8 +20493,17 @@ void Foam::solvers::phaseClotAxisymmetricFluid::updateTransientRate()
     // (log-only; a rate restored from uniform/phaseClotState has none)
     scalar diffTermMaxS27 = 0;
     label diffCellS27 = -1;
+    // S44 (design 2026-12-01-S44 rev. 1 section 8, OI-157; log only): the
+    // numerator's sum split by thetaIntact/theta (no division: thetaIntact
+    // V |dVs|^2 and its complement (theta - thetaIntact) V |dVs|^2)
+    const scalarField& thIT = thetaIntact_.primitiveField();
+    scalar sumDiffIntactT = 0, sumDiffNotIntactT = 0;
     forAll(vsNewT, celli)
     {
+        const scalar dVs2T = magSqr(vsNewT[celli] - vsOldT[celli]);
+        sumDiffIntactT += thIT[celli]*volT[celli]*dVs2T;
+        sumDiffNotIntactT +=
+            ((thCT[celli] + thHT[celli]) - thIT[celli])*volT[celli]*dVs2T;
         const scalar wT = (thCT[celli] + thHT[celli])*volT[celli];
         const scalar diffTermS27 = wT*magSqr(vsNewT[celli] - vsOldT[celli]);
         if (diffTermS27 > diffTermMaxS27)
@@ -20250,6 +20520,10 @@ void Foam::solvers::phaseClotAxisymmetricFluid::updateTransientRate()
     reduce(sumNewT, sumOp<scalar>());
     reduce(sumOldT, sumOp<scalar>());
     reduce(sumUT, sumOp<scalar>());
+    reduce(sumDiffIntactT, sumOp<scalar>());
+    reduce(sumDiffNotIntactT, sumOp<scalar>());
+    s44TransientNum2Intact_ = sumDiffIntactT;
+    s44TransientNum2NotIntact_ = sumDiffNotIntactT;
     s261TransientNum_ = std::sqrt(sumDiffT);
     s261TransientVsNorm_ = std::sqrt(sumNewT);
     s261TransientVsOldNorm_ = std::sqrt(sumOldT);

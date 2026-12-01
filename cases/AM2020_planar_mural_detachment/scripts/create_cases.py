@@ -2039,10 +2039,11 @@ PROBE_ARM_SOURCE = ("MCA_TT_S36_R18", 1370)          # the child and the uniform
 PROBE_ARM_RELEASE = STATE_RELEASE_VALUES[0]           # "s34": rev. 1a item 1 requires exactly this
 PROBE_ARM_TEAR_VALUE = 0.5                            # the solver's own fringe/bulk split (.C L4455); the one admissible value (design section 2)
 PROBE_ARM_TAU_FACTOR = 2.0                            # B_TV2: tau_v_s x2.00 of D's (design section 1, the KV rate control)
-PROBE_ARM_ONLY_KEYS = ("tear_indicator_min", "movie_extra_fields")     # read by no other child: refused anywhere but a probe_arm child (restart_probe_refusal)
+PROBE_ARM_ONLY_KEYS = ("tear_indicator_min",)     # read by no other child: refused anywhere but a probe_arm child (restart_probe_refusal). movie_extra_fields left this tuple at S44: a cold-start wide child may name it too (movie_extra_refusal)
 # the extra movie fields a probe_arm child may name -> (components, bytes of one write MEASURED on D's late write 0.0464 of run 20261120-205849, MCA_TT_S36_R18, tar member sizes; design 13 F8 3.23 / 2.98 / 12.28 MB). The upper price is
 # 24 B per component per cell as the series' (WIDE_OUTPUT_BOUND_RATIO note, verification 14 A2). A field not listed cannot be priced and is refused.
-PROBE_ARM_EXTRA_FIELDS = {"Dg": (1, 3230529), "ruptured": (1, 2984079), "be": (6, 12269658)}
+PROBE_ARM_EXTRA_FIELDS = {"Dg": (1, 3230529), "ruptured": (1, 2984079), "be": (6, 12269658),
+                          "thetaNetRef": (1, 3122964)}     # thetaNetRef (S44, W86_FS): the member of the returned W86_DT full write 0.0242 (run 20261130-235734, tar member 3,122,964 B; 0.0484: 3,122,489 B); movie_extra_fields serves a cold-start wide child too
 PROBE_ARM_UPPER_BYTES_PER_COMPONENT_CELL = 24
 
 
@@ -2115,12 +2116,32 @@ def probe_arm_refusal(child: dict, series: dict, src: dict) -> None:
     arms = [k for k, on in (("tau_v_s", tau_arm), ("tear_indicator_min", "tear_indicator_min" in child), ("solver_library", "solver_library" in child)) if on]
     if len(arms) > 1:
         raise ValueError(f"{cid}: names more than one arm key ({', '.join(arms)}); a probe_arm child differs from its source in ONE (the probe has one variable per child)")
+    movie_extra_list_refusal(child, series)
+
+
+def movie_extra_list_refusal(child: dict, series: dict) -> None:
+    """movie_extra_fields is a non-empty list of distinct solver fields the series' movie set does not already write, each with a measured size (PROBE_ARM_EXTRA_FIELDS): shared by the probe_arm kind and the cold-start child."""
+    cid = child["child_id"]
     extra = child.get("movie_extra_fields", _MISSING)
     movie = series["y_gate"]["wide"]["write_sets"]["movie"]
     if (not isinstance(extra, list) or not extra or len(set(map(str, extra))) != len(extra) or any(not isinstance(f, str) for f in extra)
             or any(f not in WIDE_SOLVER_FIELDS or f in movie or f not in PROBE_ARM_EXTRA_FIELDS for f in extra)):
         raise ValueError(f"{cid}: movie_extra_fields {None if extra is _MISSING else extra!r} must be a non-empty list of distinct field names the solver writes (WIDE_SOLVER_FIELDS), not in the series' movie set {movie} and priced "
                          f"({sorted(PROBE_ARM_EXTRA_FIELDS)}: only those have a measured size)")
+
+
+def movie_extra_refusal(child: dict, series: dict) -> None:
+    """S44 (BATCH 103, W86_FS: thetaNetRef in every movie frame, OI-158): movie_extra_fields on a child that is not a probe_arm child (that kind's own rules are probe_arm_refusal's). It is read by y_wide_function_objects
+    for a COLD-START child of a wide series only: a restart child's movie set is its source's (restart_driver.py declares the probe_arm difference and no other), so a restart or continuation naming it is refused."""
+    if "movie_extra_fields" not in child or child.get(RESTART_KIND_KEY) == PROBE_ARM_KIND:
+        return
+    cid = child["child_id"]
+    if child["series"] not in Y_WIDE_SERIES:
+        raise ValueError(f"{cid}: movie_extra_fields is read only by the wide series {', '.join(Y_WIDE_SERIES)} (y_wide_function_objects); here it would be silently inert")
+    restart = [k for k in RESTART_PROBE_KEYS + (RESTART_KIND_KEY,) if k in child]
+    if restart:
+        raise ValueError(f"{cid}: movie_extra_fields with {', '.join(restart)}: a restart's movie set is its source's (only a restart_kind {PROBE_ARM_KIND} child declares the difference to restart_driver.py); name it on a cold-start child")
+    movie_extra_list_refusal(child, series)
 
 
 def probe_arm_extra_bytes(child: dict, cells: int, o: dict) -> tuple:
@@ -2157,6 +2178,7 @@ def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
     stray = [k for k in PROBE_ARM_ONLY_KEYS if k in child and child.get(RESTART_KIND_KEY) != PROBE_ARM_KIND]
     if stray:
         raise ValueError(f"{child['child_id']}: {', '.join(stray)} is read only by a restart_kind {PROBE_ARM_KIND} child (the measuring key and the extra movie fields of design 2026-11-24-probe-late-slide.md); here it would be silently inert")
+    movie_extra_refusal(child, series)
     if REPEATS_KEY in child and not is_fixed_dt_reader(child):
         raise ValueError(f"{child['child_id']}: {REPEATS_KEY} is read only by a fixed_dt reading child (fixed_dt_refusal's twin rule and the scorer's pinned reference); here it would be silently inert")
     if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) not in ("fixed_dt", "adaptive_dt", PROBE_ARM_KIND):
@@ -3381,7 +3403,7 @@ WIDE_OUTPUT_BOUND_RATIO = 146.5 / 104.6
 # the cadence is kept and the cap is raised for that child alone); never above Y_MM_LT_CAP_GIB; the series cap (3.0, L3164) and the batch cap (8.0) are not touched.
 WIDE_CHILD_CAP_KEY = "child_cap_gib"
 # the lt child's ceiling per series: y_mm 4.0 (DECISIONS D3 of 2026-11-09); y_mca 4.4 (design 2026-11-12 Amendment 1.1: MCA_S29's 44 frames, 4.321 GiB on the write plan).
-Y_MM_LT_CAP_GIB = {"y_mm": 4.0, "y_mca": 4.4, "y_mcu": 4.45}    # y_mcu: 4.45 (design 2026-11-12-case-y-mcu Amendment 2.1: MCU_S29's 44 frames price at 4.401 GiB on 142,860 cells, 0.001 over y_mca's 4.4)
+Y_MM_LT_CAP_GIB = {"y_mm": 4.0, "y_mca": 4.5, "y_mcu": 4.45}    # y_mca 4.5 (S44, W86_FS: the 4.321 GiB write plan plus thetaNetRef in the 43 movie frames priced at 24 B a cell, 4.453 GiB; the 4.4 of design 2026-11-12 Amendment 1.1 is exceeded by 0.053); y_mcu: 4.45 (design 2026-11-12-case-y-mcu Amendment 2.1: MCU_S29's 44 frames price at 4.401 GiB on 142,860 cells, 0.001 over y_mca's 4.4)
 WIDE_MOVIE_REQUIRED = ("q", "thetaC", "thetaH", "Vs", "U", "p", "clotDrag", "poroPerm", "Gfield")      # design section 6: the renderer's set (+ Gfield) and the scorer's
 WIDE_ZONE_FLUX_OBJECTS = ("outletFlux1", "outletFlux2")                                                  # surfaceFieldValue orientedSum(phi) on the plane faceZone of daughter 1 / 2
 # The 55 field files the solver writes (the B84/B85 full write); a write set naming anything else would be silently empty (writeObjects autoWrite writes only what the solver writes).
@@ -3750,9 +3772,11 @@ def y_wide_price(child: dict, series: dict, cells: int) -> dict:
     mv = y_wide_marks(win.get("movie", []), end_eff) - fulls
     bw = y_wide_marks(win.get("be", []), end_eff) - fulls
     fixed = steps * (o["log_bytes_per_step"] + o["fo_dat_bytes_per_step"])
-    b_up, b_me = _wide_bytes(o, s, len(bw), len(fulls) + sets, len(mv), fixed)
+    ex_up, ex_me = probe_arm_extra_bytes(child, cells, o)      # S44: a cold-start child's movie_extra_fields, at every movie write (0 for a child without the key)
+    b_up, b_me = _wide_bytes(o, s, len(bw), len(fulls) + sets, len(mv), fixed, ex_up, ex_me)
     return {"cells": cells, "steps": steps, "n_movie_writes": len(mv), "n_be_writes": len(bw), "n_full_writes": len(fulls), "clock_stop_sets": sets,
-            "log_and_dat_bytes": fixed, "bytes": b_up, "gib": b_up / GIB, "bytes_measured": b_me, "gib_measured": b_me / GIB, "child_cap_gib": _wide_child_cap(child, o)}
+            "log_and_dat_bytes": fixed, "bytes": b_up, "gib": b_up / GIB, "bytes_measured": b_me, "gib_measured": b_me / GIB, "child_cap_gib": _wide_child_cap(child, o),
+            **({"movie_extra_bytes_upper_per_write": ex_up, "movie_extra_bytes_measured_per_write": ex_me} if ex_up else {})}
 
 
 def fixed_dt_price(child: dict, series: dict, cells: int, o: dict) -> dict:
@@ -4451,7 +4475,7 @@ def y_mm_pairs_refusal(controls: dict) -> None:
                 if cc_.get(Y_MM_SEED_KEY) != by_role[src]["child_id"]:
                     raise ValueError(f"{cc_['child_id']}: {Y_MM_SEED_KEY} {cc_.get(Y_MM_SEED_KEY)!r} must be the {src} child {by_role[src]['child_id']!r} (design Amendment 2.1 #5)")
         free = {"child_id", "mm_role", Y_MM_SEED_KEY, "role", "expectation", "end_time_s", "write_interval_s", "write_schedule", "wall_budget_h", "price_basis", "clot_override", Y_MM_LT_CLOT_LENGTH_KEY, WIDE_CHILD_CAP_KEY,
-                "stop_after_step", "solver_library", S26_EPS_KEY}   # S26_EPS_KEY (be_accuracy_epsilon; W86_H, BATCH 100, design 2026-11-28-S41-revert-and-W86-half-tolerance.md sec. 2.2): the declared per-step tolerance is step control, not state: it sets the size of the steps taken from the gate's write, and the gate's write is the same state under any value (s26_epsilon_refusal holds its range); the cap is an output-size key, not physics; S37 run 1 (BATCH 95): the 60-step start-up children carry the step stop and (the shipped arm) the s36 library, both run control (y_wide_child_refusal admits solver_library only as s36 beside a stop_after_step)
+                "stop_after_step", "solver_library", S26_EPS_KEY, "movie_extra_fields"}   # movie_extra_fields (S44, W86_FS): the field list of the movie frames, an output key like the cap (movie_extra_refusal); S26_EPS_KEY (be_accuracy_epsilon; W86_H, BATCH 100, design 2026-11-28-S41-revert-and-W86-half-tolerance.md sec. 2.2): the declared per-step tolerance is step control, not state: it sets the size of the steps taken from the gate's write, and the gate's write is the same state under any value (s26_epsilon_refusal holds its range); the cap is an output-size key, not physics; S37 run 1 (BATCH 95): the 60-step start-up children carry the step stop and (the shipped arm) the s36 library, both run control (y_wide_child_refusal admits solver_library only as s36 beside a stop_after_step)
         g = by_role["gate"]
         for a in lts:        # S33: each clot child differs from its gate only in the free keys plus the two rupture stretches and the toughness (Gc_phys_j_m2 and its derived Gc_j_m2, checked in y_mm_child_refusal)
             diff = sorted(k for k in (set(a) | set(g)) if not k.startswith("_") and k not in free and k not in Y_MM_LT_CLOT_KEYS and a.get(k) != g.get(k))
@@ -7362,7 +7386,7 @@ def main() -> int:
                 json.dumps(_sd, indent=1) + "\n")
             spec["seed_theta_peak"] = _sd
         # S25 B76-RT: what Allrun, restart_driver.py and step_stop_watcher.py read from child.json (only a child that names them).
-        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY) + PROBE_ARM_ONLY_KEYS:       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
+        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY) + PROBE_ARM_ONLY_KEYS + ("movie_extra_fields",):       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
             if _k in child:
                 spec[_k] = child[_k]
         if child.get(RESTART_KIND_KEY) == PROBE_ARM_KIND and child.get("tau_v_s") != spec_by_id[child["restart_source_child"]].get("tau_v_s"):

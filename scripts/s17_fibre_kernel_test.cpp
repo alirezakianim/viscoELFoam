@@ -570,14 +570,19 @@ static void testPassengers()
 static void testS17b()
 {
     // K12 the event unit test (design section 4; 12 change 3): l1 3.0
-    // freezes lf = 2.8; below lc the event takes l1 itself. S33 2.1: at
-    // ref = theta (R 1) the crossing value is lc, as before.
+    // freezes lf = 2.8; below lc the event takes l1 itself. S44 R5 (design
+    // 2026-12-01-S44 rev. 1): so at an override transfer (min(l1, lc)) and at
+    // a tear, whose log-ray value is lc in an undrained uniaxial state
+    // (skeletonLawKernel::tearRayStretch, pinned by s33_tear_kernel_test.cpp
+    // T8); a raise by the stress ramp freezes at l1 (nothing has crossed).
     {
-        const double e1 = eventStretch(9.0, LC, 1.0, 1.0);
-        const double e2 = eventStretch(4.0, LC, 1.0, 1.0);
-        char b[96];
-        std::snprintf(b, sizeof b, "l1 3.0 -> %.15g, l1 2.0 -> %.15g", e1, e2);
-        report("K12 the event value: l1 3.0 freezes lf = 2.8", e1 == LC && e2 == 2.0, b);
+        const double e1 = eventStretch(9.0, LC, false, false, -1.0);
+        const double e2 = eventStretch(4.0, LC, false, false, -1.0);
+        const double e3 = eventStretch(9.0, LC, true, false, LC);
+        const double e4 = eventStretch(9.0, LC, false, true, -1.0);
+        char b[160];
+        std::snprintf(b, sizeof b, "l1 3.0 -> %.15g, l1 2.0 -> %.15g, tear -> %.15g, ramp l1 3.0 -> %.15g", e1, e2, e3, e4);
+        report("K12 the event value: l1 3.0 freezes lf = 2.8", e1 == LC && e2 == 2.0 && e3 == LC && e4 == 3.0, b);
     }
     // K13 the slack step (07 section 2; 05 D1's sequence; design section
     // 8 b): lf 1.02 at mu 0.99 -> 1.0098, taut, q_P scaled by T ratio;

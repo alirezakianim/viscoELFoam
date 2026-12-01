@@ -1835,6 +1835,11 @@ class phaseClotAxisymmetricFluid
     scalar s261TransientVsOldNorm_;
     scalar s261TransientUNorm_;
     scalar s261TransientDt_;
+    //  S44 (design 2026-12-01-S44 rev. 1 section 8, OI-157; log only, not
+    //  persisted): transientNum^2 split by thetaIntact/theta, sum thetaIntact
+    //  V |dVs|^2 and sum (theta - thetaIntact) V |dVs|^2.
+    scalar s44TransientNum2Intact_;
+    scalar s44TransientNum2NotIntact_;
     //  S37 (research/designs/2026-11-21-S37-continuous-skeleton-lumen-
     //  transition.md rev. 2, sections 3 and 7): the ramp weight s each
     //  cell's skeleton row carried in this step's block solve (set by

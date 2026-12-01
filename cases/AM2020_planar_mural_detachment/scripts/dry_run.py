@@ -518,7 +518,7 @@ def clot_override_checks(only: str | None = None) -> None:
     lts = [c["child_id"] for c in controls_children() if c["series"] == "y_mca" and c.get("mm_role") == "lt"]
     gate = role_child("y_mca", mm_role="gate")
     assert len(lts) >= 1 and all("clot_override" in c for c in controls_children() if c["child_id"] in lts), lts
-    W, R = lts[0], lts[1] if len(lts) > 1 else lts[0]   # S43 (BATCH 102) stages one clot child: each row is its own mutation, so one child carries both roles
+    W, R = lts[0], lts[1] if len(lts) > 1 else lts[0]   # S43 / S44 (BATCHES 102, 103) stage one clot child: each row is its own mutation, so one child carries both roles
     sc = _Scratch("ov")
     try:
         c0 = sc.controls()
@@ -639,7 +639,8 @@ def ymca_series_refusal_checks(only: str | None = None) -> None:
         c0 = sc.controls()
         assert "ax_ret" in c0["series"] and "y_gate" in c0["series"]["y_mca"], list(c0["series"])
         # a restart probe is a dry-run child: a short wall budget and no price_basis ("price_basis is not a dry-run key"); W, a production clot child, carries one, so the variant drops it (KeyError removes)
-        probe = dict(restart_source_index=10, restart_probe_steps=60, stop_after_step=70, wall_budget_h=0.5, price_basis=KeyError)
+        # S44 (BATCH 103): W (W86_FS) also carries movie_extra_fields, which a restart may not name (movie_extra_refusal answers before the restart rules), so the variant drops it as well; its own row names it again
+        probe = dict(restart_source_index=10, restart_probe_steps=60, stop_after_step=70, wall_budget_h=0.5, price_basis=KeyError, movie_extra_fields=KeyError)
         fixed = dict(restart_kind="fixed_dt", fixed_delta_t_s=1e-5, restart_price={"full_bytes": 1000, "constant_bytes": 100, "source": "scratch variant"})
         same_series = "must be another child_id of the same series"
         rows = (
@@ -660,7 +661,11 @@ def ymca_series_refusal_checks(only: str | None = None) -> None:
             ("D2: restart_source_child no child at all, scratch variant", _variant_child(W, restart_source_child="NO_SUCH_CHILD", **probe), None, same_series),
             ("D2: a fixed_dt child whose restart_source_child is of ANOTHER series (fixed_dt_refusal), scratch variant", _variant_child(W, restart_source_child=ax_id(c0), **probe, **fixed), None, same_series),
             ("a stray tear_indicator_min (the probe arm's key) on the gate and the clot children", _edit_children(clot, tear_indicator_min=0.5), None, "tear_indicator_min is read only by a restart_kind probe_arm child"),
-            ("a stray movie_extra_fields (the probe arm's key) on the gate and the clot children", _edit_children(clot, movie_extra_fields=["Dg"]), None, "movie_extra_fields is read only by a restart_kind probe_arm child"),
+            # S44 (BATCH 103): movie_extra_fields is read by a cold-start wide child too (W86_FS: thetaNetRef in every movie frame; create_cases.py movie_extra_refusal), so the probe arm's stray-key row is replaced by the four rules of the key
+            ("movie_extra_fields naming a field the series' movie set already writes (q) on the gate and the clot children", _edit_children(clot, movie_extra_fields=["q"]), None, "movie_extra_fields ['q'] must be a non-empty list of distinct field names"),
+            ("movie_extra_fields naming a field with no measured size (Gcfield) on the gate and the clot children", _edit_children(clot, movie_extra_fields=["Gcfield"]), None, "movie_extra_fields ['Gcfield'] must be a non-empty list of distinct field names"),
+            ("movie_extra_fields naming a field twice on the gate (the clot child's cap would answer first)", _edit_children((gate,), movie_extra_fields=["thetaNetRef", "thetaNetRef"]), None, "movie_extra_fields ['thetaNetRef', 'thetaNetRef'] must be a non-empty list of distinct field names"),
+            ("movie_extra_fields on a restart probe that is not a probe_arm child (a restart's movie set is its source's), scratch variant", _variant_child(W, restart_source_child=gate, **{**probe, "movie_extra_fields": ["thetaNetRef"]}), None, "a restart's movie set is its source's"),
         )
         ran = 0
         for label, mutate, filt, want in rows:
@@ -675,6 +680,8 @@ def ymca_series_refusal_checks(only: str | None = None) -> None:
         cans = (
             ("the stray-key guard (tear_indicator_min on the gate and the clot children)", _edit_children(clot, tear_indicator_min=0.5),
              (("    stray = [k for k in PROBE_ARM_ONLY_KEYS if k in child and child.get(RESTART_KIND_KEY) != PROBE_ARM_KIND]\n", "    stray = []\n"),)),
+            ("the movie_extra_fields list guard (q on the gate and the clot children)", _edit_children(clot, movie_extra_fields=["q"]),
+             (("    movie_extra_list_refusal(child, series)\n\n\ndef probe_arm_extra_bytes", "    pass\n\n\ndef probe_arm_extra_bytes"),)),
         )
         ran_cans = 0
         for label, mutate, patches in cans:
@@ -1137,14 +1144,14 @@ def s33_tooling_checks(only: str | None = None) -> None:
 # Run alone: python3 -B -c "import dry_run; dry_run.s34tt_checks('<section>')"   (sections: expect, refusals, patched, units; about 30 s per generation)
 #   gen       each new child generates alone; its controls entry differs from MCA_S29's only in the keys its cell names; its generated files differ from MCA_S29's in child.json and constant/phaseClotProperties only,
 #             and the dictionary differs in exactly the lines its cell names (G, E1, E2 for 36.5 kPa; the two stretches for 1.50 / 1.80); the clot block and the write plan (4.321 GiB) are MCA_S29's.
-#   expect    (re-aimed, BATCH 102) W86_DT carries the S43 design 2026-11-30-S43-tension-only-damage-driver.md sec. 12 and 12a verbatim at the end of `expectation`; three plants (a line removed, the P1 band [0.70, 1.30] -> [0.70, 1.31], a clause added) are refused.
+#   expect    (re-aimed, BATCH 103) W86_FS carries the S44 design 2026-12-01-S44-fibre-stress-rupture-and-packing-only-driver.md sec. 9 verbatim at the end of `expectation`; three plants (a line removed, the P1 band [0.05, 0.60] -> [0.05, 0.61], a clause added) are refused.
 #   halftol   RETIRED with W86_H / W86_HC (BATCH 100 retired; no active child is a continuation, so the continuation refusals it tested are reached by none; OI-147: a batch that adds a restart or probe child brings it back from the release that last held it)
 #   refusals  R1-R7, R9 and the non-Y series: each one-key negative in a scratch controls is refused for its own words (see the table in design section 5).
 #   patched   R8 and R10: the writer that keeps the series' G is refused by the readback and, with the readback removed, writes the defect; the exemption's key set too narrow is refused as "differs from its gate".
 #   units     R11: y_gate/y_mm_units.py exits 0; four defects planted in a copy (E1 = G0, a child_material that ignores G0, the table at 29.3 kPa, the E2 ratio dropped) each make it exit 1.
 #   preempt   the s32 negative "the source edited, the probe not" with the three ids absent from its tuple is pre-empted by the pairs rule ("differs from its gate"), and with them present it fails on "differs from its source".
 #   batch91   the notebook's BATCH 91: BATCHES / LAUNCHES / seeds / restarts / launch_plan refusals; every launch's filter generates by itself, one child, 4.321 GiB.
-TENSION_DESIGN = "research/designs/2026-11-30-S43-tension-only-damage-driver.md"     # (re-aimed at the BATCH 102 build: the S42 design 2026-11-29-S42-skeleton-law-tension-branch.md is on file, its children W86_TK / W86_LC retired; before, at the BATCH 101 build: the half-tolerance design 2026-11-28-S41-revert-and-W86-half-tolerance.md is on file, its children retired)
+TENSION_DESIGN = "research/designs/2026-12-01-S44-fibre-stress-rupture-and-packing-only-driver.md"     # (re-aimed at the BATCH 103 build: the S43 design 2026-11-30-S43-tension-only-damage-driver.md is on file, its child W86_DT retired; before, at the BATCH 102 build: the S42 design 2026-11-29-S42-skeleton-law-tension-branch.md is on file, its children W86_TK / W86_LC retired; before, at the BATCH 101 build: the half-tolerance design 2026-11-28-S41-revert-and-W86-half-tolerance.md is on file, its children retired)
 
 
 def _s34tt_edit(pid, **kw):
@@ -1166,16 +1173,16 @@ def s34tt_child() -> str:
 
 
 def _s34tt_expect_section() -> None:
-    """The S43 child W86_DT carries the pre-registration of TENSION_DESIGN sec. 12 and 12a (from "## 12. Pre-registration" to "## 13. Decisions") verbatim after one heading and one feeds line: the expectation
+    """The S44 child W86_FS carries the pre-registration of TENSION_DESIGN sec. 9 (from "## 9. Pre-registration" to "## 10. Build and verification plan") verbatim after one heading and one feeds line: the expectation
     ENDS with that text, character for character. Three plants must each be refused; a controls text that is not an exact slice of the design makes THIS section fail (it never edits either)."""
     # RE-AIMED at the BATCH 100 build (2026-11-28; the S41 children W86_S41, W86_S41C and W86_TC retired): each active clot child's expectation ENDS with sec. 3 of HALFTOL_DESIGN verbatim ("## 3. Pre-registration" up to
     # "## 4. Cost"), after one heading and one 'This child feeds' line. Three plants per child (a line removed, T <= 3.5 -> 3.6 um, a clause added) are refused.
     controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
     kids = {c["child_id"]: c for c in controls["children"]}
     d = (S262_REPO / TENSION_DESIGN).read_text()
-    stage = {"3": d[d.index("## 12. Pre-registration"):d.index("## 13. Decisions")].rstrip("\n")}
-    want = {"W86_DT": "3"}      # RE-AIMED at the BATCH 102 build (2026-11-30; W86_TK and W86_LC retired): the S43 design's sec. 12 + 12a, three plants as before, the P1 band [0.70, 1.30] altered in the plant
-    assert set(want) <= set(kids) and "**G4** the median deltaT ratio" in stage["3"] and "**P1 (regression, pre-registered):**" in stage["3"] and "[0.70, 1.30]" in stage["3"] and "## 12a." in stage["3"] and len(stage["3"]) > 2500, {k: len(v) for k, v in stage.items()}
+    stage = {"3": d[d.index("## 9. Pre-registration"):d.index("## 10. Build and verification plan")].rstrip("\n")}
+    want = {"W86_FS": "3"}      # RE-AIMED at the BATCH 103 build (2026-12-01; W86_DT retired): the S44 design's sec. 9, three plants as before, the P1 band [0.05, 0.60] altered in the plant
+    assert set(want) <= set(kids) and "| G3 | **no stretch event with fibre stretch below lc:**" in stage["3"] and "| G6 |" in stage["3"] and "| P1 |" in stage["3"] and "| P3 |" in stage["3"] and "[0.05, 0.60]" in stage["3"] and len(stage["3"]) > 2500, {k: len(v) for k, v in stage.items()}
 
     def defects(texts: dict) -> list:
         out = []
@@ -1185,7 +1192,7 @@ def _s34tt_expect_section() -> None:
             if head is None or head.count("\n") != 3 or "**This child feeds:**" not in head:
                 lines = [l for l in reg.split("\n") if l.strip()]
                 missing = [l for l in lines if l not in t]
-                out.append(f"{who}: the expectation does not end with the S42 design sec. 12 verbatim after one heading and one feeds line ({len(missing)} lines missing" + (f", first {missing[0][:60]!r}" if missing else ", or text added") + ")")
+                out.append(f"{who}: the expectation does not end with the S44 design sec. 9 verbatim after one heading and one feeds line ({len(missing)} lines missing" + (f", first {missing[0][:60]!r}" if missing else ", or text added") + ")")
         return out
     good = {cid: kids[cid]["expectation"] for cid in want}
     assert defects(good) == [], defects(good)
@@ -1193,12 +1200,12 @@ def _s34tt_expect_section() -> None:
         for key in ("role", "_what_a_failing_run_looks_like"):
             assert isinstance(kids[cid][key], str) and len(kids[cid][key]) > 200, (cid, key)
     for N in want:
-        line2 = [l for l in stage[want[N]].split("\n") if l.strip()][2]
-        altered = good[N].replace("[0.70, 1.30]", "[0.70, 1.31]")
-        for label, texts in ((f"a line removed from {N}", {N: good[N].replace(line2, "")}), (f"a word altered in {N} (the P1 band [0.70, 1.30] -> [0.70, 1.31])", {N: altered}),
+        line2 = [l for l in stage[want[N]].split("\n") if l.strip()][4]      # the G1 row (the third non-blank line is the table header)
+        altered = good[N].replace("[0.05, 0.60]", "[0.05, 0.61]")
+        for label, texts in ((f"a line removed from {N}", {N: good[N].replace(line2, "")}), (f"a word altered in {N} (the P1 band [0.05, 0.60] -> [0.05, 0.61])", {N: altered}),
                              (f"a clause added to {N}", {N: good[N] + " (the band may be widened after the run.)"})):
             assert good[N] != texts[N] and defects(texts), label
-    print(f"   S43 expect: {sorted(want)} carry the S43 design's sec. 12 and 12a verbatim ({len(stage['3'])} characters); 3 plants refused on each")
+    print(f"   S44 expect: {sorted(want)} carry the S44 design's sec. 9 verbatim ({len(stage['3'])} characters); 3 plants refused on each")
 
 
 def _s34tt_refusals_section() -> None:
@@ -1295,7 +1302,7 @@ def _s42_tension_section() -> None:
     D = s34tt_child()
     kids = {c["child_id"]: c for c in json.loads((CASE / "constant" / "mainCaseControls.json").read_text())["children"]}
     tension = {k for k, _dk in gen.S42_LT_TENSION}
-    cc = {k: v for k, v in kids[D]["skeleton_law_coeffs"].items() if k not in tension}     # the five-key base: the first active lt child (W86_DT, since BATCH 102) carries none of the three (W86_TK, which did, is retired); the section builds the eight-key and the refused variants itself
+    cc = {k: v for k, v in kids[D]["skeleton_law_coeffs"].items() if k not in tension}     # the five-key base: the first active lt child (W86_FS, since BATCH 103; W86_DT before) carries none of the three (W86_TK, which did, is retired); the section builds the eight-key and the refused variants itself
     assert len(cc) == 5 and not (tension & set(cc)), (D, sorted(cc))
     c8 = dict(cc, E2t_pa=gen.Y_MM_TENSION["e2t"] * 0.5 * cc["E1_pa"], D1t=gen.Y_MM_TENSION["D1t"], D2t=gen.Y_MM_TENSION["D2t"])
     seen = {}
@@ -1494,6 +1501,9 @@ S37_KEYS = ("transientF2", "transientF7", "transientNum2Ramp", "transientNum2S1"
 S37_TAILS = (" transientF2=1.2345678901234567e-05 transientF7=3.4567890123456789e-07 transientNum2Ramp=0 transientNum2S1=1.6786992114899376e-28 nRampCells=693",
              " transientF2=none transientF7=none transientNum2Ramp=none transientNum2S1=none nRampCells=none",
              " transientF2=none transientF7=3.4567890123456789e-07 transientNum2Ramp=2.5e-30 transientNum2S1=0 nRampCells=0")
+# S44's three keys (design 2026-12-01-S44 rev. 1 section 8, OI-157): the transient bound's argmax cell and the split of its numerator by thetaIntact/theta, after S37's five; `none` where transientNum is
+S44_DT_KEYS = ("transientCell", "transientNum2Intact", "transientNum2NotIntact")
+S44_DT_TAILS = (" transientCell=80256 transientNum2Intact=1.2e-28 transientNum2NotIntact=3.4e-30", " transientCell=none transientNum2Intact=none transientNum2NotIntact=none")
 S27_E_TAIL = " carrierCell=36269 minBoundCell=-1 minBoundQ=-1 minBoundThetaIRC=-1 minBoundRefTheta=-1"
 # a ghost-bound record (binder carrier; R-E3: q >= 0.999, thetaI < RC, theta > 0, ref >= 10 theta; 1e+300 is R-E2's cap, a ghost)
 S27_GHOST_TAIL = " carrierCell=36269 minBoundCell=36269 minBoundQ=0.99987 minBoundThetaIRC=0.00080000000000000004 minBoundRefTheta=1e+300"
@@ -1521,14 +1531,15 @@ def _s27_keys_section(src: str) -> None:
           '<< " minBoundThetaIRC=" << minThIRCS27 << " minBoundRefTheta=" << minRefThS27;')
     assert sq.count(pr) == 1, "the solver no longer prints S27 E's five keys in this order: the S27 readers are stale"
     i = sq.find(pr)
-    # S37 appends its five keys after E's: nothing is printed between E's five and S37's block, and S37's block (both branches: the numbers, and `none`) is the whole of what follows before endl
+    # S37 appends its five keys after E's and S44 its three after S37's: nothing is printed between E's five and S37's block, and S37's block then S44's (each in both branches: the numbers, and `none`) are the
+    # whole of what follows before endl
     j = sq.find('Info<< endl;', i + len(pr))
     seg = sq[i + len(pr):j]
     s37_keys = re.findall(r"(\w+)=", " ".join(re.findall(r'"([^"]*)"', seg)))
     assert sq.rfind('" transientDt="', 0, i) >= 0 and j > 0 and sq.find('Info<<', i + len(pr)) == sq.find('Info<< " transientF2="', i + len(pr)) > 0, \
         "S27 E's keys are not followed directly by S37's keys (after transientDt, E's five, then S37's block)"
-    assert tuple(s37_keys[:len(S37_KEYS)]) == S37_KEYS and set(s37_keys) == set(S37_KEYS), \
-        f"S37's keys are not the LAST keys of PHASE_CLOT_DT, in the order {S37_KEYS}: the solver prints {s37_keys}"
+    assert s37_keys == list(S37_KEYS) * 2 + list(S44_DT_KEYS) * 2, \
+        f"PHASE_CLOT_DT does not end with S37's keys {S37_KEYS} and then S44's {S44_DT_KEYS}, each block in both its branches and S44's LAST: the solver prints {s37_keys}"
     ac = _s26b_load("assess_case_s27", Path(__file__).resolve().parent / "assess_case.py")
     s26sc = _s26b_load("s26_smoke_compare_s27", ROOT_SCRIPTS_S26 / "s26_smoke_compare.py")
     s261 = _s26b_load("s261_smoke_compare_s27", ROOT_SCRIPTS_S26 / "s261_smoke_compare.py")
@@ -1554,9 +1565,9 @@ def _s27_keys_section(src: str) -> None:
     )
 
     def strip_e(x):
-        """A reader's output with the five E keys and the five S37 keys taken out of every key=value row it carries."""
+        """A reader's output with the five E keys, the five S37 keys and the three S44 keys taken out of every key=value row it carries."""
         if isinstance(x, dict):
-            return {k: strip_e(v) for k, v in x.items() if k not in S27_E_KEYS and k not in S37_KEYS}
+            return {k: strip_e(v) for k, v in x.items() if k not in S27_E_KEYS and k not in S37_KEYS and k not in S44_DT_KEYS}
         if isinstance(x, (list, tuple)):
             return type(x)(strip_e(v) for v in x)
         return x
@@ -1571,6 +1582,14 @@ def _s27_keys_section(src: str) -> None:
         for name, rows in (("s262_wideclot_compare.parse_log", s262.parse_log(new37)["dt"]), ("s26_do_nothing_check.dt_lines", dn.dt_lines(new37)),
                            ("s261_smoke_compare.parse_log", s261.parse_log(new37)["dt"]), ("s26_smoke_compare._pairs", [s26sc._pairs(S27_EEFA_LINE + S27_E_TAIL + s37_tail)])):
             assert len(rows) == 1 and {k: rows[0].get(k) for k in S37_KEYS} == s37_vals, (name, rows)
+        for s44_tail in S44_DT_TAILS:      # S44: the three keys after S37's, numeric and none, on every S37 tail
+            new44 = head + S27_EEFA_LINE + S27_E_TAIL + s37_tail + s44_tail + "\n"
+            for name, fn in readers:
+                assert fn(old) == strip_e(fn(new44)), f"{name}: the S44 keys ({s44_tail.split()[0]}...) change what it reads from PHASE_CLOT_DT"
+            s44_vals = dict(kv.split("=") for kv in (s37_tail + s44_tail).split())
+            for name, rows in (("s262_wideclot_compare.parse_log", s262.parse_log(new44)["dt"]), ("s26_do_nothing_check.dt_lines", dn.dt_lines(new44)),
+                               ("s261_smoke_compare.parse_log", s261.parse_log(new44)["dt"]), ("s26_smoke_compare._pairs", [s26sc._pairs(S27_EEFA_LINE + S27_E_TAIL + s37_tail + s44_tail)])):
+                assert len(rows) == 1 and {k: rows[0].get(k) for k in S37_KEYS + S44_DT_KEYS} == s44_vals, (name, rows)
     e_tail = dict(kv.split("=") for kv in S27_E_TAIL.split())
     for name, rows in (("s262_wideclot_compare.parse_log", s262.parse_log(new)["dt"]), ("s26_do_nothing_check.dt_lines", dn.dt_lines(new)),
                        ("s261_smoke_compare.parse_log", s261.parse_log(new)["dt"]), ("s26_smoke_compare._pairs", [s26sc._pairs(S27_EEFA_LINE + S27_E_TAIL)])):
@@ -1580,7 +1599,8 @@ def _s27_keys_section(src: str) -> None:
     assert g.is_ghost(row(S27_GHOST_TAIL)) is True, "R-E3: a lumen cell with thetaI < RC and ref/theta 1e+300 (the cap) is a ghost"
     assert g.is_ghost(row(S27_THETA0_TAIL)) is False, "R-E3: minBoundRefTheta -1 (theta <= 0) is NOT a ghost"
     assert g.is_ghost(row(S27_E_TAIL)) is False, "R-E1: minBoundCell -1 (writeAlign: no cell) is NOT a ghost"
-    print(f"   s27 keys: the five E keys print before S37's five, which print last; {len(readers)} PHASE_CLOT_DT readers read the eefa7263 line the same with E's and S37's ({len(S37_TAILS)} tails) appended, "
+    print(f"   s27 keys: the five E keys print before S37's five, then S44's three, which print last; {len(readers)} PHASE_CLOT_DT readers read the eefa7263 line the same with E's, S37's ({len(S37_TAILS)} tails) and S44's "
+          f"({len(S44_DT_TAILS)} tails on each) appended, "
           "the key=value readers carry them verbatim; is_ghost: ghost True, theta <= 0 False, no cell False")
 
 
@@ -2677,7 +2697,7 @@ def _watcher_ids() -> list:
     return [c["child_id"] for role in ("lt", "gate") for c in controls_children() if c["series"] == "y_mca" and c.get("mm_role") == role]
 
 
-# Three clot-solver children: two waves. Two (S43, BATCH 102: one clot child and the gate): three waves of a stopped and an unstopped kind each, the PASS kind (1) used twice.
+# Three clot-solver children: two waves. Two (S43 / S44, BATCHES 102, 103: one clot child and the gate): three waves of a stopped and an unstopped kind each, the PASS kind (1) used twice.
 WATCHER_WAVES = ((0, 1, 2), (3, 4)) if len(_watcher_ids()) >= 3 else ((0, 1), (2, 4), (3, 1))
 
 
@@ -2718,7 +2738,7 @@ def main() -> int:
     ACTIVE = active_ids()
     lt_cold = role_child("y_mca", mm_role="lt")                                        # the first clot child (it starts from its gate)
     n_lt = sum(1 for c in controls_children() if c["series"] == "y_mca" and c.get("mm_role") == "lt")
-    # S43 (BATCH 102) stages ONE clot child; the crash and incomplete scenarios below are separate variants, so one child can carry both.
+    # S43 / S44 (BATCHES 102, 103) stage ONE clot child; the crash and incomplete scenarios below are separate variants, so one child can carry both.
     lt_second = role_child("y_mca", mm_role="lt", index=1) if n_lt > 1 else lt_cold  # a second clot child when there is one
     ax_steady = role_child("ax_ret", ax_role="steady")                                 # the round vessel's stock-solver child
     assert len(set(ACTIVE)) == len(ACTIVE) == KEPT and {lt_cold, lt_second, ax_steady} <= set(ACTIVE) and (lt_cold != lt_second or n_lt == 1), (ACTIVE, lt_cold, lt_second, ax_steady)

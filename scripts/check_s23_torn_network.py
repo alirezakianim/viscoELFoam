@@ -95,9 +95,12 @@ def p_event_product_isskel(t):
     # present test), and the solver takes volTear from that one call
     b = body(t, RUP)
     k = ns(t["N"])
-    return ("TearLawt={0.0,false,false};if(!present){returnt;}" in k
-            and "t.volTear=isSkel&&ref>=Rc*theta;if(t.stretchTear||t.volTear){t.dsLaw=1.0;}returnt;}" in k
-            and "networkPressureKernel::tearLaw(present,isSkelC,refI[celli],theta,b1,lc,lf,dlf,Rc);"
+    # S44 R3 (design 2026-12-01-S44 rev. 1): the override is volumetricTear, evaluated FIRST in tearLaw (d* 1, nothing else read)
+    return ("TearLawt={0.0,false,false,-1.0};if(!present){returnt;}t.volTear=volumetricTear(isSkel,ref,theta,Rc);"
+            "if(t.volTear){t.dsLaw=1.0;returnt;}" in k
+            and "inlineboolvolumetricTear(constboolisSkel,constdoubleref,constdoubletheta,constdoubleRc){returnisSkel&&ref>=Rc*theta;}" in k
+            and "if(t.stretchTear){t.dsLaw=1.0;}returnt;}" in k
+            and "networkPressureKernel::tearLaw(present,isSkelC,refI[celli],theta,b1,stR.sigE,scR,sLfR,rampStretch,lc,lf,dlf,Rc);"
                 "constscalardsLaw=tl.dsLaw;volTear=tl.volTear;" in b
             and "constboolpresent=refI[celli]>residualContent;" in b
             and b.count("volTear=") == 2)
@@ -153,14 +156,13 @@ def p_ref_untouched_without_firing(t):
 
 
 def p_lambda_f(t):
-    # S33 2.1: lambda_f = min(lambda1, max(lc, lc cbrt(theta/ref))) at both callers
+    # S44 R5 (design 2026-12-01-S44 rev. 1, it replaces S33 2.1's crossing): lambda_f by the transfer's kind at both callers
     b = body(t, RUP)
-    return ("fibreReleaseKernel::eventStretch(ev[0],lc,refI[celli],theta);" in b
-            and "fibreReleaseKernel::eventStretch(b1,lc,refI[celli],theta)" in b
-            and "inlinedoubleeventStretch(constdoubleb1,constdoublelc,constdoubleref,constdoubletheta)"
-                "{returnstd::min(std::sqrt(b1),crossingStretch(lc,ref,theta));}" in ns(t["F"])
-            and "inlinedoublecrossingStretch(constdoublelc,constdoubleref,constdoubletheta)"
-                "{returnstd::max(lc,lc*std::cbrt(theta/ref));}" in ns(t["F"]))
+    return ("fibreReleaseKernel::eventStretch(ev[0],lc,stressTear,stressRamp,lTearR);" in b
+            and "fibreReleaseKernel::eventStretch(b1,lc,stressTear,stressRamp,lTearR)" in b
+            and "inlinedoubleeventStretch(constdoubleb1,constdoublelc,constboolstressTear,constboolstressRamp,constdoublelTear)"
+                "{constdoublel1=std::sqrt(b1);returnstressTear?lTear:stressRamp?l1:std::min(l1,lc);}" in ns(t["F"])
+            and "crossingStretch" not in ns(t["F"]) + b)
 
 
 def kbody(t, sig):
@@ -520,7 +522,7 @@ PREDICATES = (
     ("A1, S33: ref <- theta at an emptying with ref >= theta or a volumetric firing, keyed after "
      "thetaIntact and be are rewritten (s2.1; S33 2.1, D2)", p_a1_same_event),
     ("thetaNetRef_ written only by the reset (V23-0)", p_ref_untouched_without_firing),
-    ("lambda_f = min(lambda1, max(lc, lc cbrt(theta/ref))) at both callers (S33 2.1)", p_lambda_f),
+    ("lambda_f by the transfer's kind at both callers (S44 R5)", p_lambda_f),
     ("T = isSkel AND d* >= (1 + d_p)/2, majority, without present_P (s13.2 item 1)", p_torn_set),
     ("s_X = (1 - d*) + d* ind (s2.2 rule 3)", p_packing_scale),
     ("face list: only faces with a T side are overwritten (s2.2, V23-0)", p_face_list),
@@ -557,7 +559,7 @@ PREDICATES = (
 MUTATIONS = (
     ("C", "if (!(std::isfinite(volumetricTearRatio_) && volumetricTearRatio_ > 1))",
      "if (!(std::isfinite(volumetricTearRatio_) && volumetricTearRatio_ > 0))", 0),
-    ("N", "    t.volTear = isSkel && ref >= Rc*theta;", "    t.volTear = ref >= Rc*theta;", 1),
+    ("N", "    return isSkel && ref >= Rc*theta;", "    return ref >= Rc*theta;", 1),
     ("C", "              ? indI[celli] - 0.5*residualChi_ >= 0\n              : phiSkelI[celli]",
      "              ? indI[celli] - residualChi_ >= 0\n              : phiSkelI[celli]", 2),
     ("C", "const scalar dsNew = tearGated ? ds : max(ds, dsLaw);", "const scalar dsNew = tearGated ? ds : dsLaw;", 3),
@@ -566,7 +568,7 @@ MUTATIONS = (
      "                            volTear, 1.0, 0.0, refI[celli], theta\n", 5),
     ("C", "        if (returnReduce(refW != nullptr, orOp<bool>()))\n",
      "        if (returnReduce(true, orOp<bool>()))\n", 6),
-    ("F", "    return std::min(std::sqrt(b1), crossingStretch(lc, ref, theta));", "    return std::sqrt(b1);", 7),
+    ("F", "    return stressTear ? lTear : stressRamp ? l1 : std::min(l1, lc);", "    return l1;", 7),
     # rev. 4.1: the majority threshold planted back to rev. 3's d* == 1
     ("C", "        torn[celli] = damagePartitionKernel::tornMember(isSkelC, ds, thrT);",
      "        torn[celli] = isSkelC && ds == 1;", 8),
