@@ -404,6 +404,75 @@ def state_release(src: Path) -> dict | None:
     return rel
 
 
+# BATCH 105 (W86_CAX; design research/designs/2026-12-02-case-b105-w86-followups.md sec. 4 items 1-2): a continuation whose child.json carries `restart_source_clock_stop` restarts a source that STOPPED ON ITS WALL CLOCK: OpenFOAM's stopAtClockTime
+# (writeNow) writes the step after the one that saw the clock, then stops, so the source's last full write is at the stop and not at a scheduled time (the rule below, CONTINUATION_TIME_RTOL, would refuse it: the source did not reach its end).
+# The write is accepted only on the log's own evidence: the line `stopAtClockTime(timeIndex=N): stopping now after writing`, exactly ONE step (`Time = <t>s`) after it, that step's time equal to the chosen write's, and no later full write.
+# Under the key only; every other continuation keeps the scheduled-write rule.
+CLOCK_STOP_KEY = "restart_source_clock_stop"
+CLOCK_STOP_FILE = "clock_stop.json"             # written by extract_from_tarball next to the extracted source child (only for a child that names the key): clock_stop_evidence of its log's tail
+CLOCK_STOP_TAIL_BYTES = 1 << 20                 # a step prints about 31 kB of log: the stop line and the one step after it lie far inside the last MiB
+CLOCK_STOP_LINE = re.compile(rb"(?m)^stopAtClockTime\(timeIndex=\d+\): stopping now after writing[ \t]*\r?$")
+TIME_ROW = re.compile(rb"(?m)^Time = ([-+0-9.eE]+)s?[ \t]*\r?$")
+
+
+def clock_stop_evidence(tail: bytes) -> dict:
+    """What the end of a solver log says of its stop: whether the LAST stopAtClockTime line is there, how many steps (`Time = t`) follow it, and the time of the last one (None: none)."""
+    stops = list(CLOCK_STOP_LINE.finditer(tail))
+    if not stops:
+        return {"stop_line": False, "steps_after_stop": 0, "last_time": None, "tail_bytes": len(tail)}
+    after = TIME_ROW.findall(tail[stops[-1].end():])
+    return {"stop_line": True, "steps_after_stop": len(after), "last_time": float(after[-1]) if after else None, "tail_bytes": len(tail)}
+
+
+def scan_release_and_tail(fh, keep: int = CLOCK_STOP_TAIL_BYTES) -> tuple[bool, int, bytes]:
+    """scan_release over the WHOLE stream (it does not stop at the first marker) that also keeps the last `keep` bytes: one read of the member, since a second extractfile() of a gzip member decompresses from the start."""
+    found, n, tail, mark = False, 0, b"", max(map(len, S34_LOG_MARKERS)) - 1
+    for block in iter(lambda: fh.read(1 << 20), b""):
+        n += len(block)
+        buf = tail[-mark:] + block if mark else block
+        found = found or any(m in buf for m in S34_LOG_MARKERS)
+        tail = (tail + block)[-keep:]
+    return found, n, tail
+
+
+def clock_stop_source_evidence(src: Path) -> dict | None:
+    """The clock-stop evidence of the state at `src`: the log it holds (its tail, now), else the record extract_from_tarball wrote. None: neither."""
+    path = src / STATE_LOG
+    if path.is_file():
+        with open(path, "rb") as fh:
+            fh.seek(max(0, path.stat().st_size - CLOCK_STOP_TAIL_BYTES))
+            return clock_stop_evidence(fh.read())
+    f = src / CLOCK_STOP_FILE
+    if not f.is_file():
+        return None
+    try:
+        rec = json.loads(f.read_text())
+    except (OSError, ValueError) as error:
+        raise RestartError(4, f"{f} cannot be read ({error!r})") from error
+    if not isinstance(rec, dict) or not isinstance(rec.get("stop_line"), bool) or not isinstance(rec.get("steps_after_stop"), int):
+        raise RestartError(4, f"{f} holds no stop_line / steps_after_stop ({rec!r}): the stop of {src} cannot be decided")
+    return rec
+
+
+def clock_stop_refusal(src: Path, chosen: Path, verdicts: list, start_time) -> dict:
+    """restart_kind continuation under CLOCK_STOP_KEY: exit 4 unless the chosen write IS the source's clock-stop write on the source log's own evidence (see above) and is the write the child is priced from (`start_time`, child.json write_plan.start_time_s)."""
+    ev = clock_stop_source_evidence(src)
+    if ev is None:
+        raise RestartError(4, f"{CLOCK_STOP_KEY}: {src} carries neither {STATE_LOG} nor {CLOCK_STOP_FILE}: the source's stop cannot be decided, so its last write is not accepted as a clock-stop write")
+    if not ev["stop_line"]:
+        raise RestartError(4, f"{CLOCK_STOP_KEY}: the log of {src} has no `stopAtClockTime(...): stopping now after writing` line in its last {CLOCK_STOP_TAIL_BYTES} bytes: the source did not stop on its wall clock, so {chosen.name} is not a clock-stop write")
+    if ev["steps_after_stop"] != 1 or ev["last_time"] is None:
+        raise RestartError(4, f"{CLOCK_STOP_KEY}: the log of {src} shows {ev['steps_after_stop']} steps after its stopAtClockTime line (a clock stop writes the next step and ends: exactly one): the source's last write is not a clock-stop write")
+    if not math.isclose(float(chosen.name), ev["last_time"], rel_tol=CONTINUATION_TIME_RTOL, abs_tol=0.0):
+        raise RestartError(4, f"{CLOCK_STOP_KEY}: the last full write of {src} is {chosen.name}, not the log's last step {ev['last_time']!r} (the clock-stop write): the write the source stopped at is absent or damaged")
+    later = [v["name"] for v in verdicts if v["kind"] == "full" and float(v["name"]) > float(chosen.name)]
+    if later:
+        raise RestartError(4, f"{CLOCK_STOP_KEY}: a later full write exists in {src} ({', '.join(later)}): {chosen.name} is not the source's last write")
+    if not isinstance(start_time, (int, float)) or isinstance(start_time, bool) or not math.isclose(float(chosen.name), float(start_time), rel_tol=CONTINUATION_TIME_RTOL, abs_tol=0.0):
+        raise RestartError(4, f"{CLOCK_STOP_KEY}: the chosen write {chosen.name} is not the write the child is priced from (child.json write_plan.start_time_s {start_time!r})")
+    return ev
+
+
 def _top_level_entry(text: str, key: str):
     """(start, end, value text) of the single top-level `key value;` line's value, or None (absent, repeated, or not one line)."""
     cand = [(off, line) for off, line in _top_level_lines(text) if re.match(rf"\s*{re.escape(key)}\s", line)]
@@ -757,6 +826,8 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     reading_child = False
     declared_release = None
     probe = None
+    clock_stop = None
+    start_time = None
     if spec_path.is_file():
         try:
             _spec = json.loads(spec_path.read_text())
@@ -766,6 +837,8 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
             reading_child = _spec.get("write_every_step") is True
             declared_release = _spec.get(STATE_RELEASE_KEY)
             probe = _spec if kind == "probe_arm" else None      # the declarations _mask_probe_arm ties the dictionary differences to
+            clock_stop = _spec.get(CLOCK_STOP_KEY)
+            start_time = (_spec.get("write_plan") or {}).get("start_time_s")
         except (OSError, ValueError, AttributeError) as error:
             raise RestartError(4, f"{spec_path} cannot be read ({error!r})") from error
     # a fixed_dt READING child is told by child.json `write_every_step` (the generator refuses it on a warm-up and demands it on a reader), NOT by a sibling source: the sibling-reader role is deleted, every
@@ -773,6 +846,8 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     reading = kind == "fixed_dt" and reading_child
     if kind == "continuation" and want_index is not None:
         raise RestartError(4, f"{spec_path} restart_kind continuation names restart_source_index {want_index!r}: a continuation restarts the source's END write, not an indexed probe write")
+    if clock_stop is not None and (clock_stop is not True or kind != "continuation" or src == case):
+        raise RestartError(4, f"{spec_path} {CLOCK_STOP_KEY} {clock_stop!r} with restart_kind {kind!r}: it is read only as true by a continuation of ANOTHER session's write; here it would be silently inert")
     if kind is not None and (kind not in RESTART_KINDS or src == case or (type(want_index) is not int and kind != "continuation")):
         raise RestartError(4, f"{spec_path} restart_kind {kind!r}: it must be one of {sorted(RESTART_KINDS)} and names a restart probe of ANOTHER session's write (restart_source_index); "
                               f"in place, or without the index, the kind would be silently inert")
@@ -797,7 +872,9 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     end = re.search(r"(?m)^\s*endTime\s+([^;\s]+)\s*;", ctl)
     if end is None:
         raise RestartError(4, f"{control} has no endTime")
-    if kind == "continuation":
+    if kind == "continuation" and clock_stop:
+        record_clock_stop = clock_stop_refusal(src, chosen, verdicts, start_time)      # the clock-stop write replaces the scheduled-write rule below
+    elif kind == "continuation":
         _sc = src / "system" / "controlDict"
         _st = _sc.read_text() if _sc.is_file() else ""
         _se, _sw = re.search(r"(?m)^\s*endTime\s+([^;\s]+)\s*;", _st), re.search(r"(?m)^writeInterval\s+([^;\s]+)\s*;", _st)
@@ -816,7 +893,7 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
         differing = compare_dictionaries(case, src, kind, declared, reading, probe) if kind is not None else compare_dictionaries(case, src)
         # "the kind would be silently inert": at least one masked key must differ. A fixed_dt READER at the warm-up's own dt (FD_8, 5e-8 = FD_W's) differs from it in the WRITE keys only (writeControl,
         # writeInterval, purgeWrite), not in deltaT: the check is passed by the schedule keys, and it still fails for a reader whose child.json lost write_every_step (then nothing is masked, exit 3).
-        if kind is not None and not any(any(a != b for a, b in v.values()) for v in declared.values()):
+        if kind is not None and not clock_stop and not any(any(a != b for a, b in v.values()) for v in declared.values()):      # a clock-stop continuation finishes its source's own horizon: it declares no run-control difference, its declaration is the chosen write (clock_stop_refusal)
             raise RestartError(3, f"restart_kind {kind}: none of {sorted([k for v in RESTART_KINDS[kind].values() for k in v] + (list(PROBE_ARM_DECLARED) if kind == 'probe_arm' else []))} differs from the source's: the kind would be silently inert")
         if differing and not accept_differences:
             raise RestartError(3, f"the regenerated case differs from the session that wrote {chosen.name} in "
@@ -831,6 +908,8 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
         record["restart_kind"], record["declared_differences"] = kind, {rel: {k: list(v) for k, v in d.items()} for rel, d in declared.items()}
         if reading:
             record["fixed_dt_reading"] = True
+        if clock_stop:
+            record["clock_stop"] = record_clock_stop
     if not apply:
         return record
     moved = []
@@ -956,6 +1035,18 @@ def restart_kinds(children: list[str], controls: Path | None = None) -> dict[str
     return {c: kinds.get(c) for c in children}
 
 
+def clock_stop_children(children: list[str], controls: Path | None = None) -> dict[str, bool]:
+    """requested child -> whether its controls entry names CLOCK_STOP_KEY (false: not named, or a controls file that cannot be read). extract_from_tarball keeps the tail of the source's log for exactly these."""
+    path = CONTROLS if controls is None else controls
+    named = {}
+    if path.is_file():
+        try:
+            named = {c["child_id"]: c.get(CLOCK_STOP_KEY) is True for c in json.loads(path.read_text())["children"]}
+        except (ValueError, KeyError, TypeError):
+            named = {}
+    return {c: named.get(c, False) for c in children}
+
+
 def extract_from_tarball(tarball: Path, children: list[str], dest: Path, controls: Path | None = None) -> dict:
     """Extract, for each child, runs/<source>/{constant,system} and every time directory that holds a `w`
     (the full writes; frames are not extracted) from a case-after-run-*.tar.gz into dest/<child>/, where <source> is the
@@ -1006,7 +1097,9 @@ def extract_from_tarball(tarball: Path, children: list[str], dest: Path, control
                         dst.write(chunk)
             wanted += len(outs)
     # S34 section 5: the release of each source state, from the writing session's own log (a state written by S34 has S34_LOG_MARKER on its FCT lines). Read by streaming, never extracted (92 MB).
-    releases, provenance = {}, {}
+    releases, provenance, stops = {}, {}, {}
+    clock_on = clock_stop_children(children, controls)
+    clock_src = {source_of[c] for c, on in clock_on.items() if on}      # the sources whose log's tail the clock-stop rule reads
     with tarfile.open(tarball, "r:*") as tf:
         for m in tf:
             hit = re.match(r"^[^/]+/runs/([^/]+)/(log\.phaseClotAxisymmetricFluid|restart\.json)$", m.name)
@@ -1017,17 +1110,25 @@ def extract_from_tarball(tarball: Path, children: list[str], dest: Path, control
                     provenance[hit.group(1)] = fh.read()
                 continue
             with tf.extractfile(m) as fh:
-                found, n = scan_release(fh)
+                if hit.group(1) in clock_src:
+                    found, n, tail = scan_release_and_tail(fh)
+                    stops[hit.group(1)] = clock_stop_evidence(tail)
+                else:
+                    found, n = scan_release(fh)
             releases[hit.group(1)] = {"log": hit.group(2), "s34_marker": found, "markers": [m_.decode() for m_ in S34_LOG_MARKERS], "bytes_scanned": n}
     for child in children:
         if source_of[child] in releases:
             (dest / child / STATE_RELEASE_FILE).write_text(json.dumps(releases[source_of[child]], indent=1) + "\n")
         if source_of[child] in provenance:
             (dest / child / PROVENANCE_FILE).write_bytes(provenance[source_of[child]])
+        if clock_on[child] and source_of[child] in stops:
+            (dest / child / CLOCK_STOP_FILE).write_text(json.dumps(stops[source_of[child]], indent=1) + "\n")
     rec = {"tarball": str(tarball), "children": {c: sorted(s, key=float) for c, s in full.items()},
            "members_extracted": wanted}
     if releases:
         rec["state_release"] = {c: releases[source_of[c]]["s34_marker"] for c in children if source_of[c] in releases}
+    if stops:
+        rec["clock_stop"] = {c: stops[source_of[c]] for c in children if clock_on[c] and source_of[c] in stops}
     if any(source_of[c] != c for c in children):
         rec["restart_sources"] = {c: source_of[c] for c in children if source_of[c] != c}
     return rec

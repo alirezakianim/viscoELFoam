@@ -839,7 +839,7 @@ def guards_can_fail(tmp: Path) -> None:
         ("the step_halved top-level mask", 'cand = [(off, line) for off, line in _top_level_lines(text)', 'cand = [(off, line) for off, line in _all_lines(text)'),
         ("the step_halved masking", "        ta = ta[:ea[0]] + KIND_FREE_VALUE + ta[ea[1]:]\n", "        pass\n"),
         ("the step_halved key list (widened to writeInterval)", '"system/controlDict": ("maxCo", "maxDeltaT")', '"system/controlDict": ("maxCo", "maxDeltaT", "deltaT")'),
-        ("the step_halved inert-kind refusal", "if kind is not None and not any(any(a != b for a, b in v.values()) for v in declared.values()):", "if False:"),
+        ("the step_halved inert-kind refusal", "if kind is not None and not clock_stop and not any(any(a != b for a, b in v.values()) for v in declared.values()):", "if False:"),
         ("the step_halved kind check", "if kind is not None and (kind not in RESTART_KINDS or src == case or (type(want_index) is not int and kind != \"continuation\")):", "if False:"),
     )
     for what, old, new in edits:
@@ -1398,6 +1398,139 @@ def continuation_mutants(tmp: Path) -> None:
             raise AssertionError(f"the continuation cases still passed without {what}")
 
 
+# BATCH 105 W86_CAX (design research/designs/2026-12-02-case-b105-w86-followups.md sec. 4 items 1-2 and 4): a continuation of a source that stopped on its WALL CLOCK. The fixture's log has the shape of the end of run 20261202-044825's
+# (log lines 235269-235272: `stopAtClockTime(timeIndex=1951): stopping now after writing`, the Courant and deltaT lines, then ONE step `Time = 0.04350573652s`, which is the write the stop made).
+CS_STOP, CS_INDEX = "0.04350573652", 1952
+
+
+def cs_log(*, stop_line: bool = True, steps_after: int = 1, last: str = CS_STOP, filler: int = 0, stop_text: str = "stopAtClockTime(timeIndex=1951): stopping now after writing") -> str:
+    """The end of a clock-stopped log; `filler` bytes of step rows before it (a real log is 61 MB, the driver reads its last MiB); steps_after Time rows follow the stop line, the last at `last`."""
+    rows = "".join(f"Time = {t}s\nPHASE_CLOT_DT step={k} time={t}\n\n" for k, t in ((1950, "0.04349882374"), (1951, "0.04350228013")))
+    after = "".join(f"Courant Number mean: 0.0152078 max: 0.4967705\ndeltaT = 3.4563879715847519e-06\nTime = {t}s\nPHASE_CLOT_DT step={1952 + k} time={t}\n\n" for k, t in enumerate(([f"0.0435{k}" for k in range(steps_after - 1)] + [last]) if steps_after else []))
+    return ("PHASE_CLOT_S34_CONFIG damageThresholdStretch=1.5 damageThresholdLaw=valanisLandelTrilinear\n" + ("PHASE_CLOT_DT step=0 time=0 pad\n" * (filler // 33)) + rows
+            + (stop_text + "\n" if stop_line else "") + after + "ExecutionTime = 34498.018706 s  ClockTime = 35024 s\n\nEnd\n")
+
+
+CS_CHILD = {"child_id": "SYN_CX", "restart_kind": "continuation", "restart_source_clock_stop": True, "write_plan": {"start_time_s": float(CS_STOP)}}
+
+
+def cs_pair(tmp: Path, label: str, *, log: str | None = None, child: dict | None = None, full=((CS_STOP, CS_INDEX),), case_control: str | None = None, evidence_file: bool = False):
+    """(the regenerated case, the source): the source's dictionaries ARE the case's (the continuation finishes its source's own horizon), its full writes `full`, its log `log` (or clock_stop.json + state_release.json when evidence_file)."""
+    root = tmp / f"cs_{len(list(tmp.iterdir()))}_{label}"
+    root.mkdir()
+    control = cont_control("0.04845", "0.0242", CONT_CASE_WINDOWS)
+    case, src = make_case(root / "a", control=case_control or control), make_case(root / "b", control=control)
+    for name, idx in full:
+        make_full(src, name, idx)
+    text = cs_log() if log is None else log
+    if evidence_file:
+        (src / "log.phaseClotAxisymmetricFluid").unlink()
+        mod = load(DRIVER, "restart_driver_cs_evidence")
+        (src / "clock_stop.json").write_text(json.dumps(mod.clock_stop_evidence(text.encode())))
+        (src / "state_release.json").write_text(json.dumps({"log": "log.phaseClotAxisymmetricFluid", "s34_marker": True, "markers": [], "bytes_scanned": 0}))
+    else:
+        (src / "log.phaseClotAxisymmetricFluid").write_text(text)
+    if child is not False:
+        (case / "child.json").write_text(json.dumps(CS_CHILD if child is None else child))
+    return case, src
+
+
+def clock_stop_cases(mod, tmp: Path) -> None:
+    case, src = cs_pair(tmp, "ok")
+    rec = s34_expect(mod, "clock stop, the stop write on the log's own evidence", None, "", case, src)
+    assert rec["chosen"] == CS_STOP and rec["chosen_index"] == CS_INDEX and rec["restart_kind"] == "continuation", rec
+    assert rec["clock_stop"] == {"stop_line": True, "steps_after_stop": 1, "last_time": float(CS_STOP), "tail_bytes": rec["clock_stop"]["tail_bytes"]}, rec["clock_stop"]
+    assert {k: v for k, v in rec["declared_differences"]["system/controlDict"].items() if k in ("endTime", "writeInterval")} == {"endTime": ["0.04845", "0.04845"], "writeInterval": ["0.0242", "0.0242"]}, "the child finishes its source's own horizon: nothing is declared different"
+    print(f"  clock stop: accepted from {rec['chosen']} (index {rec['chosen_index']}): the log's stop line, one step after it at {CS_STOP}, nothing later, the write the child is priced from; no dictionary differs")
+    case, src = cs_pair(tmp, "file", evidence_file=True)
+    s34_expect(mod, "clock stop, the evidence read from the extraction's clock_stop.json", None, "", case, src)
+    case, src = cs_pair(tmp, "filler", log=cs_log(filler=3 << 20))
+    rec = s34_expect(mod, "clock stop, a log of 3 MiB (only its last MiB is read)", None, "", case, src)
+    assert rec["clock_stop"]["tail_bytes"] <= mod.CLOCK_STOP_TAIL_BYTES, rec["clock_stop"]
+    # the negatives: each fires for its own words
+    case, src = cs_pair(tmp, "nokey", child={"child_id": "SYN_CX", "restart_kind": "continuation"})
+    s34_expect(mod, "continuation WITHOUT the key: a stop write is not a scheduled write", 4, "not the source session's last scheduled write", case, src)
+    case, src = cs_pair(tmp, "nostop", log=cs_log(stop_line=False, steps_after=0))
+    s34_expect(mod, "the key on a source whose log has no stopAtClockTime line", 4, "no `stopAtClockTime(...): stopping now after writing` line", case, src)
+    case, src = cs_pair(tmp, "notstop", log=cs_log(stop_text="stopAtClockTime(timeIndex=1951): wall clock limit armed, not stopping"))
+    s34_expect(mod, "the key on a log whose stopAtClockTime line is not 'stopping now after writing' (a line that begins like the stop is not the stop)", 4, "no `stopAtClockTime(...): stopping now after writing` line", case, src)
+    case, src = cs_pair(tmp, "stoptail", log=cs_log(stop_text="stopAtClockTime(timeIndex=1951): stopping now after writing nothing"))
+    s34_expect(mod, "the key on a stop line with text after 'writing' (the line is matched whole)", 4, "no `stopAtClockTime(...): stopping now after writing` line", case, src)
+    case, src = cs_pair(tmp, "twosteps", log=cs_log(steps_after=2))
+    s34_expect(mod, "the key on a log with two steps after the stop line", 4, "2 steps after its stopAtClockTime line", case, src)
+    case, src = cs_pair(tmp, "notlast", full=(("0.0242", 957),))
+    s34_expect(mod, "the key on a write that is not the log's last step (the stop write is absent)", 4, "not the log's last step", case, src)
+    case, src = cs_pair(tmp, "later", full=((CS_STOP, CS_INDEX), ("0.0484", 2300)))
+    s34_expect(mod, "the key with a LATER full write present, the stop write pinned by its index", 4, "a later full write exists", case, src, index=CS_INDEX)
+    case, src = cs_pair(tmp, "notkind", child={"child_id": "SYN_CX", "restart_source_clock_stop": True, "write_plan": {"start_time_s": float(CS_STOP)}})
+    s34_expect(mod, "the key on a child that is not a continuation", 4, "silently inert", case, src)
+    case, src = cs_pair(tmp, "movie", case_control=cont_control("0.04845", "0.0242", CONT_CASE_WINDOWS, extra_obj=" thetaNetRef"))
+    s34_expect(mod, "the key on a source whose movie set differs (a field the source did not write)", 3, "differ beyond their windows", case, src)
+    case, src = cs_pair(tmp, "priced", child={**CS_CHILD, "write_plan": {"start_time_s": 0.0242}})
+    s34_expect(mod, "the key on a write other than the one the child is priced from", 4, "not the write the child is priced from", case, src)
+    case, src = cs_pair(tmp, "noevidence")
+    (src / "log.phaseClotAxisymmetricFluid").unlink()
+    s34_expect(mod, "the key on a source carrying neither the log nor clock_stop.json", 4, "carries neither", case, src)
+    print("  clock stop: the key without the stop line, with two steps after it, on a write that is not the log's last, with a later full write, on a non-continuation, on a source with another movie set, on a write other than the priced one, and with no evidence is each refused for its own words")
+
+
+def clock_stop_extract(driver, tmp: Path) -> None:
+    """extract_from_tarball keeps the last MiB of a source's log for a child that names the key, and only for it: the record next to the extracted child is clock_stop_evidence of that tail, and restart() accepts from it."""
+    root = tmp / "cs_extract"
+    root.mkdir()
+    src = make_case(root / "src", control=cont_control("0.04845", "0.0242", CONT_CASE_WINDOWS))
+    make_full(src, CS_STOP, CS_INDEX)
+    (src / "log.phaseClotAxisymmetricFluid").write_text(cs_log(filler=2 << 20))
+    shutil.copytree(src, root / "tar" / "case-after-run-X" / "runs" / "SRC", dirs_exist_ok=True)
+    tar = root / "case-after-run.tar.gz"
+    with tarfile.open(tar, "w:gz") as tf:
+        tf.add(root / "tar" / "case-after-run-X", arcname="case-after-run-X")
+    controls = root / "controls.json"
+    controls.write_text(json.dumps({"children": [{"child_id": "SRC"}, {"child_id": "CX", "restart_source_child": "SRC", "restart_kind": "continuation", "restart_source_clock_stop": True},
+                                                 {"child_id": "CY", "restart_source_child": "SRC", "restart_kind": "continuation"}]}))
+    rec = driver.extract_from_tarball(tar, ["CX", "CY"], root / "dest", controls)
+    ev = json.loads((root / "dest" / "CX" / driver.CLOCK_STOP_FILE).read_text())
+    assert ev["stop_line"] is True and ev["steps_after_stop"] == 1 and ev["last_time"] == float(CS_STOP) and not (root / "dest" / "CY" / driver.CLOCK_STOP_FILE).exists(), (ev, rec.get("clock_stop"))
+    assert (root / "dest" / "CX" / "state_release.json").is_file() and sorted(rec["clock_stop"]) == ["CX"], rec
+    case = make_case(root / "case", control=cont_control("0.04845", "0.0242", CONT_CASE_WINDOWS))
+    (case / "child.json").write_text(json.dumps(CS_CHILD))
+    out = s34_expect(driver, "clock stop, extracted from a tarball whose log is 2 MiB", None, "", case, root / "dest" / "CX")
+    assert out["chosen"] == CS_STOP, out
+    print(f"  clock stop: extract_from_tarball wrote {driver.CLOCK_STOP_FILE} for the child that names the key only ({ev}); restart() accepted from it")
+
+
+def clock_stop_mutants(tmp: Path) -> None:
+    """Each clock-stop rule deleted in a scratch copy of the driver: clock_stop_cases (or the extraction test) must then FAIL."""
+    text = DRIVER.read_text()
+    edits = (("the stop-line rule", '    if not ev["stop_line"]:', "    if False:"),
+             ("the one-step rule", '    if ev["steps_after_stop"] != 1 or ev["last_time"] is None:', "    if False:"),
+             ("the log's-last-step rule", '    if not math.isclose(float(chosen.name), ev["last_time"], rel_tol=CONTINUATION_TIME_RTOL, abs_tol=0.0):', "    if False:"),
+             ("the later-write rule", "    if later:\n", "    if False:\n"),
+             ("the priced-write rule", "    if not isinstance(start_time, (int, float)) or isinstance(start_time, bool) or not math.isclose(", "    if False and not math.isclose("),
+             ("the no-evidence rule", "    if ev is None:\n", "    if False:\n"),
+             ("the inert-key rule", "    if clock_stop is not None and (clock_stop is not True or kind != \"continuation\" or src == case):", "    if False:"),
+             ("the switch to the stop-write rule", "    if kind == \"continuation\" and clock_stop:\n", "    if False:\n"),
+             ("the exemption from the inert-kind rule", "        if kind is not None and not clock_stop and not any(", "        if kind is not None and not any("),
+             ("the stop line's wording (only its first word matched)", 'rb"(?m)^stopAtClockTime\\(timeIndex=\\d+\\): stopping now after writing[ \\t]*\\r?$"', 'rb"(?m)^stopAtClockTime"'),
+             ("the stop line's end (anything may follow 'writing')", ' stopping now after writing[ \\t]*\\r?$")', ' stopping now after writing")'),
+             ("the tail kept at extraction", "                if hit.group(1) in clock_src:\n", "                if False:\n"))
+    for what, old, new in edits:
+        assert text.count(old) == 1, f"the clock-stop rule text for {what} moved: {old!r}"
+        name = what.replace(" ", "_").replace("-", "_").replace("'", "")
+        scratch = tmp / f"driver_cs_no_{name}.py"
+        scratch.write_text(text.replace(old, new))
+        mod = load(scratch, f"restart_driver_cs_no_{name}")
+        root = tmp / f"mcs_{name}"
+        root.mkdir()
+        try:
+            clock_stop_cases(mod, root)
+            clock_stop_extract(mod, root)
+        except (AssertionError, mod.RestartError, KeyError, FileNotFoundError, TypeError) as failure:
+            print(f"  can fail: without {what}, the clock-stop cases fail: {str(failure)[:110]!r}")
+        else:
+            raise AssertionError(f"the clock-stop cases still passed without {what}")
+
+
 def stage_restart_s34(tmp: Path) -> None:
     """The runner's stage_restart (the session's start, minute 3) applies S34 section 5 per child before Allrun does (verification 14 B6): a source whose release is pre-S34 or cannot be decided from what it carries is refused unless the child's
     restart_kind is fixed_dt. Run through the runner's own function and SYNTHETIC controls by role (SYN_FD is a fixed_dt child restarting SYN_BASE; SYN_BASE has no kind; SYN_RD is a fixed_dt reader declaring s34). Each negative asserts its own words; the guard is then deleted in a scratch copy of the runner."""
@@ -1527,6 +1660,10 @@ def main() -> int:
         print("restart_kind continuation (S41 W86_S41C): the end write, the run control and the write windows it frees:")
         continuation_cases(driver, tmp)
         continuation_mutants(tmp)
+        print("restart_kind continuation of a source that stopped on its wall clock (BATCH 105, W86_CAX): the stop write on the log's own evidence:")
+        clock_stop_cases(driver, tmp)
+        clock_stop_extract(driver, tmp)
+        clock_stop_mutants(tmp)
         print("the runner's stage_restart applies the same rule at the session's start:")
         stage_restart_s34(tmp)
         print("the guards can fail:")

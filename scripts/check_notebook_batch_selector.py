@@ -76,23 +76,23 @@ ONE_SESSION: dict = {}          # batches that are ONE session by decision: none
 # 1-core runtime batches with a decided session list (CONCURRENCY 1, ONE solver thread, NO MKL_CBWR pin; design 2026-10-10-S25 section 12.1): the children of each launch IN THE ORDER THEY RUN (the generator's matrix order;
 # dry_run launch_filters_generate asserts the built order). BATCH 93: ONE cold launch of the steady child. BATCH 98: ONE launch of three children one after the other (S40_REF_A, S40_REF_B, S40_NEW; each a seeded cold start, no restart); the children are the controls' series y_mca lt children that carry a stop_after_step.
 ONE_CORE_SESSIONS = {93: {1: ("AX_STEADY",)},
-                     104: {1: ("W86_TK44",), 2: ("W86_CA",)}}      # BATCH 104 (design 2026-12-01-modulus-rule-for-the-tension-side-law.md sec. 6): W86_TK44 (launch 1) and W86_CA (launch 2), each a seeded cold start in its own session (BATCH 103, W86_FS, retired 2026-12-01; BATCH 102, W86_DT, retired 2026-12-01; BATCH 101, W86_TK and W86_LC, retired 2026-11-30)
+                     105: {1: ("W86_CA_DC",), 2: ("W86_M22",), 3: ("W86_CAX",), 4: ("W86_BM",), 5: ("W86_BM21",)}}      # BATCH 105 (design 2026-12-02-case-b105-w86-followups.md secs. 2, 9 and 10): W86_CA_DC (launch 1), W86_M22 (launch 2), W86_BM (launch 4) and W86_BM21 (launch 5), each a seeded cold start in its own session; W86_CAX (launch 3), the continuation of W86_CA's clock-stop write (a restart: PROBE_LAUNCHES), in its own session (BATCH 104, W86_CA's, is retired; W86_CA stays in the controls as the restart source)
 SESSION_SHARERS: dict = {}      # children that must run in the same cold launch: none live
 ONE_CORE_ONE_SESSION = ()       # 1-core batches that are one session with no LAUNCHES entry: none live
-ONE_CORE_LIBRARY_LAUNCHES = {93: {1: []}, 104: {1: [], 2: []}}      # BATCH 104: no reference library is built for its launch (the S37REF constants stay in the notebook as a mechanism)
+ONE_CORE_LIBRARY_LAUNCHES = {93: {1: []}, 105: {1: [], 2: [], 3: [], 4: [], 5: []}}      # BATCH 105: no reference library is built for its launch (the S37REF constants stay in the notebook as a mechanism)
 RESTART_LAUNCHES: dict = {}     # launches that ARE a restart of an earlier launch's child: none live (the notebook has no such table)
-RETIRED_LAUNCHES: dict = {}     # launch numbers that left a batch and are never reused: none live (BATCH 99, whose launches 1-4 all returned, is retired whole)
-# PROBE_LAUNCHES: the launches that are a RESTART PROBE (a tarball restart of ANOTHER run's write for a fixed number of steps): none live (BATCH 96, the last, is retired). The notebook has no such table; a table it gains is refused.
-PROBE_LAUNCHES: dict = {}      # none live (BATCH 100, whose launch 2 continued W86_H, is retired); the notebook has no such table, a table it gains is refused
+RETIRED_LAUNCHES: dict = {}     # launch numbers that left a batch (or are RESERVED) and are never reused: none (BATCH 105's launch 3, reserved for the continuation of W86_CA, is built: W86_CAX)
+# PROBE_LAUNCHES: the launches that RESTART another run's write from a tarball (RESTART_FROM required, naming the run of PROBE_RUNS; SEED_FROM refused): BATCH 105 launch 3, W86_CAX, the continuation of W86_CA's clock-stop write. The notebook's table must equal this one; a table it gains or loses is refused.
+PROBE_LAUNCHES: dict = {105: (3,)}      # BATCH 105 launch 3 (W86_CAX; BATCH 100's launch 2, W86_HC, and BATCH 96 are retired)
 # STAGED batches: built into BATCHES but NOT selectable as the default (a package built from this notebook must not start them). None now (batch 81 retired). The notebook's STAGED_BATCHES must be this tuple.
 STAGED = ()
 RESTART_OPTIONAL: dict = {}         # chain launches (run once per session; session 1 is the seeded start, a later session restarts): none live (BATCH 98 is a cold start, a restart is refused)
-SEED_LAUNCHES = {104: (1, 2)}          # seeded cold starts (SEED_FROM = the old gate tarball): BATCH 104 launches 1 (W86_TK44) and 2 (W86_CA); launch_plan refuses a SEED_FROM for every other launch
+SEED_LAUNCHES = {105: (1, 2, 4, 5)}          # seeded cold starts (SEED_FROM = the old gate tarball): BATCH 105 launches 1 (W86_CA_DC), 2 (W86_M22), 4 (W86_BM) and 5 (W86_BM21); launch_plan refuses a SEED_FROM for every other launch
 AX_BATCH = 93          # the round vessel's geometry gate, release 1: ONE cold launch of the controls' ax_ret children (the steady child only), derived from the controls (check_ax_batch)
 S40_GATE_BATCH = None   # BATCH 98 retired 2026-11-27 (S41 build); check_s40_gate returns at once (was 98)   # the S40 digit gate G40-6: ONE launch, three children one after the other (the series y_mca lt children with a stop_after_step), derived from the controls (check_s40_gate)
 RESTART_ASSEMBLY = "(['--restart-from', RESTART_FROM] if RESTART_FROM else [])"      # how the notebook appends the flag after launch_plan; the restarted builds below mirror it
-FAKE_RESTART = "/content/drive/MyDrive/launch1/20261125-000000-am2020-main-case/case-after-run-FAKE.tar.gz"      # a previous session's tarball (a restart; BATCH 98 must refuse it)
-FAKE_SEED = "/content/drive/MyDrive/launch1/case-after-run-FAKE-GATE.tar.gz"      # Y_MM: the tarball of the session that ran MM_GATE, the seeded start of MM_LT (--seed-from)
+FAKE_RESTART = "/content/drive/MyDrive/launch1/20261202-044825-am2020-main-case/case-after-run-FAKE.tar.gz"      # a previous session's tarball (a restart; a cold launch must refuse it); it names the run of BATCH 105 launch 3's PROBE_RUNS row (20261202-044825, W86_CA), as launch_plan requires of a probe launch
+FAKE_SEED = "/content/drive/MyDrive/launch1/20261112-121136-am2020-main-case/case-after-run-FAKE-GATE.tar.gz"      # a seeded start's --seed-from: the OLD gate tarball, whose run id (20261112-121136) BATCH 105's launch_plan requires in the path
 FAKE_SOLVER = "/content/openfoam-blood-ref/user-applications/phaseClotAxisymmetricFluid"
 FAKE_BASE = ["--package", "/content/package.zip", "--repo-digest", "0" * 64]
 
@@ -574,7 +574,7 @@ def check_one_core(cell: str, controls: Path = CONTROLS, concurrency: int = 1) -
         batches = {b: (child, 7.5, "S25 synthetic 1-core entry")}
         lines: list = []
         try:
-            first = min(ONE_CORE_SESSIONS.get(b, {1: ()}))      # the batch's first LIVE launch (BATCH 104: 1)
+            first = min(ONE_CORE_SESSIONS.get(b, {1: ()}))      # the batch's first LIVE launch (BATCH 105: 1)
             probe1 = first in PROBE_LAUNCHES.get(b, ())      # S32 (BATCH 90): the first launch is a restart probe, refused without its RESTART_FROM
             seed1 = first in SEED_LAUNCHES.get(b, ())      # BATCH 98: the first launch is a SEEDED cold start (the OLD gate tarball), refused without its SEED_FROM
             chain = {b: {first: (child, 7.5), first + 1: (child, 7.5)}} if b in RESTART_OPTIONAL or probe1 or seed1 else {}      # a chain or seeded batch is refused without its LAUNCHES entry
@@ -644,15 +644,15 @@ def _one_core(cell: str, drop: int | None = None, add: int | None = None) -> str
     return _set_literal(cell, "ONE_CORE_BATCHES", repr(tuple(sorted((set(t) - {drop}) | ({add} if add is not None else set())))))
 
 
-def negatives(cell: str, controls: Path = CONTROLS, selected: int = 104) -> list:
+def negatives(cell: str, controls: Path = CONTROLS, selected: int = 105) -> list:
     """Each defect, applied to a copy of the notebook cell or to a launch's argv, must be REFUSED for its stated reason. Returns (label, the refusal) per case; raises AssertionError if one is accepted or
-    refused for another reason. Since the active-set retirement (2026-11-25) the live batches are 104 (the modulus-rule pair, since 2026-12-01; 103, the S44 baseline child; 102, the S43 regression child; 101, the S42 production pair; 100, the half-tolerance W86, 99, S41, and 98, the S40 digit gate, before) and 93 (the held round-vessel gate): every case here is aimed at one of them or at a mechanism
+    refused for another reason. Since the active-set retirement (2026-11-25) the live batches are 105 (the follow-ups of the modulus pair, since 2026-12-02; 104, the modulus-rule pair; 103, the S44 baseline child; 102, the S43 regression child; 101, the S42 production pair; 100, the half-tolerance W86, 99, S41, and 98, the S40 digit gate, before) and 93 (the held round-vessel gate): every case here is aimed at one of them or at a mechanism
     they use; the cases that were aimed at a retired batch are in the release zip that last held this file (release 93bfa33a, packages/archive_AM2020_main_case_93bfa33a.zip once the next release archives it)."""
     base = check_launches(cell, controls, selected)
     newest = _live_literal(cell, "BATCH")[1]   # the default BATCH: the newest entry that is not staged
-    seed1 = next(r for r in base if r["batch"] == 104 and r["launch"] == 1)
+    seed1 = next(r for r in base if r["batch"] == 105 and r["launch"] == 1)
     if "--seed-from" not in seed1["argv"] or "--restart-from" in seed1["argv"] or any(f.endswith("-solver") for f in seed1["argv"]):
-        raise AssertionError("the notebook as it stands must seed BATCH 104 launch 1 (W86_TK44: --seed-from, no --restart-from) on the live build: no reference library flag")
+        raise AssertionError("the notebook as it stands must seed BATCH 105 launch 1 (W86_CA_DC: --seed-from, no --restart-from) on the live build: no reference library flag")
     arc_b = json.loads(ARCHIVE.read_text())["batches"]
     retired_no = max(int(k) for k, v in arc_b.items() if v["children"])      # a retired batch with children, to put back
     retired_child = arc_b[str(retired_no)]["children"][0]
@@ -673,20 +673,31 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 104) -> list
         ("BATCH 93 loses its CONCURRENCY 1 forcing (the 1-core check)", lambda: check_one_core(_concurrency(cell, 93, None), controls), "must force every 1-core batch"),
         ("BATCH 93 launch 1 run with a RESTART_FROM (a restart would skip the mesh gate)", lambda: fn_launch80(cell, 1, controls, restart_from=FAKE_RESTART, batch=93), "must be empty"),
         ("BATCH 93 with a SEED_FROM (nothing reads it)", lambda: fn_launch80(cell, 1, controls, batch=93, seed_from=FAKE_SEED), "SEED_FROM is read only by a SEEDED launch"),
-        # BATCH 104 launch 1 (W86_TK44), a SEEDED cold start; no reference library
-        ("the notebook's SEED_LAUNCHES loses W86_TK44 and W86_CA (a seeded start the selector holds)", lambda: check_launches(
-            _replace_all(cell, "SEED_LAUNCHES = {104: (1, 2)}", "SEED_LAUNCHES = {}", 1), controls, selected), "SEED_LAUNCHES"),
-        ("the notebook gains a RESTART_OPTIONAL chain the selector does not know (a restart of W86_TK44 nothing checks)", lambda: check_launches(
-            mutate(cell, r"^SEED_LAUNCHES = ", "RESTART_OPTIONAL = {104: (3,)}\nSEED_LAUNCHES = "), controls, selected), "RESTART_OPTIONAL"),
-        ("the notebook gains a PROBE_LAUNCHES table (a restart probe the selector does not hold)", lambda: check_launches(
-            mutate(cell, r"^SEED_LAUNCHES = ", "PROBE_LAUNCHES = {104: (3,)}\nSEED_LAUNCHES = "), controls, selected), "PROBE_LAUNCHES"),
-        ("BATCH 104 launch 1 (W86_TK44) with SEED_FROM empty (it would run from no seed)", lambda: fn_launch80(cell, 1, controls, batch=104, seed_from=""), "SEEDED COLD start"),
-        ("BATCH 104 launch 1 (W86_TK44) with a RESTART_FROM set (a restart is not a cold start)", lambda: fn_launch80(cell, 1, controls, batch=104, seed_from=FAKE_SEED, restart_from=FAKE_RESTART), "SEEDED COLD start"),
+        # BATCH 105 launches 1 (W86_CA_DC), 2 (W86_M22), 4 (W86_BM) and 5 (W86_BM21), SEEDED cold starts; no reference library; launch 3 is reserved
+        ("the notebook's SEED_LAUNCHES loses W86_CA_DC, W86_M22 and W86_BM (a seeded start the selector holds)", lambda: check_launches(
+            _replace_all(cell, "SEED_LAUNCHES = {105: (1, 2, 4, 5)}", "SEED_LAUNCHES = {}", 1), controls, selected), "SEED_LAUNCHES"),
+        ("the notebook gains a RESTART_OPTIONAL chain the selector does not know (a restart of W86_CA_DC nothing checks)", lambda: check_launches(
+            mutate(cell, r"^SEED_LAUNCHES = ", "RESTART_OPTIONAL = {105: (3,)}\nSEED_LAUNCHES = "), controls, selected), "RESTART_OPTIONAL"),
+        ("the notebook's PROBE_LAUNCHES gains launch 1 (a cold start that would be refused its seed and given a restart the selector does not hold)", lambda: check_launches(
+            _replace_all(cell, "PROBE_LAUNCHES = {105: (3,)}", "PROBE_LAUNCHES = {105: (1, 3)}", 1), controls, selected), "PROBE_LAUNCHES"),
+        ("the notebook's PROBE_LAUNCHES loses launch 3 (the continuation would run cold)", lambda: check_launches(
+            _replace_all(cell, "PROBE_LAUNCHES = {105: (3,)}", "PROBE_LAUNCHES = {}", 1), controls, selected), "PROBE_LAUNCHES"),
+        ("BATCH 105 launch 3 (W86_CAX) with RESTART_FROM empty (it would run cold from no state)", lambda: fn_launch80(cell, 3, controls, batch=105), "is the CONTINUATION"),
+        ("BATCH 105 launch 3 (W86_CAX) with a RESTART_FROM that names another run", lambda: fn_launch80(cell, 3, controls, batch=105, restart_from=FAKE_RESTART.replace("20261202-044825", "20261125-000000")), "is the CONTINUATION"),
+        ("BATCH 105 launch 3 (W86_CAX) with a SEED_FROM (the state is the source's, not the gate's)", lambda: fn_launch80(cell, 3, controls, batch=105, restart_from=FAKE_RESTART, seed_from=FAKE_SEED), "SEED_FROM is read only by a SEEDED launch"),
+        ("BATCH 105 launch 1 (W86_CA_DC) with SEED_FROM empty (it would run from no seed)", lambda: fn_launch80(cell, 1, controls, batch=105, seed_from=""), "SEEDED COLD start"),
+        ("BATCH 105 launch 1 (W86_CA_DC) with a RESTART_FROM set (a restart is not a cold start)", lambda: fn_launch80(cell, 1, controls, batch=105, seed_from=FAKE_SEED, restart_from=FAKE_RESTART), "SEEDED COLD start"),
+        ("BATCH 105 launch 1 (W86_CA_DC) with a SEED_FROM that names another run (W86_CA's after-run tarball, not the old gate's)", lambda: fn_launch80(cell, 1, controls, batch=105, seed_from=FAKE_RESTART), "SEEDED COLD start"),
+        ("BATCH 105 launch 2 (W86_M22) with a SEED_FROM that names another run", lambda: fn_launch80(cell, 2, controls, batch=105, seed_from=FAKE_SEED.replace("20261112-121136", "20261125-000000")), "SEEDED COLD start"),
+        ("BATCH 105 launch 4 (W86_BM) with a SEED_FROM that names another run", lambda: fn_launch80(cell, 4, controls, batch=105, seed_from=FAKE_SEED.replace("20261112-121136", "20261125-000000")), "SEEDED COLD start"),
+        ("BATCH 105 launch 5 (W86_BM21) with a SEED_FROM that names another run", lambda: fn_launch80(cell, 5, controls, batch=105, seed_from=FAKE_SEED.replace("20261112-121136", "20261125-000000")), "SEEDED COLD start"),
+        ("BATCH 105 launch 5 (W86_BM21) with SEED_FROM empty (it would run from no seed)", lambda: fn_launch80(cell, 5, controls, batch=105, seed_from=""), "SEEDED COLD start"),
+        ("BATCH 105 launch 5 (W86_BM21) with a RESTART_FROM set (a restart is not a cold start)", lambda: fn_launch80(cell, 5, controls, batch=105, seed_from=FAKE_SEED, restart_from=FAKE_RESTART), "SEEDED COLD start"),
         ("BATCH 99 (S41, returned and retired whole)", lambda: fn_launch80(cell, 3, controls, batch=99, restart_from=FAKE_RESTART), "is RETIRED"),
-        ("BATCH 104 launch 1 starts passing a reference library (no child of BATCH 104 names one: it would be built for nothing)", lambda: check_launches(
-            _replace_all(cell, "REFERENCE_LIBRARY_BY_LAUNCH = {}", "REFERENCE_LIBRARY_BY_LAUNCH = {(104, 1): True}", 1), controls, selected), "REFERENCE_LIBRARY_BY_LAUNCH"),
-        ("BATCH 104 launch 1 priced at other than the child's wall budget", lambda: check_launches(
-            _replace_all(cell, '1: ("W86_TK44", 9.72)', '1: ("W86_TK44", 3.0)', 1), controls, selected), "is not the child's wall budget"),
+        ("BATCH 105 launch 1 starts passing a reference library (no child of BATCH 105 names one: it would be built for nothing)", lambda: check_launches(
+            _replace_all(cell, "REFERENCE_LIBRARY_BY_LAUNCH = {}", "REFERENCE_LIBRARY_BY_LAUNCH = {(105, 1): True}", 1), controls, selected), "REFERENCE_LIBRARY_BY_LAUNCH"),
+        ("BATCH 105 launch 1 priced at other than the child's wall budget", lambda: check_launches(
+            _replace_all(cell, '1: ("W86_CA_DC", 9.72)', '1: ("W86_CA_DC", 3.0)', 1), controls, selected), "is not the child's wall budget"),
         ("BATCH 93 launch 2 (there is one)", lambda: fn_launch80(cell, 2, controls, batch=93), "has launches [1]"),
         ("BATCH 93 at CONCURRENCY 2 (the 1-core branch)", lambda: fn_launch80(cell, 1, controls, concurrency=2, batch=93), "CONCURRENCY must be 1"),
         ("BATCH 93 at CONCURRENCY 2 with 93 out of ONE_CORE_BATCHES (its own refusal)", lambda: fn_launch80(
@@ -764,11 +775,14 @@ def negatives(cell: str, controls: Path = CONTROLS, selected: int = 104) -> list
         ("a second EXPECTED_TAG pin (the release re-pin would find two, or reach the shipped arm's pin)", lambda: check_launches(
             mutate(cell, r"^S36REF_TAG = .*$", "S36REF_TAG = 'digest-432d150d213f'\nEXPECTED_TAG = 'digest-432d150d213f'"), controls, selected), "can reach it"),
         ("a launch names a child the controls do not define", lambda: check_launches(
-            cell, _controls_without(controls, "W86_TK44"), selected), "not child_ids in mainCaseControls.json"),
+            cell, _controls_without(controls, "W86_CA_DC"), selected), "not child_ids in mainCaseControls.json"),
         ("a launch the entry does not have", lambda: check_launches(
-            _replace_all(cell, '104: {1: ("W86_TK44", 9.72), 2: ("W86_CA", 9.72)}', '104: {1: ("W86_TK44", 9.72), 2: ("W86_CA", 9.72), 6: ("W86_CA", 0.5)}', 1), controls, selected), "are not 1.."),
-        ("a child is run twice (BATCH 104 with a launch 2 that repeats W86_TK44)", lambda: check_launches(
-            _replace_all(cell, '104: {1: ("W86_TK44", 9.72), 2: ("W86_CA", 9.72)}', '104: {1: ("W86_TK44", 9.72), 2: ("W86_TK44", 9.72)}', 1), controls, selected), "do not partition the batch"),
+            _replace_all(cell, '105: {1: ("W86_CA_DC", 9.72), 2: ("W86_M22", 9.72), 3: ("W86_CAX", 9.72), 4: ("W86_BM", 9.72), 5: ("W86_BM21", 9.72)}', '105: {1: ("W86_CA_DC", 9.72), 2: ("W86_M22", 9.72), 3: ("W86_CAX", 9.72), 4: ("W86_BM", 9.72), 5: ("W86_BM21", 9.72), 7: ("W86_M22", 0.5)}', 1), controls, selected), "are not 1.."),
+        ("a child is run twice (BATCH 105 with a launch 2 that repeats W86_CA_DC)", lambda: check_launches(
+            _replace_all(cell, '105: {1: ("W86_CA_DC", 9.72), 2: ("W86_M22", 9.72), 3: ("W86_CAX", 9.72), 4: ("W86_BM", 9.72), 5: ("W86_BM21", 9.72)}', '105: {1: ("W86_CA_DC", 9.72), 2: ("W86_CA_DC", 9.72), 3: ("W86_CAX", 9.72), 4: ("W86_BM", 9.72), 5: ("W86_BM21", 9.72)}', 1), controls, selected), "do not partition the batch"),
+        ("BATCH 105 launch 6 (there are five)", lambda: fn_launch80(cell, 6, controls, batch=105, seed_from=FAKE_SEED), "has launches [1, 2, 3, 4, 5]"),
+        ("BATCH 105 loses launch 3's LAUNCHES row (the number is built, it is no gap)", lambda: check_launches(
+            _replace_all(cell, '105: {1: ("W86_CA_DC", 9.72), 2: ("W86_M22", 9.72), 3: ("W86_CAX", 9.72), 4: ("W86_BM", 9.72), 5: ("W86_BM21", 9.72)}', '105: {1: ("W86_CA_DC", 9.72), 2: ("W86_M22", 9.72), 4: ("W86_BM", 9.72), 5: ("W86_BM21", 9.72)}', 1), controls, selected), "are not 1.."),
         ("the default launch is 2", lambda: check_launches(
             mutate(cell, r"^LAUNCH = 1$", "LAUNCH = 2"), controls, selected), "must be LAUNCH = 1"),
         ("the shipped notebook restarts", lambda: check_launches(

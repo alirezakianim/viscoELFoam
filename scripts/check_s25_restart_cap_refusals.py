@@ -262,8 +262,8 @@ def files():
 
 def cases_mut(f):
     j = json.loads(f["J"])
-    hit = [ch for ch in j["children"] if (ch.get("child_id") or ch.get("id")) == "W86_TK44"]      # the active W86 child (W86_S41 retired at the S41 revert; W86_TK / W86_LC at BATCH 102; W86_DT at BATCH 103)
-    assert len(hit) == 1, "no W86_TK44 child to plant the negative on"
+    hit = [ch for ch in j["children"] if ch.get("mm_role") == "lt" and "restart_source_child" not in ch and "time_scale" in ch][:1]      # an active cold-start clot child chosen by role, not a spelled id: a renamed or retired id cannot leave the negative planted on nothing
+    assert len(hit) == 1, "no active cold-start clot child that names time_scale to plant the negative on"
     hit[0].pop("time_scale")
     return {**f, "J": json.dumps(j)}
 

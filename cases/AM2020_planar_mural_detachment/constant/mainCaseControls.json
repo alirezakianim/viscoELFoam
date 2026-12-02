@@ -245,7 +245,7 @@
    "_the_request": "The stiffer clot and the realistic Y, 2026-11-12 (docket research/investigations/20261112-0025-case-y-mca-stiff/ CASE_SPEC.md and DECISIONS.md: 'Realistic Y only', '29.3 kPa', 'Off-centre tip').",
    "_design": "research/designs/2026-11-12-case-y-mca-stiff-clot.md rev. 3 (sections 2-5); everything it does not list is design 2026-11-09-case-y-mm-clot.md with its Amendments 2.1-3.3",
    "_docket": "research/investigations/20261112-0025-case-y-mca-stiff/ (case-engineer 05 = the mesh, the series and its children)",
-   "children": 4,
+   "children": 8,
    "core_shell": false,
    "growth": false,
    "adjust_time_step": true,
@@ -571,112 +571,6 @@
   },
   {
     "series": "y_mca",
-    "child_id": "W86_TK44",
-    "adhesive_strength_pa": 0.468,
-    "be_div_scheme": "Gauss upwind",
-    "bond_hold_dilation": 4,
-    "bond_hold_penalty": 10000000.0,
-    "clot_erosion_rate": 0.0,
-    "platelet_bind_rate": 5.04,
-    "platelet_diffusivity": 0.0,
-    "platelet_inlet_density_m3": 0.0,
-    "platelet_number_density_m3": 250000000000000.0,
-    "platelet_yield_m3": 4.6296e-17,
-    "release_support_limit": 0.5,
-    "residual_chi": 0.00022222,
-    "skeleton_dilute_drag_rate": 0.0,
-    "skeleton_volume_fraction": 0.45,
-    "platelet_adhesion_speed": 0.001209,
-    "network_pressure_weight": "networkPresence",
-    "network_damage_onset_stretch": 1.5,
-    "network_damage_stretch_scale": 1.0,
-    "network_critical_stretch": 1.8,
-    "network_release_time_s": 0.00033,
-    "final_relaxation_unity": true,
-    "n_correctors": 6,
-    "proj_site_log": "yes",
-    "platelet_transport_only": true,
-    "material_label_basis": "transportedLabel",
-    "k0p_m2": 1.3233024691358022e-17,
-    "momentum_pressure_coupling": "blockCoupled",
-    "network_viscosity": "kelvinVoigt",
-    "tau_v_s": 0.001474,
-    "time_scale": 0.6662239929172198,
-    "Gc_j_m2": 9.187645833333335e-05,
-    "v_p_m3": 4.6296e-17,
-    "clot_erosion_tau_pa": 0.12,
-    "skeleton_law": "valanisLandelTrilinear",
-    "G0_phys_pa": 36500.0,
-    "skeleton_law_coeffs": {
-      "E1_pa": 62.18324770146027,
-      "E2_pa": 37.13126112748116,
-      "D1": 0.188,
-      "D2": 0.261,
-      "kappa": 0.98,
-      "E2t_pa": 202.89150060032455,
-      "D1t": 0.0883,
-      "D2t": 0.3251
-    },
-    "elastic_courant_modulus": "tangent",
-    "elastic_courant": 0.5,
-    "be_accuracy_epsilon": 0.01,
-    "delta_t_s": 5e-06,
-    "max_delta_t_s": 5e-05,
-    "end_time_s": 0.04845,
-    "write_interval_s": 0.0242,
-    "wall_budget_h": 9.72,
-    "clot_override": {
-      "width_D0": 0.86,
-      "length_D0": 2.6666666666666665
-    },
-    "clot_length_phys_m": 0.008,
-    "mm_role": "lt",
-    "mm_seed_child": "MCA_GATE",
-    "write_schedule": {
-      "movie": [
-        [
-          0.0,
-          0.0484,
-          0.0011
-        ]
-      ],
-      "be": [
-        [
-          0.0,
-          0.0484,
-          0.0121
-        ]
-      ]
-    },
-    "movie_extra_fields": [
-      "thetaNetRef"
-    ],
-    "price_basis": {
-      "steps_upper": 8634,
-      "clock_stop_sets": 8
-    },
-    "child_cap_gib": 4.5,
-    "role": "THE TENSION-SIDE-LAW BASELINE CHILD W86_TK44 (design research/designs/2026-12-01-modulus-rule-for-the-tension-side-law.md rev. 2 section 6, APPROVED by Alireza 2026-12-01, DECISIONS D1 of docket research/investigations/20261201-1955-np-modulus-rule/; BATCH 104 launch 1, ONE of a pair, each its own Colab session): W86_FS's card exactly (series Y_MCA, 8 mm x 0.86 D0 clot, G0 and every coefficient below, lc 1.80, onset 1.50, be_accuracy_epsilon 0.01, endTime 0.04845 s, MCA_W86's write plan with movie_extra_fields [thetaNetRef], cap 4.5 GiB, wall budget 9.72 h) with W86_TK's tension-side law (the three S42 keys E2t_pa = 6.5256 x G, D1t 0.0883, D2t 0.3251 PRESENT: the law 'C-A', eight coefficients, ltTension=asymmetric) at G0_phys_pa 36500 Pa (today's 36.5 kPa: the law alone, against W86_FS; the modulus alone, against W86_CA). A SEEDED cold start from MCA_GATE's last full write (the OLD gate tarball, run 20261112-121136, the seed W86_FS started from; RESTART_FROM empty) from t = 0. No solver change: the law exists since S42, the S44 build is W86_FS's. The runs test the fork's response to the law and the modulus; they do not test the rule (nothing in a fork run reads Boodt). Gates G1-G4, the readings with their noise floors and the bounds B1 / B2 of section 6 are the child expectation; the reader is scripts/step3_read.py.",
-    "expectation": "## W86_TK44 (BATCH 104 launch 1): pre-registration, verbatim from research/designs/2026-12-01-modulus-rule-for-the-tension-side-law.md rev. 2 section 6 (APPROVED by Alireza 2026-12-01, DECISIONS D1 of docket research/investigations/20261201-1955-np-modulus-rule/). Read at the last frame the run wrote, against the returned W86_FS (run 20261201-151348) at the same frame (matched time).\n**This child feeds:** gates G1-G4, the readings of section 6 with their noise floors and bound B2 (W86_TK44 does not tear more than W86_FS). **G2's numbers for this law** (computed before the launch from skeletonLawKernel.H compiled as it stands, with the call sequence of phaseClotAxisymmetricFluid.C L3200-3335; docket research/investigations/20261201-1955-np-modulus-rule/06-case-engineer-b104.md section 4; the law is in units of G, so they are the same for both children; the log prints 17 digits and the last two may differ by round-off, so each is read to 1e-12 relative): PHASE_CLOT_S44 damageDriver=tensileStressPackingOnly sc 3.1798767299439, wT 0.93438034932666, spot07 1.0128910180117, spot10 1.2234414680857, spot13 1.2234414680857, spotEdge 1.0128910180117, Luniaxial 1.8 (to 1e-12), ltTension=asymmetric with the PHASE_CLOT_LT_TENSION rows tauHat(0.7) -0.53916609195402, tauHat(1.0883) 0.17660000000000, tauHat(1.3251) 1.18603104, tauHat(1.55) 2.65363848, tauHat(1.8) 4.28503848, tauHatPrime 1.1942528735632 / 2 / 6.5256 / 6.5256 / 6.5256, w(1.8) 0.93438034932666; the config echoes of THIS child: G 31.091623850730134, ltE1 62.18324770146027, ltE2 37.13126112748116, ltE2t 202.89150060032455 (= 6.5256 G), ltD1t 0.0883, ltD2t 0.3251. The design text below is unedited.\n\n## 6. Test runs and pre-registration (BATCH 104; cold starts from the gate tarball W86_FS used; his launches, after approval, release and push)\n**What the runs are for:** the fork's response to the new law at the new modulus, and the baseline that step 4's runs will be compared with. They do not test the rule: nothing in a fork run reads Boodt.\n\n| Child | What | Compared with | Session |\n|---|---|---|---|\n| `W86_CA` | W86_FS's clot with the tension-side law at G0 13.07 kPa | W86_FS (law and modulus together) | 1, about 8.5 h if it lodges |\n| `W86_TK44` (the second run of the pair) | the same law at today's 36.5 kPa, on S44 | W86_FS (the law alone); W86_CA (the modulus alone) | 1, in parallel |\n\n- **The pair** separates the law from the modulus for the one reading that can be attributed (torn material, noise 15 %). **The single run** (W86_CA only) gives the step-4 baseline and leaves the two changes together.\n- The 29.3 type is not run here (section 5, item 1).\n\n| Gate | Statement | A FAILING run in numbers |\n|---|---|---|\n| G1 | runs to the end or the clock without FatalError or NaN | a FatalError, a NaN |\n| G2 | the log echoes the child's law: G, E1, E2, E2t = 6.5256 G, the S44 state word and the tear numbers the kernel gives for this law (computed two ways before the launch) | any other value |\n| G3 | the S44 gates hold (`eventsBelowLc` = 0, `rampBelowLf` = 0, ratioE >= 1) | 1 or more |\n| G4 | the seed is W86_FS's: the seed tarball's sha256 equals the one W86_FS started from (checked in the dry run and echoed in the run) | another hash |\n\n**Readings, at 0.0484 s or the last write, against W86_FS at matched time. Each has its noise floor, written before the run; a difference inside its floor is reported as \"not attributed\".**\n\n| Reading | Definition | Noise floor |\n|---|---|---|\n| outcome | this clot's existing lines (S41 design): T = X(48.444 ms) - X(21.55 ms) and v_end over the last 3.44 ms. HOLD: T <= 3.5 um and v_end <= 0.10 um/ms. SQUEEZE: T >= 5.0 and v_end >= 0.25. Otherwise \"between the lines\", no label | the old-rule runs of this clot span 2.4-6.3 um and 0.04-0.43 um/ms at ONE modulus, so only a reading outside that span is a change |\n| torn material | `rupturedContentFraction` ratio at matched time | 15 % (W86_LC record) |\n| end flow, clot speed | as in the W86_LC record | 2.2 times, unless the CPU model matches (then the pair is deterministic and the floor is the solver's own) |\n| clot pressure range | `lambdaClot` x G, in Pa | reported; W86_FS 13.3-16.8 Pa |\n| position at 5 ms | `clotXbar` | reported; a difference is read as physics first (a softer clot in transit), since G4 covers the seed |\n\nEach child's CPU model is recorded with its result.\n\n**Bounds written before the run:**\n- B1: W86_CA's clot pressure range for t >= 10 ms (while lodged) stays within 10.6-20.2 Pa (W86_FS's 13.3-16.8 Pa over the same window, with 20 % each way). Outside: the load path changed; read before use. (Lambda then follows as range / 11.13 Pa; it is an echo of the modulus, not a result.)\n- B2: W86_TK44 does not tear more than W86_FS: a torn-material ratio above 1.15 contradicts it (under the old rules the tension side tore 0.60 as much).\n- **No bound is given for W86_CA's outcome or its torn material.** A softer clot under the same drive is expected to deform and tear more, but nothing returned bounds it, and W86_FS's own class (between the lines) would pass any bound of that kind by default.\n\n**If the clock stops before 0.0484 s** (a clot that keeps moving; R4):\n- The run writes at the stop. The log carries the clot's position, its speed, the flow and the torn material at every step, and the frames come every 1.1 ms.\n- The outcome reading T needs the position at 21.55 ms and at 48.444 ms. A stop near 21 ms comes before both, so T cannot be read. **Substitute reading, fixed now:** STILL MOVING if the travel over the last 3.44 ms before the stop is above 0.43 um/ms (the fastest end speed of this clot's earlier runs); otherwise the numbers are reported with no label. The share of the clot past the divider tip at the stop is reported.\n- **Cost, said before approval:** reaching 0.0484 s with a clot that keeps its arrival speed needs up to 22.7 h in all, that is up to two more sessions of the same child (the notebook's own restart from its last full write). Whether to continue is Alireza's; the launch sheet names the last write expected in that case.",
-    "_what_a_failing_run_looks_like": "**A FAILING run or reading of W86_TK44 (design research/designs/2026-12-01-modulus-rule-for-the-tension-side-law.md rev. 2 section 6, each gate with its failing result, in the design's own words):**\n- G1: a FatalError, a NaN before endTime 0.04845 s or the clock budget (9.72 h): the run is NOT READABLE (a clock stop is not a failure; it is read at the frames it wrote, by the substitute reading of section 6).\n- G2: the log echoes any other value than the child's law: G 31.091623850730134, ltE1 62.18324770146027, ltE2 37.13126112748116, ltE2t 202.89150060032455 (6.5256 G), ltD1t 0.0883, ltD2t 0.3251, ltTension not asymmetric, damageDriver not tensileStressPackingOnly, or sc, wT, a spot or Luniaxial off the kernel's numbers for this law (sc 3.1798767299439, wT 0.93438034932666, spot07 1.0128910180117, spot10 1.2234414680857, spot13 1.2234414680857, spotEdge 1.0128910180117, Luniaxial 1.8 (to 1e-12), ltTension=asymmetric with the PHASE_CLOT_LT_TENSION rows tauHat(0.7) -0.53916609195402, tauHat(1.0883) 0.17660000000000, tauHat(1.3251) 1.18603104, tauHat(1.55) 2.65363848, tauHat(1.8) 4.28503848, tauHatPrime 1.1942528735632 / 2 / 6.5256 / 6.5256 / 6.5256, w(1.8) 0.93438034932666), each to 1e-12 relative.\n- G3: 1 or more: `eventsBelowLc` >= 1 or `rampBelowLf` >= 1 on any PHASE_CLOT_RUPTURE line, or a stretch event with ratioE < 1.\n- G4: another hash: the seed is not W86_FS's. The pipeline echoes the sha256 of the seed's copied U and p statements in log.mmStart (fields U and p): U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2, p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947 (W86_FS, W86_DT, W86_TK and W86_LC all read these); also nCells 140250, source_time 0.0174, clot_cells_c_lt_0 16920, and the first PHASE_CLOT_LAMBDA row clotCells 16920 as W86_FS's.\n- B2: a torn-material ratio (rupturedContentFraction at matched time, against W86_FS) above 1.15 contradicts 'W86_TK44 does not tear more than W86_FS' (under the old rules the tension side tore 0.60 as much).\n- Every reading: a difference inside its noise floor (outcome: the old-rule runs of this clot span 2.4-6.3 um and 0.04-0.43 um/ms at ONE modulus; torn material 15 %; end flow and clot speed 2.2 times unless the CPU model matches) is reported as \"not attributed\".\n- A clock stop before 0.0484 s: T cannot be read before 21.55 ms; the substitute reading (STILL MOVING if the travel over the last 3.44 ms before the stop is above 0.43 um/ms) is used and the share of the clot past the divider tip is reported.\n- Build failures (NOT results): the seed hashes of log.mmStart other than W86_FS's (above); the clot at t = 0 not 16,920 cells (indicator >= 0.5) / gap rows 6 and 8 as W86_FS's; the banner G, E1, E2 not this child's (above); no PHASE_CLOT_LT_TENSION line or ltTension=odd (the law is the C-A law); a restart of an S43 or earlier state accepted (the solver must refuse it).",
-    "_every_number_and_its_source": {
-      "inherited": "Every key is W86_FS's (BATCH 103, run 20261201-151348; its generated dictionaries are in preflight/20261201-151348-am2020-main-case/case-after-run-AM2020_planar_mural_detachment/runs/W86_FS/constant; its controls entry is in cases/AM2020_planar_mural_detachment/archive/retiredChildren.json, children, child_id W86_FS) except child_id, G0_phys_pa, skeleton_law_coeffs (E1_pa, E2_pa and the three tension keys), role, expectation, _what_a_failing_run_looks_like and this key. Design research/designs/2026-12-01-modulus-rule-for-the-tension-side-law.md section 6: BATCH 104, cold starts from the gate tarball W86_FS used; W86_FS's own keys are W86_DT's (BATCH 102, run 20261130-235734), W86_LC's (BATCH 101, run 20261130-070055) and MCA_W86's (run 20261126-054415). No solver change and no new key: every key of this entry is read by create_cases.py as it stands (y_mm_child_refusal pins the stiffness and the tension keys to G0_phys_pa).",
-      "be_accuracy_epsilon": "0.01 = W86_FS's (W86_DT's, W86_LC's, MCA_W86's): the controls and this child share the 0.0484 write plan below.",
-      "end_time_s, write_interval_s, write_schedule, wall_budget_h": "0.04845 s, 0.0242 s, movie [0, 0.0484, 0.0011], be [0, 0.0484, 0.0121], 9.72 h: W86_FS's. W86_FS (returned, run 20261201-151348, Xeon 2.20 GHz) ran 1620 steps to endTime, ExecutionTime sum 31,145 s (wall 31,522 s; limit 34,992 s), median 18.85 s a step (its run record, research/runs/20261201-151348-b103-w86-fs.md). WHAT SETS dt: the binders of W86_FS (beAccuracy, transient, growth; max 74.3 % of the simulated time on beAccuracy), none of which reads G (report 02 of the docket, na02_dt_bounds_out.txt: the wave bound is logged and not applied; the elastic bound's rate is 0 unless r > 4); dtMax 5e-5. STEPS: a clot that lodges costs W86_FS's 1620 steps = 31,145 s = 8.65 h of ExecutionTime (8.48 h by the report 02 pricing; the wall clock adds the setup, 377 s); the clock fits (34992 - 377) / 18.85 = 1836 steps, which a clot that keeps its arrival speed (91.4 steps/ms, report 02 na02_transit_out.txt) uses up near 20 ms. The 9.72 h clock stop writes at the stop (controlDict wallBudget stopAtClockTime, action writeNow). Up to 4339 steps = 81,800 s = 22.7 h of one child if the clot never lodges (report 05 C8 from report 02 L39): up to two more sessions of the same child. Same CPU model only when costs are compared.",
-      "clot_override, clot_length_phys_m": "width_D0 0.86, length_D0 2.6666666666666665, 0.008 m: W86_FS's (W86_LC's: 8 mm, 86 % wide).",
-      "network_damage_onset_stretch, network_critical_stretch": "1.50 and 1.80: W86_FS's (W86_DT's: lc 1.80, lf 1.50). lc feeds sc and wT (G2: sc 3.1798767, wT 0.9343803 for this law at lc 1.8, report 06 of the docket section 4) and the tear test sigE >= sc; lf is the ramp's start f(lf). The tear STRETCH does not move with G0 (design section 4).",
-      "G0_phys_pa": "36500 Pa: W86_FS's / W86_TK's today's 36.5 kPa (the law alone; design section 6 table, row W86_TK44: 'the same law at today's 36.5 kPa, on S44').",
-      "skeleton_law_coeffs": "E1_pa 62.18324770146027 = 2 G0_sim, E2_pa 37.13126112748116 = E1 x 10390 / 17400 (the series' E2/E1), G0_sim = 36500 x stress_ratio 8.518253109789077e-4 = 31.091623850730134 Pa (y_mm_units.child_material; _y_mm_close pins each to the generator's own derivation); D1 0.188, D2 0.261, kappa 0.98: W86_FS's (the compression set and the toe, unchanged). The tension side: E2t_pa 202.89150060032455 = 6.5256 x G0_sim, D1t 0.0883, D2t 0.3251: W86_TK's law (BATCH 101, run 20261130-070045; design 2026-11-29-S42 section 4 option A, report 02 of docket 20261129-1915-np-tension-branch, the isochoric joint fit; create_cases.py Y_MM_TENSION pins all three, rel 1e-12). The generator's admissibility scan (S42 section 9 item 3) and the solver's all-or-none refusal (a partial set) both apply.",
-      "launch": "BATCH 104: TWO launches on the 1-core runtime, each its own Colab session: launch 1 = W86_TK44, launch 2 = W86_CA, each a SEEDED cold start (SEED_FROM = the old gate tarball, run 20261112-121136; RESTART_FROM empty): design section 6 header ('cold starts from the gate tarball W86_FS used') and DECISIONS D1 (two parallel sessions of about 8.5 h each if the clot lodges). One child needs 8.5 h if it lodges against the 9.72 h budget; two in one 11 h session do not fit. The CPU model is recorded in environment.json (s22.cpu_model); the cost is compared on the same CPU model only (W86_FS: Intel Xeon @ 2.20GHz).",
-      "output": "the cells, fields and write plan of W86_FS (movie to 0.0484 every 0.0011 s) plus thetaNetRef in every movie frame (movie_extra_fields); the generator's write-plan GiB against child_cap_gib and OUTPUT_BUDGET_GB is the refusal. Priced on the returned W86_FS of the same size: tar 734 MB compressed (case-after-run tarball of run 20261201-151348).",
-      "movie_extra_fields": "[thetaNetRef]: W86_FS's (its source text: the 3,122,964 B member of W86_DT's full write, 42 extra movie writes, +0.1317 GiB upper). The reader needs thetaNetRef to read the content past the tip as W86_FS's frames do.",
-      "child_cap_gib": "4.5 GiB: W86_FS's (the y_mca lt child's ceiling, create_cases.py Y_MM_LT_CAP_GIB). W86_FS priced 4.453 GiB (upper, 24 B a component a cell) and 3.422 GiB (measured sizes); the write plan is W86_FS's, so the price is the same for this child; the generator's own price is printed in the report 06 of the docket.",
-      "seed": "The seed is MCA_GATE's last full write (time 0.0174) in the tarball of run 20261112-121136, the seed W86_FS, W86_DT, W86_TK and W86_LC all started from. The pipeline records the sha256 of the seed's copied U and p statements in log.mmStart (y_mm_start.py L224; the returned W86_FS, W86_DT, W86_TK and W86_LC all read U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2 and p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947), and runner_result.json (seed.seed_from) the tarball path. G4 compares these, not a hash of the tarball: nothing in the pipeline echoes the tarball's own sha256 (build erratum E1 of docket report 06).",
-      "expectation_and_failing_text": "verbatim from design research/designs/2026-12-01-modulus-rule-for-the-tension-side-law.md rev. 2 section 6 (the dry run's `expect` section requires the equality); G2's numbers and the G4 anchor are added in the feeds line and in _what_a_failing_run_looks_like, outside the verbatim text."
-    }
-  },
-  {
-    "series": "y_mca",
     "child_id": "W86_CA",
     "adhesive_strength_pa": 0.468,
     "be_div_scheme": "Gauss upwind",
@@ -779,6 +673,521 @@
       "child_cap_gib": "4.5 GiB: W86_FS's (the y_mca lt child's ceiling, create_cases.py Y_MM_LT_CAP_GIB). W86_FS priced 4.453 GiB (upper, 24 B a component a cell) and 3.422 GiB (measured sizes); the write plan is W86_FS's, so the price is the same for this child; the generator's own price is printed in the report 06 of the docket.",
       "seed": "The seed is MCA_GATE's last full write (time 0.0174) in the tarball of run 20261112-121136, the seed W86_FS, W86_DT, W86_TK and W86_LC all started from. The pipeline records the sha256 of the seed's copied U and p statements in log.mmStart (y_mm_start.py L224; the returned W86_FS, W86_DT, W86_TK and W86_LC all read U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2 and p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947), and runner_result.json (seed.seed_from) the tarball path. G4 compares these, not a hash of the tarball: nothing in the pipeline echoes the tarball's own sha256 (build erratum E1 of docket report 06).",
       "expectation_and_failing_text": "verbatim from design research/designs/2026-12-01-modulus-rule-for-the-tension-side-law.md rev. 2 section 6 (the dry run's `expect` section requires the equality); G2's numbers and the G4 anchor are added in the feeds line and in _what_a_failing_run_looks_like, outside the verbatim text."
+    }
+  },
+  {
+    "series": "y_mca",
+    "child_id": "W86_CA_DC",
+    "adhesive_strength_pa": 0.468,
+    "be_div_scheme": "Gauss upwind",
+    "bond_hold_dilation": 4,
+    "bond_hold_penalty": 10000000.0,
+    "clot_erosion_rate": 0.0,
+    "platelet_bind_rate": 5.04,
+    "platelet_diffusivity": 0.0,
+    "platelet_inlet_density_m3": 0.0,
+    "platelet_number_density_m3": 250000000000000.0,
+    "platelet_yield_m3": 4.6296e-17,
+    "release_support_limit": 0.5,
+    "residual_chi": 0.00022222,
+    "skeleton_dilute_drag_rate": 0.0,
+    "skeleton_volume_fraction": 0.45,
+    "platelet_adhesion_speed": 0.001209,
+    "network_pressure_weight": "networkPresence",
+    "network_damage_onset_stretch": 1.5,
+    "network_damage_stretch_scale": 1.0,
+    "network_critical_stretch": 1.8,
+    "network_release_time_s": 0.00033,
+    "final_relaxation_unity": true,
+    "n_correctors": 6,
+    "proj_site_log": "yes",
+    "platelet_transport_only": true,
+    "material_label_basis": "transportedLabel",
+    "k0p_m2": 1.3233024691358022e-17,
+    "momentum_pressure_coupling": "blockCoupled",
+    "network_viscosity": "kelvinVoigt",
+    "tau_v_s": 0.001474,
+    "time_scale": 0.6662239929172198,
+    "Gc_j_m2": 9.187645833333335e-05,
+    "v_p_m3": 4.6296e-17,
+    "clot_erosion_tau_pa": 0.12,
+    "skeleton_law": "valanisLandelTrilinear",
+    "G0_phys_pa": 13070.0,
+    "skeleton_law_coeffs": {
+      "E1_pa": 22.266713628988647,
+      "E2_pa": 13.296043368114487,
+      "D1": 0.188,
+      "D2": 0.261,
+      "kappa": 0.98,
+      "E2t_pa": 72.65183322866416,
+      "D1t": 0.0883,
+      "D2t": 0.3251
+    },
+    "elastic_courant_modulus": "tangent",
+    "elastic_courant": 0.5,
+    "be_accuracy_epsilon": 0.01,
+    "delta_t_s": 5e-06,
+    "max_delta_t_s": 7.096774193548387e-06,
+    "end_time_s": 0.0078,
+    "write_interval_s": 0.0066,
+    "wall_budget_h": 9.72,
+    "clot_override": {
+      "width_D0": 0.86,
+      "length_D0": 2.6666666666666665
+    },
+    "clot_length_phys_m": 0.008,
+    "mm_role": "lt",
+    "mm_seed_child": "MCA_GATE",
+    "write_schedule": {
+      "movie": [
+        [
+          0.0,
+          0.0077,
+          0.0011
+        ]
+      ],
+      "be": [
+        [
+          0.0,
+          0.0066,
+          0.0066
+        ]
+      ]
+    },
+    "movie_extra_fields": [
+      "thetaNetRef"
+    ],
+    "price_basis": {
+      "steps_upper": 1150,
+      "clock_stop_sets": 1
+    },
+    "child_cap_gib": 4.5,
+    "role": "THE STEP-CAPPED RERUN OF THE 13.07 kPa CLOT, W86_CA_DC (research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 (APPROVED by Alireza 2026-12-02 10:56, DECISIONS D1 of docket research/investigations/20261202-1004-case-b105-w86-followups/; W86_BM approved by his step 4 answer, D2); BATCH 105 launch 1, ONE of three seeded cold starts, each its own Colab session): does the step size start the split between the 13.07 kPa and the 36.5 kPa clot (OI-165)? W86_CA's card exactly (series Y_MCA, 8 mm x 0.86 D0 clot, G0 13070 Pa, the eight-coefficient tension law, lc 1.80, onset 1.50, be_accuracy_epsilon 0.01) but the step is capped at 0.0011/155 = 7.096774193548387e-06 s, so every step is at or below every step W86_TK44 took at 2-6 ms (its smallest, 7.12e-6, report 01 section 1), and the run ends at 7.8 ms. A SEEDED cold start from MCA_GATE's last full write (the OLD gate tarball, run 20261112-121136; RESTART_FROM empty) from t = 0. No solver change. The reader is scripts/b105_read.py.",
+    "expectation": "## W86_CA_DC (BATCH 105 launch 1): pre-registration, verbatim from research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 (APPROVED by Alireza 2026-12-02 10:56, DECISIONS D1 of docket research/investigations/20261202-1004-case-b105-w86-followups/). Read at the last frame the run wrote, against the returned W86_CA (run 20261202-044825) and W86_TK44 (run 20261202-045706), both BATCH 104, one core, Intel Xeon 2.20 GHz, at the same frame (matched time).\n**This child feeds:** the instrument check, gates G1-G4 and the reading of section 5 (clot speed over W86_TK44's at 6.0 and 7.0 ms; the 2-4 ms median beDetError is reported). **G2's numbers for this law:** PHASE_CLOT_S44 damageDriver=tensileStressPackingOnly sc 3.1798767299439, wT 0.93438034932666, spot07 1.0128910180117, spot10 1.2234414680857, spot13 1.2234414680857, spotEdge 1.0128910180117, Luniaxial 1.8 (to 1e-12), ltTension=asymmetric with the PHASE_CLOT_LT_TENSION rows tauHat(0.7) -0.53916609195402, tauHat(1.0883) 0.17660000000000, tauHat(1.3251) 1.18603104, tauHat(1.55) 2.65363848, tauHat(1.8) 4.28503848, tauHatPrime 1.1942528735632 / 2 / 6.5256 / 6.5256 / 6.5256, w(1.8) 0.93438034932666 (BATCH 104's echoes; the law is in units of G, so they are the same for every child here); the config echoes of THIS child: G 11.133356814494324, ltE1 22.266713628988647, ltE2 13.296043368114487, ltE2t 72.65183322866416 (= 6.5256 G), ltD1t 0.0883, ltD2t 0.3251. **G4's anchor:** The pipeline echoes the sha256 of the seed's copied U and p statements in log.mmStart (fields U and p): U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2, p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947 (BATCH 104's W86_CA and W86_TK44, W86_FS, W86_DT, W86_TK and W86_LC all read these); also nCells 140250, source_time 0.0174, clot_cells_c_lt_0 16920 and the first PHASE_CLOT_LAMBDA row clotCells 16920. The design text below is unedited.\n\n**All three:** G1 runs to its end or the clock with no FatalError or NaN. G2 the log echoes the child's law (BATCH 104's echoes: sc 3.1798767299439, wT 0.93438034932666, spots, `ltTension=asymmetric`; G 11.133356814494324 for W86_CA_DC and W86_CAX, 18.603864791779344 for W86_M22, E2t = 6.5256 G). G3 the S44 gates (`eventsBelowLc` 0, `rampBelowLf` 0, ratioE >= 1). G4 (cold starts) the seed's U and p hashes are BATCH 104's. A failing run: any other value.\n\n**W86_CA_DC (does step size start the split? OI-165).** Instrument check first: every logged deltaT is at or below 7.0968e-6; if not, the run answers nothing. Reported, not a gate: the 2-4 ms median beDetError (expected near 0.095 if the error stays first order in the step; report 06). Reading: clot speed (clotUxbar) over the returned W86_TK44's, at 6.0 and 7.0 ms.\n| At | Step size drives the split | Step size is not the driver | Not decidable |\n|---|---|---|---|\n| 6.0 ms (returned W86_CA / W86_TK44 = 1.248; same-modulus floor 2.6 %) | ratio <= 1.03 | ratio >= 1.21 AND rerun / returned W86_CA within 0.97-1.03 | anything else |\n| 7.0 ms (returned 2.308; floor 18.7 %) | ratio <= 1.21 | ratio >= 1.91 AND rerun / returned W86_CA within 0.83-1.21 | anything else |\nPrediction (SUSPECTED, report 06): not the driver at both times. If the two times disagree, the 6 ms reading is the one with resolution and both are reported. A different CPU model does not void this (the two 36.5 kPa runs differ by 2.6 % at 6.0 ms, the floor used above) but is stated. A result in the last column costs one more decision: it would mean the step size matters partly, and every comparison between moduli would then need matched steps.",
+    "_what_a_failing_run_looks_like": "**A FAILING run or reading of W86_CA_DC (design research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 section 5, each gate with its failing result, in the design's own words):**\n- G1: a FatalError or a NaN before the end or the clock budget (9.72 h): the run is NOT READABLE (a clock stop is not a failure; it is read at the frames it wrote, by the substitute reading below).\n- G2: the log echoes any other value than the child's law: G 11.133356814494324, ltE1 22.266713628988647, ltE2 13.296043368114487, ltE2t 72.65183322866416 (6.5256 G), ltD1t 0.0883, ltD2t 0.3251, ltTension not asymmetric, damageDriver not tensileStressPackingOnly, or sc, wT, a spot or Luniaxial off the kernel's numbers for this law; PHASE_CLOT_S44 damageDriver=tensileStressPackingOnly sc 3.1798767299439, wT 0.93438034932666, spot07 1.0128910180117, spot10 1.2234414680857, spot13 1.2234414680857, spotEdge 1.0128910180117, Luniaxial 1.8 (to 1e-12), ltTension=asymmetric with the PHASE_CLOT_LT_TENSION rows tauHat(0.7) -0.53916609195402, tauHat(1.0883) 0.17660000000000, tauHat(1.3251) 1.18603104, tauHat(1.55) 2.65363848, tauHat(1.8) 4.28503848, tauHatPrime 1.1942528735632 / 2 / 6.5256 / 6.5256 / 6.5256, w(1.8) 0.93438034932666 (BATCH 104's echoes; the law is in units of G, so they are the same for every child here); each to 1e-12 relative.\n- G3: `eventsBelowLc` >= 1 or `rampBelowLf` >= 1 on any PHASE_CLOT_RUPTURE line, or a stretch event with ratioE < 1.\n- G4 (cold start): another hash: the seed is not BATCH 104's. The pipeline echoes the sha256 of the seed's copied U and p statements in log.mmStart (fields U and p): U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2, p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947 (BATCH 104's W86_CA and W86_TK44, W86_FS, W86_DT, W86_TK and W86_LC all read these); also nCells 140250, source_time 0.0174, clot_cells_c_lt_0 16920 and the first PHASE_CLOT_LAMBDA row clotCells 16920.\n- The instrument check: any logged deltaT above 7.0968e-6 (PHASE_CLOT_DT rows): the run answers nothing about step size, whatever its other readings.\n- The reading (clot speed clotUxbar over the returned W86_TK44's, at 6.0 and 7.0 ms; floors written before the run: 2.6 % at 6.0 ms, 18.7 % at 7.0 ms): 'step size drives the split' needs ratio <= 1.03 at 6.0 ms and <= 1.21 at 7.0 ms; 'step size is not the driver' needs ratio >= 1.21 AND rerun / returned W86_CA within 0.97-1.03 at 6.0 ms, and ratio >= 1.91 AND rerun / returned W86_CA within 0.83-1.21 at 7.0 ms; anything else is NOT DECIDABLE (one more decision: the step size would matter partly, and every comparison between moduli would then need matched steps). If the two times disagree the 6 ms reading is the one with resolution and both are reported.\n- Reported, not a gate: the 2-4 ms median beDetError (expected near 0.095 if the error stays first order in the step; report 06 of docket research/investigations/20261201-1955-np-modulus-rule/).\n- A different CPU model does not void the reading (the two 36.5 kPa runs differ by 2.6 % at 6.0 ms, the floor used) but is stated (environment.json s22.cpu_model).\n- Build failures (NOT results): the seed hashes other than above; the clot at t = 0 not 16,920 cells; the banner G, E1, E2 not this child's; a max_delta_t_s other than 0.0011/155 = 7.096774193548387e-06 in the dictionaries; no PHASE_CLOT_LT_TENSION line or ltTension=odd.",
+    "_every_number_and_its_source": {
+      "inherited": "Every key is W86_CA's (BATCH 104, run 20261202-044825, returned; its generated dictionaries are in preflight/20261202-044825-am2020-main-case/case-after-run-AM2020_planar_mural_detachment/runs/W86_CA/constant; its controls entry is in cases/AM2020_planar_mural_detachment/archive/retiredChildren.json, children, child_id W86_CA) except _every_number_and_its_source, _what_a_failing_run_looks_like, child_id, end_time_s, expectation, max_delta_t_s, price_basis, role, write_interval_s, write_schedule. W86_CA's own keys are W86_FS's (BATCH 103, run 20261201-151348) with the tension-side law (BATCH 104). Design research/designs/2026-12-02-case-b105-w86-followups.md section 1: route A, no solver change, the S44 build of release 31a7c662; no new key, so every key of this entry is read by create_cases.py as it stands (y_mm_child_refusal pins the stiffness and the tension keys to G0_phys_pa).",
+      "max_delta_t_s": "0.0011/155 = 7.096774193548387e-06 s (design section 2, report 01 section 1, nc01_steps_out.txt '2-6 TK44': W86_TK44's smallest step at 2-6 ms is 7.12e-6, so this cap puts every step of the rerun at or below every step W86_TK44 took there; the generator needs a cap that divides every write interval: 0.0011/dtMax = 155 exactly and 0.0066/dtMax = 930, probes/cb02_price.py; 9.4e-6 itself is refused (main writer 'not an integer multiple of dtMax', create_cases.py L3446-3448, INTERVAL_TOL_S 1e-9), and the looser 0.0011/117 was the CE's second choice: 109 of W86_TK44's 398 steps at 2-6 ms would still be smaller than it). The cap also acts outside 2-6 ms (report 01 section 1: at 0-2 ms 104 of CA's 130 steps lie above it; at 7-8 ms TK44's mean 7.46e-6 is below it, so DC steps there can be up to 1.26x TK44's). delta_t_s 5e-06 (the series') is at or below the cap (create_cases.py L3929-3931).",
+      "end_time_s, write_schedule, write_interval_s": "end 0.0078 s with movie [[0, 0.0077, 0.0011]]: past the last movie mark the end must lie in (dtm/2, 0.1 x 0.0011] (create_cases.py L3965-3967): 0.0078 - 0.0077 = 1e-4 <= 1.1e-4 ACCEPTED, 0.008 REFUSED (3.0e-4 > 1.1e-4), report 01 nc02_out. write_interval_s 0.0066 (930 dtMax) with be [[0, 0.0066, 0.0066]]: a full write at 6.6 ms, at or before the 7 ms reading (report 01 section 1); the movie every 0.0011 s as W86_CA's; every interval is >= 20 dtMax. The readings come from the log (PHASE_CLOT_DT and the momentum rows), not from a frame.",
+      "price_basis": "steps_upper 1150, clock_stop_sets 1: 1115 steps = the step count to 7.8 ms under this cap on W86_CA's own time grid (1113 on W86_TK44's; report 01 nc05_dc_price_out.txt) plus 3 %, rounded up to 50; one clock-stop set. The generator prices 0.989 GiB upper, 0.739 GiB measured (6 movie writes, 2 full writes), under the 4.5 GiB child cap (probes/cb02_price.py).",
+      "wall_budget_h and cost": "9.72 h, W86_CA's. 1115 steps x 17.67 s a step (W86_CA's own, 34,498 s ExecutionTime over 1952 steps, Intel Xeon 2.20 GHz; probes/cb01_cost_out.txt) = 19,700 s = 5.47 h of ExecutionTime, about 6.3 h of session (startup 526 s as W86_CA's clock minus exec); the clock (34,992 s) is not reached. Same CPU model only when costs are compared.",
+      "launch": "BATCH 105 launch 1: a SEEDED cold start (SEED_FROM = the old gate tarball, run 20261112-121136; RESTART_FROM empty), its own session (research/designs/2026-12-02-case-b105-w86-followups.md section 3: the runtime has one core; 20 to 25 h of Colab in all over the batch's launches).",
+      "seed": "The pipeline echoes the sha256 of the seed's copied U and p statements in log.mmStart (fields U and p): U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2, p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947 (BATCH 104's W86_CA and W86_TK44, W86_FS, W86_DT, W86_TK and W86_LC all read these); also nCells 140250, source_time 0.0174, clot_cells_c_lt_0 16920 and the first PHASE_CLOT_LAMBDA row clotCells 16920. G4 compares these, not a hash of the tarball (build erratum E1 of docket 20261201-1955-np-modulus-rule report 06).",
+      "expectation_and_failing_text": "verbatim from research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 section 5 (the paragraph 'All three' and this child's paragraph with its two-row table; the dry run's `expect` section requires the equality); G2's numbers and the G4 anchor are in the feeds line and in _what_a_failing_run_looks_like, outside the verbatim text."
+    }
+  },
+  {
+    "series": "y_mca",
+    "child_id": "W86_M22",
+    "adhesive_strength_pa": 0.468,
+    "be_div_scheme": "Gauss upwind",
+    "bond_hold_dilation": 4,
+    "bond_hold_penalty": 10000000.0,
+    "clot_erosion_rate": 0.0,
+    "platelet_bind_rate": 5.04,
+    "platelet_diffusivity": 0.0,
+    "platelet_inlet_density_m3": 0.0,
+    "platelet_number_density_m3": 250000000000000.0,
+    "platelet_yield_m3": 4.6296e-17,
+    "release_support_limit": 0.5,
+    "residual_chi": 0.00022222,
+    "skeleton_dilute_drag_rate": 0.0,
+    "skeleton_volume_fraction": 0.45,
+    "platelet_adhesion_speed": 0.001209,
+    "network_pressure_weight": "networkPresence",
+    "network_damage_onset_stretch": 1.5,
+    "network_damage_stretch_scale": 1.0,
+    "network_critical_stretch": 1.8,
+    "network_release_time_s": 0.00033,
+    "final_relaxation_unity": true,
+    "n_correctors": 6,
+    "proj_site_log": "yes",
+    "platelet_transport_only": true,
+    "material_label_basis": "transportedLabel",
+    "k0p_m2": 1.3233024691358022e-17,
+    "momentum_pressure_coupling": "blockCoupled",
+    "network_viscosity": "kelvinVoigt",
+    "tau_v_s": 0.001474,
+    "time_scale": 0.6662239929172198,
+    "Gc_j_m2": 9.187645833333335e-05,
+    "v_p_m3": 4.6296e-17,
+    "clot_erosion_tau_pa": 0.12,
+    "skeleton_law": "valanisLandelTrilinear",
+    "G0_phys_pa": 21840.0,
+    "skeleton_law_coeffs": {
+      "E1_pa": 37.20772958355869,
+      "E2_pa": 22.21771898696407,
+      "D1": 0.188,
+      "D2": 0.261,
+      "kappa": 0.98,
+      "E2t_pa": 121.40138008523529,
+      "D1t": 0.0883,
+      "D2t": 0.3251
+    },
+    "elastic_courant_modulus": "tangent",
+    "elastic_courant": 0.5,
+    "be_accuracy_epsilon": 0.01,
+    "delta_t_s": 5e-06,
+    "max_delta_t_s": 5e-05,
+    "end_time_s": 0.04845,
+    "write_interval_s": 0.0242,
+    "wall_budget_h": 9.72,
+    "clot_override": {
+      "width_D0": 0.86,
+      "length_D0": 2.6666666666666665
+    },
+    "clot_length_phys_m": 0.008,
+    "mm_role": "lt",
+    "mm_seed_child": "MCA_GATE",
+    "write_schedule": {
+      "movie": [
+        [
+          0.0,
+          0.0484,
+          0.0011
+        ]
+      ],
+      "be": [
+        [
+          0.0,
+          0.0484,
+          0.0121
+        ]
+      ]
+    },
+    "movie_extra_fields": [
+      "thetaNetRef"
+    ],
+    "price_basis": {
+      "steps_upper": 8634,
+      "clock_stop_sets": 8
+    },
+    "child_cap_gib": 4.5,
+    "role": "THE THIRD MODULUS, W86_M22 (research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 (APPROVED by Alireza 2026-12-02 10:56, DECISIONS D1 of docket research/investigations/20261202-1004-case-b105-w86-followups/; W86_BM approved by his step 4 answer, D2); BATCH 105 launch 2): where does the behaviour change between W86_CA (13.07 kPa, the clot moved) and W86_TK44 (36.5 kPa, it did not)? W86_CA's card with G0_phys_pa 21840 Pa and its coefficients (G, E1, E2, E2t = W86_TK44's times 21840/36500; the law in units of G is unchanged): a labelled SENSITIVITY value, the geometric mean of 13070 and 36500 (21842) rounded to 21840, NOT a row of the modulus rule (scripts/y_gate/y_mm_units.py). By Boodt's 75 % squeeze measure 21.84 kPa is stiffer than any thrombus he measured. A SEEDED cold start from the OLD gate tarball (run 20261112-121136; RESTART_FROM empty) from t = 0 to 0.04845 s; it may stop on the clock near 43.5 ms if the clot moves as W86_CA's did. No solver change. The reader is scripts/b105_read.py.",
+    "expectation": "## W86_M22 (BATCH 105 launch 2): pre-registration, verbatim from research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 (APPROVED by Alireza 2026-12-02 10:56, DECISIONS D1 of docket research/investigations/20261202-1004-case-b105-w86-followups/). Read at the last frame the run wrote, against the returned W86_CA (run 20261202-044825) and W86_TK44 (run 20261202-045706), both BATCH 104, one core, Intel Xeon 2.20 GHz, at the same frame (matched time).\n**This child feeds:** gates G1-G4 and the readings of section 5 (travel of clotXbar from 21.55 to 40.0 ms against the three bands; the clock-stop reading). **G2's numbers for this law:** PHASE_CLOT_S44 damageDriver=tensileStressPackingOnly sc 3.1798767299439, wT 0.93438034932666, spot07 1.0128910180117, spot10 1.2234414680857, spot13 1.2234414680857, spotEdge 1.0128910180117, Luniaxial 1.8 (to 1e-12), ltTension=asymmetric with the PHASE_CLOT_LT_TENSION rows tauHat(0.7) -0.53916609195402, tauHat(1.0883) 0.17660000000000, tauHat(1.3251) 1.18603104, tauHat(1.55) 2.65363848, tauHat(1.8) 4.28503848, tauHatPrime 1.1942528735632 / 2 / 6.5256 / 6.5256 / 6.5256, w(1.8) 0.93438034932666 (BATCH 104's echoes; the law is in units of G, so they are the same for every child here); the config echoes of THIS child: G 18.603864791779344, ltE1 37.20772958355869, ltE2 22.21771898696407, ltE2t 121.40138008523529 (= 6.5256 G), ltD1t 0.0883, ltD2t 0.3251. **G4's anchor:** The pipeline echoes the sha256 of the seed's copied U and p statements in log.mmStart (fields U and p): U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2, p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947 (BATCH 104's W86_CA and W86_TK44, W86_FS, W86_DT, W86_TK and W86_LC all read these); also nCells 140250, source_time 0.0174, clot_cells_c_lt_0 16920 and the first PHASE_CLOT_LAMBDA row clotCells 16920. The design text below is unedited.\n\n**All three:** G1 runs to its end or the clock with no FatalError or NaN. G2 the log echoes the child's law (BATCH 104's echoes: sc 3.1798767299439, wT 0.93438034932666, spots, `ltTension=asymmetric`; G 11.133356814494324 for W86_CA_DC and W86_CAX, 18.603864791779344 for W86_M22, E2t = 6.5256 G). G3 the S44 gates (`eventsBelowLc` 0, `rampBelowLf` 0, ratioE >= 1). G4 (cold starts) the seed's U and p hashes are BATCH 104's. A failing run: any other value.\n\n**W86_M22 (where does the behaviour change?).** Main reading: travel of clotXbar from 21.55 to 40.0 ms (W86_CA 63.67 um, reached 387 steps before its clock stop; W86_TK44 2.68 um; W86_FS 2.93 um).\n| Travel 21.55 to 40.0 ms | Reading |\n|---|---|\n| at most 6.3 um | as the 36.5 kPa runs (none of the seven exceeded 6.3 um even to 48.4 ms) |\n| 32 um or more (half of W86_CA's 63.67) | as the 13.07 kPa run |\n| between | intermediate; reported with its number |\n**If the run stops before 40.0 ms:** travel is not read; STILL MOVING if the speed over the last 3.44 ms before the stop is above 0.43 um/ms, with the travel from 21.55 ms to the stop and the stop time; otherwise the numbers with no label. Also reported, same definitions as BATCH 104: content past the tip plane (x > 36.254 um) at 24.2 and 36.3 ms and at the last frame; inlet flow at 40.0 ms; torn material at matched time against W86_TK44 and W86_CA; if it finishes, T and v_end at 48.444 ms.\n**No prediction is written.** Two moduli do not support one, and the regime estimate of the return docket is not fit to carry one: W86_CA entered at a drive of 0.54-0.57 G0, already below the 0.6-0.9 G0 that estimate says entry needs. The run is read against the bands above. Three moduli do not give a threshold; the run narrows the interval in which the change lies, on one realisation each.",
+    "_what_a_failing_run_looks_like": "**A FAILING run or reading of W86_M22 (design research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 section 5, each gate with its failing result, in the design's own words):**\n- G1: a FatalError or a NaN before the end or the clock budget (9.72 h): the run is NOT READABLE (a clock stop is not a failure; it is read at the frames it wrote, by the substitute reading below).\n- G2: the log echoes any other value than the child's law: G 18.603864791779344, ltE1 37.20772958355869, ltE2 22.21771898696407, ltE2t 121.40138008523529 (6.5256 G), ltD1t 0.0883, ltD2t 0.3251, ltTension not asymmetric, damageDriver not tensileStressPackingOnly, or sc, wT, a spot or Luniaxial off the kernel's numbers for this law; PHASE_CLOT_S44 damageDriver=tensileStressPackingOnly sc 3.1798767299439, wT 0.93438034932666, spot07 1.0128910180117, spot10 1.2234414680857, spot13 1.2234414680857, spotEdge 1.0128910180117, Luniaxial 1.8 (to 1e-12), ltTension=asymmetric with the PHASE_CLOT_LT_TENSION rows tauHat(0.7) -0.53916609195402, tauHat(1.0883) 0.17660000000000, tauHat(1.3251) 1.18603104, tauHat(1.55) 2.65363848, tauHat(1.8) 4.28503848, tauHatPrime 1.1942528735632 / 2 / 6.5256 / 6.5256 / 6.5256, w(1.8) 0.93438034932666 (BATCH 104's echoes; the law is in units of G, so they are the same for every child here); each to 1e-12 relative.\n- G3: `eventsBelowLc` >= 1 or `rampBelowLf` >= 1 on any PHASE_CLOT_RUPTURE line, or a stretch event with ratioE < 1.\n- G4 (cold start): another hash: the seed is not BATCH 104's. The pipeline echoes the sha256 of the seed's copied U and p statements in log.mmStart (fields U and p): U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2, p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947 (BATCH 104's W86_CA and W86_TK44, W86_FS, W86_DT, W86_TK and W86_LC all read these); also nCells 140250, source_time 0.0174, clot_cells_c_lt_0 16920 and the first PHASE_CLOT_LAMBDA row clotCells 16920.\n- The reading (travel of clotXbar from 21.55 to 40.0 ms): at most 6.3 um = as the 36.5 kPa runs; 32 um or more = as the 13.07 kPa run; between = intermediate, reported with its number. No prediction is written: no reading can fail a prediction that does not exist, so the failure is a bad instrument (G1-G4), not a missed forecast.\n- If the run stops before 40.0 ms: travel is not read; STILL MOVING if the speed over the last 3.44 ms before the stop is above 0.43 um/ms, with the travel from 21.55 ms to the stop and the stop time; otherwise the numbers with no label.\n- Also reported (same definitions as BATCH 104): content past the tip plane (x > 36.254 um) at 24.2 and 36.3 ms and at the last frame; inlet flow at 40.0 ms; torn material at matched time against W86_TK44 and W86_CA; T and v_end at 48.444 ms if it finishes.\n- Build failures (NOT results): the seed hashes other than above; the clot at t = 0 not 16,920 cells; the banner G, E1, E2 not this child's; G0_phys_pa in the dictionaries other than 21840 (a labelled sensitivity value, not a row of the modulus rule).",
+    "_every_number_and_its_source": {
+      "inherited": "Every key is W86_CA's (BATCH 104, run 20261202-044825, returned; its generated dictionaries are in preflight/20261202-044825-am2020-main-case/case-after-run-AM2020_planar_mural_detachment/runs/W86_CA/constant; its controls entry is in cases/AM2020_planar_mural_detachment/archive/retiredChildren.json, children, child_id W86_CA) except G0_phys_pa, _every_number_and_its_source, _what_a_failing_run_looks_like, child_id, expectation, role, skeleton_law_coeffs. W86_CA's own keys are W86_FS's (BATCH 103, run 20261201-151348) with the tension-side law (BATCH 104). Design research/designs/2026-12-02-case-b105-w86-followups.md section 1: route A, no solver change, the S44 build of release 31a7c662; no new key, so every key of this entry is read by create_cases.py as it stands (y_mm_child_refusal pins the stiffness and the tension keys to G0_phys_pa).",
+      "G0_phys_pa": "21840 Pa: a SENSITIVITY value, not a row of the modulus rule (design section 2: the geometric mean of 13070 and 36500 is 21842, rounded to 21840; y_mm_units.py self-test: 21840 is not a rule row, as W86_TK44's 36500 is not). The G0 is the law's SHEAR modulus (pure-shear stress 4 G0 x strain).",
+      "skeleton_law_coeffs": "E1_pa 37.20772958355869 = 2 G0_sim, E2_pa 22.21771898696407 = E1 x 10390 / 17400 (the series' E2/E1), G0_sim = 21840 x stress_ratio 8.518253109789077e-4 = 18.603864791779344 Pa (y_mm_units.child_material; probes/g_calc.py, also W86_TK44's 31.091623850730134 x 21840/36500 to 4e-16 relative; _y_mm_close pins each to the generator's own derivation); D1 0.188, D2 0.261, kappa 0.98 and the tension side D1t 0.0883, D2t 0.3251 are W86_CA's; E2t_pa 121.40138008523529 = 6.5256 x G0_sim (create_cases.py Y_MM_TENSION pins all three, rel 1e-12).",
+      "wall_budget_h and cost": "9.72 h, W86_CA's. If the clot stays (W86_TK44-like): 1756 steps, 28,187 s = 7.83 h at W86_TK44's 16.05 s a step, 8.62 h at W86_CA's 17.67 s (report 01 section 2, nc01_out '0-48.5'). If it moves like W86_CA the clock (34,992 s, 526 s of startup: capacity (34,992 - 526) / 17.67 = 1950 steps, probes/cb01_cost_out.txt) stops it near 43.5 ms; finishing would need another 923-1430 steps (report 01 section 3). Dt reads G only through the motion: dtWave, dtKV and dtKVTangent are logged, not applied (PHASE_CLOT_S26_CONFIG loggedNotApplied), dtElastic prints 4.5e15 (report 01 section 2). Same CPU model only when costs are compared.",
+      "price_basis": "steps_upper 8634, clock_stop_sets 8: W86_CA's (the generator prices 4.453 GiB upper, 3.422 GiB measured, against the 4.5 GiB child cap: margin 0.047 GiB; report 01 section 2 nc06_out; returned: W86_CA 1.767 GiB uncompressed at a clock stop, W86_TK44 1.893 GiB to the end).",
+      "launch": "BATCH 105 launch 2: a SEEDED cold start (SEED_FROM = the old gate tarball, run 20261112-121136; RESTART_FROM empty), its own session (research/designs/2026-12-02-case-b105-w86-followups.md section 3). If it stops on the clock it has its own reading (section 5) and is not continued without Alireza's word.",
+      "seed": "The pipeline echoes the sha256 of the seed's copied U and p statements in log.mmStart (fields U and p): U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2, p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947 (BATCH 104's W86_CA and W86_TK44, W86_FS, W86_DT, W86_TK and W86_LC all read these); also nCells 140250, source_time 0.0174, clot_cells_c_lt_0 16920 and the first PHASE_CLOT_LAMBDA row clotCells 16920. G4 compares these, not a hash of the tarball (build erratum E1 of docket 20261201-1955-np-modulus-rule report 06).",
+      "expectation_and_failing_text": "verbatim from research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 section 5 (the paragraph 'All three' and this child's paragraph with its table; the dry run's `expect` section requires the equality); G2's numbers and the G4 anchor are in the feeds line and in _what_a_failing_run_looks_like, outside the verbatim text."
+    }
+  },
+  {
+    "series": "y_mca",
+    "child_id": "W86_BM",
+    "adhesive_strength_pa": 0.468,
+    "be_div_scheme": "Gauss upwind",
+    "bond_hold_dilation": 4,
+    "bond_hold_penalty": 10000000.0,
+    "clot_erosion_rate": 0.0,
+    "platelet_bind_rate": 5.04,
+    "platelet_diffusivity": 0.0,
+    "platelet_inlet_density_m3": 0.0,
+    "platelet_number_density_m3": 250000000000000.0,
+    "platelet_yield_m3": 4.6296e-17,
+    "release_support_limit": 0.5,
+    "residual_chi": 0.00022222,
+    "skeleton_dilute_drag_rate": 0.0,
+    "skeleton_volume_fraction": 0.45,
+    "platelet_adhesion_speed": 0.001209,
+    "network_pressure_weight": "networkPresence",
+    "network_damage_onset_stretch": 1.5,
+    "network_damage_stretch_scale": 1.0,
+    "network_critical_stretch": 1.8,
+    "network_release_time_s": 0.00033,
+    "final_relaxation_unity": true,
+    "n_correctors": 6,
+    "proj_site_log": "yes",
+    "platelet_transport_only": true,
+    "material_label_basis": "transportedLabel",
+    "k0p_m2": 1.3233024691358022e-17,
+    "momentum_pressure_coupling": "blockCoupled",
+    "network_viscosity": "kelvinVoigt",
+    "tau_v_s": 0.001474,
+    "time_scale": 0.6662239929172198,
+    "Gc_j_m2": 9.187645833333335e-05,
+    "v_p_m3": 4.6296e-17,
+    "clot_erosion_tau_pa": 0.12,
+    "skeleton_law": "valanisLandelTrilinear",
+    "G0_phys_pa": 3060.0,
+    "skeleton_law_coeffs": {
+      "E1_pa": 5.213170903190916,
+      "E2_pa": 3.1129221657559554,
+      "D1": 0.188,
+      "D2": 0.261,
+      "kappa": 0.98,
+      "E2t_pa": 17.00953402293132,
+      "D1t": 0.0883,
+      "D2t": 0.3251
+    },
+    "elastic_courant_modulus": "tangent",
+    "elastic_courant": 0.5,
+    "be_accuracy_epsilon": 0.01,
+    "delta_t_s": 5e-06,
+    "max_delta_t_s": 5e-05,
+    "end_time_s": 0.04845,
+    "write_interval_s": 0.0242,
+    "wall_budget_h": 9.72,
+    "clot_override": {
+      "width_D0": 0.86,
+      "length_D0": 2.6666666666666665
+    },
+    "clot_length_phys_m": 0.008,
+    "mm_role": "lt",
+    "mm_seed_child": "MCA_GATE",
+    "write_schedule": {
+      "movie": [
+        [
+          0.0,
+          0.0484,
+          0.0011
+        ]
+      ],
+      "be": [
+        [
+          0.0,
+          0.0484,
+          0.0121
+        ]
+      ]
+    },
+    "movie_extra_fields": [
+      "thetaNetRef"
+    ],
+    "price_basis": {
+      "steps_upper": 8634,
+      "clock_stop_sets": 8
+    },
+    "child_cap_gib": 4.5,
+    "role": "THE MEDIAN-THROMBUS RUN, W86_BM (research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 (APPROVED by Alireza 2026-12-02 10:56, DECISIONS D1 of docket research/investigations/20261202-1004-case-b105-w86-followups/; W86_BM approved by his step 4 answer, D2), section 9; from the step 4 design research/designs/2026-12-02-step4-clot-type-link.md rev. 1 section 3d; BATCH 105 launch 4): W86_CA's card with G0_phys_pa 3060 Pa, the modulus rule's fit at Boodt's median 75 % stiffness 560 kPa with onset 1.50 (y_mm_units.modulus_from_75pct(560.0e3, 1.50, 1.0, 1.80) = 3060 Pa; step 4 report 02, probes/pa02e_n_target.out.txt L61: G0 3.060 kPa, N 183.0), its coefficients (G, E1, E2, E2t = W86_TK44's times 3060/36500). Tear stretch 1.80 and onset 1.50 unchanged, so one thing changes against W86_CA. A SEEDED cold start from the OLD gate tarball (run 20261112-121136; RESTART_FROM empty) from t = 0; it probably stops on the clock (about 1950 steps, 9.72 h). No solver change. The reader is scripts/b105_read.py.",
+    "expectation": "## W86_BM (BATCH 105 launch 4): pre-registration, verbatim from research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 (APPROVED by Alireza 2026-12-02 10:56, DECISIONS D1 of docket research/investigations/20261202-1004-case-b105-w86-followups/). Read at the last frame the run wrote, against the returned W86_CA (run 20261202-044825) and W86_TK44 (run 20261202-045706), both BATCH 104, one core, Intel Xeon 2.20 GHz, at the same frame (matched time).\n**This child feeds:** gates G1-G4 and the reading of section 9 (content past the tip plane at the 24.2 ms write; the clock-stop reading). **G2's numbers for this law:** PHASE_CLOT_S44 damageDriver=tensileStressPackingOnly sc 3.1798767299439, wT 0.93438034932666, spot07 1.0128910180117, spot10 1.2234414680857, spot13 1.2234414680857, spotEdge 1.0128910180117, Luniaxial 1.8 (to 1e-12), ltTension=asymmetric with the PHASE_CLOT_LT_TENSION rows tauHat(0.7) -0.53916609195402, tauHat(1.0883) 0.17660000000000, tauHat(1.3251) 1.18603104, tauHat(1.55) 2.65363848, tauHat(1.8) 4.28503848, tauHatPrime 1.1942528735632 / 2 / 6.5256 / 6.5256 / 6.5256, w(1.8) 0.93438034932666 (BATCH 104's echoes; the law is in units of G, so they are the same for every child here); the config echoes of THIS child: G 2.606585451595458, ltE1 5.213170903190916, ltE2 3.1129221657559554, ltE2t 17.00953402293132 (= 6.5256 G), ltD1t 0.0883, ltD2t 0.3251. **G4's anchor:** The pipeline echoes the sha256 of the seed's copied U and p statements in log.mmStart (fields U and p): U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2, p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947 (BATCH 104's W86_CA and W86_TK44, W86_FS, W86_DT, W86_TK and W86_LC all read these); also nCells 140250, source_time 0.0174, clot_cells_c_lt_0 16920 and the first PHASE_CLOT_LAMBDA row clotCells 16920. The design text below is unedited.\n\n**All three:** G1 runs to its end or the clock with no FatalError or NaN. G2 the log echoes the child's law (BATCH 104's echoes: sc 3.1798767299439, wT 0.93438034932666, spots, `ltTension=asymmetric`; G 11.133356814494324 for W86_CA_DC and W86_CAX, 18.603864791779344 for W86_M22, E2t = 6.5256 G). G3 the S44 gates (`eventsBelowLc` 0, `rampBelowLf` 0, ratioE >= 1). G4 (cold starts) the seed's U and p hashes are BATCH 104's. A failing run: any other value.\n\n- **Pre-registration.** G1-G4 as section 5, with G 31.091623850730134 x 3060/36500. Reading: content past the tip plane (x > 36.254 um) at the 24.2 ms write. W86_CA has 8.10 % there; W86_TK44 0.89 % and W86_FS 1.44 % (their difference, 0.55 points, is the floor). **Prediction (SUSPECTED): 16 % or more. FALSIFIED if 8.1 % or less** (not ahead of W86_CA). Between: ahead, by less than predicted. Also reported: clotXbar at 12.1 ms (W86_CA -27.6 um, W86_TK44 -36.4 um at 12.0 ms), torn material at matched time, the largest packing at the tip, and the stop time. **If it stops before 24.2 ms:** content past the plane at the last frame against W86_CA's at that frame, same rule (twice W86_CA's or more: as predicted; at or below W86_CA's: falsified).\n- **Risk, stated:** at a quarter of W86_CA's modulus the clot packs harder at the tip (W86_CA reached 1.31 times its resting density). A FatalError or NaN is possible and would be the result (G1 FAIL, reported with where and when).",
+    "_what_a_failing_run_looks_like": "**A FAILING run or reading of W86_BM (design research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 section 5 and 9, each gate with its failing result, in the design's own words):**\n- G1: a FatalError or a NaN before the end or the clock budget (9.72 h): the run is NOT READABLE (a clock stop is not a failure; it is read at the frames it wrote, by the substitute reading below).\n- G2: the log echoes any other value than the child's law: G 2.606585451595458, ltE1 5.213170903190916, ltE2 3.1129221657559554, ltE2t 17.00953402293132 (6.5256 G), ltD1t 0.0883, ltD2t 0.3251, ltTension not asymmetric, damageDriver not tensileStressPackingOnly, or sc, wT, a spot or Luniaxial off the kernel's numbers for this law; PHASE_CLOT_S44 damageDriver=tensileStressPackingOnly sc 3.1798767299439, wT 0.93438034932666, spot07 1.0128910180117, spot10 1.2234414680857, spot13 1.2234414680857, spotEdge 1.0128910180117, Luniaxial 1.8 (to 1e-12), ltTension=asymmetric with the PHASE_CLOT_LT_TENSION rows tauHat(0.7) -0.53916609195402, tauHat(1.0883) 0.17660000000000, tauHat(1.3251) 1.18603104, tauHat(1.55) 2.65363848, tauHat(1.8) 4.28503848, tauHatPrime 1.1942528735632 / 2 / 6.5256 / 6.5256 / 6.5256, w(1.8) 0.93438034932666 (BATCH 104's echoes; the law is in units of G, so they are the same for every child here); each to 1e-12 relative.\n- G3: `eventsBelowLc` >= 1 or `rampBelowLf` >= 1 on any PHASE_CLOT_RUPTURE line, or a stretch event with ratioE < 1.\n- G4 (cold start): another hash: the seed is not BATCH 104's. The pipeline echoes the sha256 of the seed's copied U and p statements in log.mmStart (fields U and p): U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2, p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947 (BATCH 104's W86_CA and W86_TK44, W86_FS, W86_DT, W86_TK and W86_LC all read these); also nCells 140250, source_time 0.0174, clot_cells_c_lt_0 16920 and the first PHASE_CLOT_LAMBDA row clotCells 16920.\n- The reading: content past the tip plane (x > 36.254 um) at the 24.2 ms write. W86_CA has 8.10 % there; W86_TK44 0.89 % and W86_FS 1.44 % (their difference, 0.55 points, is the floor). Prediction (SUSPECTED): 16 % or more. FALSIFIED if 8.1 % or less (not ahead of W86_CA). Between: ahead, by less than predicted.\n- Also reported: clotXbar at 12.1 ms (W86_CA -27.6 um, W86_TK44 -36.4 um at 12.0 ms), torn material at matched time, the largest packing at the tip, and the stop time.\n- If it stops before 24.2 ms: content past the plane at the last frame against W86_CA's at that frame, same rule (twice W86_CA's or more: as predicted; at or below W86_CA's: falsified).\n- Risk, stated: at a quarter of W86_CA's modulus the clot packs harder at the tip (W86_CA reached 1.31 times its resting density). A FatalError or NaN is possible and would be the result (G1 FAIL, reported with where and when).\n- Build failures (NOT results): the seed hashes other than above; the clot at t = 0 not 16,920 cells; the banner G, E1, E2 not this child's; G0_phys_pa in the dictionaries other than 3060.",
+    "_every_number_and_its_source": {
+      "inherited": "Every key is W86_CA's (BATCH 104, run 20261202-044825, returned; its generated dictionaries are in preflight/20261202-044825-am2020-main-case/case-after-run-AM2020_planar_mural_detachment/runs/W86_CA/constant; its controls entry is in cases/AM2020_planar_mural_detachment/archive/retiredChildren.json, children, child_id W86_CA) except G0_phys_pa, _every_number_and_its_source, _what_a_failing_run_looks_like, child_id, expectation, role, skeleton_law_coeffs. W86_CA's own keys are W86_FS's (BATCH 103, run 20261201-151348) with the tension-side law (BATCH 104). Design research/designs/2026-12-02-case-b105-w86-followups.md section 1: route A, no solver change, the S44 build of release 31a7c662; no new key, so every key of this entry is read by create_cases.py as it stands (y_mm_child_refusal pins the stiffness and the tension keys to G0_phys_pa).",
+      "G0_phys_pa": "3060 Pa: y_mm_units.modulus_from_75pct(560.0e3, 1.50, 1.0, 1.80) = 3060.0 (the fit per row: Boodt's median 75 % stiffness 560.0 kPa, onset stretch 1.50, onset width 1.0, at the 2 mm sample; G0 3.060 kPa, N 183.0: step 4 docket 20261202-1004-np-step4-clot-type-link probes/pa02e_n_target.out.txt L61); design section 9, DECISIONS D2. The tear stretch 1.80 is only checked by the rule (not below the row's minimum 1.80). The G0 is the law's SHEAR modulus.",
+      "skeleton_law_coeffs": "E1_pa 5.213170903190916 = 2 G0_sim, E2_pa 3.1129221657559554 = E1 x 10390 / 17400, G0_sim = 3060 x stress_ratio 8.518253109789077e-4 = 2.606585451595458 Pa (y_mm_units.child_material; probes/g_calc.py, also W86_TK44's G times 3060/36500 to 2e-15 relative; _y_mm_close pins each to the generator's own derivation); D1 0.188, D2 0.261, kappa 0.98, D1t 0.0883, D2t 0.3251 are W86_CA's; E2t_pa 17.00953402293132 = 6.5256 x G0_sim.",
+      "wall_budget_h and cost": "9.72 h, W86_CA's. A moving clot costs W86_CA's steps per millisecond (probes/cb01_cost_out.txt, W86_CA's log: 57.8 steps/ms over 0-12 ms, 39.9 over 12-43.5 ms, 44.9 over the whole run to its clock stop at 43.5 ms, step 1952): the clock allows (34,992 - 526) / 17.67 = 1950 steps, so at W86_CA's own rate the clock stops the run at 43.5 ms, at 1.3 times it at 38.7 ms, 1.45 times 35.6 ms, 1.6 times 32.6 ms; it reaches the 24.2 ms write unless its rate is above 2.04 times W86_CA's (W86_CA had 957 steps at 24.2 ms). The design's 'about 30-35 ms' (55-65 steps a ms) is a CE estimate, SUSPECTED. Up to 9.72 h; 17.67 s a step on the Xeon 2.20 GHz.",
+      "price_basis": "steps_upper 8634, clock_stop_sets 8: W86_CA's (the same write plan and cells; 4.453 GiB upper, 3.422 GiB measured, under the 4.5 GiB child cap).",
+      "launch": "BATCH 105 launch 4 (launch 3 is reserved for the continuation of the batch): a SEEDED cold start (SEED_FROM = the old gate tarball, run 20261112-121136; RESTART_FROM empty), its own session (research/designs/2026-12-02-case-b105-w86-followups.md section 9: four launches, 30 to 35 h of Colab in all).",
+      "seed": "The pipeline echoes the sha256 of the seed's copied U and p statements in log.mmStart (fields U and p): U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2, p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947 (BATCH 104's W86_CA and W86_TK44, W86_FS, W86_DT, W86_TK and W86_LC all read these); also nCells 140250, source_time 0.0174, clot_cells_c_lt_0 16920 and the first PHASE_CLOT_LAMBDA row clotCells 16920. G4 compares these, not a hash of the tarball (build erratum E1 of docket 20261201-1955-np-modulus-rule report 06).",
+      "expectation_and_failing_text": "verbatim from research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 section 5 (the paragraph 'All three') and section 9 (the Pre-registration and Risk bullets); the dry run's `expect` section requires the equality; G2's numbers and the G4 anchor are in the feeds line and in _what_a_failing_run_looks_like, outside the verbatim text."
+    }
+  },
+  {
+    "series": "y_mca",
+    "child_id": "W86_CAX",
+    "adhesive_strength_pa": 0.468,
+    "be_div_scheme": "Gauss upwind",
+    "bond_hold_dilation": 4,
+    "bond_hold_penalty": 10000000.0,
+    "clot_erosion_rate": 0.0,
+    "platelet_bind_rate": 5.04,
+    "platelet_diffusivity": 0.0,
+    "platelet_inlet_density_m3": 0.0,
+    "platelet_number_density_m3": 250000000000000.0,
+    "platelet_yield_m3": 4.6296e-17,
+    "release_support_limit": 0.5,
+    "residual_chi": 0.00022222,
+    "skeleton_dilute_drag_rate": 0.0,
+    "skeleton_volume_fraction": 0.45,
+    "platelet_adhesion_speed": 0.001209,
+    "network_pressure_weight": "networkPresence",
+    "network_damage_onset_stretch": 1.5,
+    "network_damage_stretch_scale": 1.0,
+    "network_critical_stretch": 1.8,
+    "network_release_time_s": 0.00033,
+    "final_relaxation_unity": true,
+    "n_correctors": 6,
+    "proj_site_log": "yes",
+    "platelet_transport_only": true,
+    "material_label_basis": "transportedLabel",
+    "k0p_m2": 1.3233024691358022e-17,
+    "momentum_pressure_coupling": "blockCoupled",
+    "network_viscosity": "kelvinVoigt",
+    "tau_v_s": 0.001474,
+    "time_scale": 0.6662239929172198,
+    "Gc_j_m2": 9.187645833333335e-05,
+    "v_p_m3": 4.6296e-17,
+    "clot_erosion_tau_pa": 0.12,
+    "skeleton_law": "valanisLandelTrilinear",
+    "G0_phys_pa": 13070.0,
+    "skeleton_law_coeffs": {
+      "E1_pa": 22.266713628988647,
+      "E2_pa": 13.296043368114487,
+      "D1": 0.188,
+      "D2": 0.261,
+      "kappa": 0.98,
+      "E2t_pa": 72.65183322866416,
+      "D1t": 0.0883,
+      "D2t": 0.3251
+    },
+    "elastic_courant_modulus": "tangent",
+    "elastic_courant": 0.5,
+    "be_accuracy_epsilon": 0.01,
+    "delta_t_s": 5e-06,
+    "max_delta_t_s": 5e-05,
+    "end_time_s": 0.04845,
+    "write_interval_s": 0.0242,
+    "wall_budget_h": 9.72,
+    "clot_override": {
+      "width_D0": 0.86,
+      "length_D0": 2.6666666666666665
+    },
+    "clot_length_phys_m": 0.008,
+    "mm_role": "lt",
+    "mm_seed_child": "MCA_GATE",
+    "write_schedule": {
+      "movie": [
+        [
+          0.0,
+          0.0484,
+          0.0011
+        ]
+      ],
+      "be": [
+        [
+          0.0,
+          0.0484,
+          0.0121
+        ]
+      ]
+    },
+    "movie_extra_fields": [
+      "thetaNetRef"
+    ],
+    "price_basis": {
+      "steps_upper": 2150,
+      "clock_stop_sets": 1,
+      "start_time_s": 0.04350573652
+    },
+    "child_cap_gib": 4.5,
+    "restart_kind": "continuation",
+    "restart_source_child": "W86_CA",
+    "restart_source_clock_stop": true,
+    "role": "THE CONTINUATION OF W86_CA FROM ITS CLOCK-STOP WRITE, W86_CAX (research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 (APPROVED 2026-12-02 10:56, DECISIONS D1 of docket research/investigations/20261202-1004-case-b105-w86-followups/), sections 2, 4 and 5; BATCH 105 launch 3): a restart of W86_CA's write 0.04350573652 (step 1952, the stop of run 20261202-044825 at its wall clock) on the same S44 build, run on to W86_CA's own horizon endTime 0.04845 s. Every physics key is W86_CA's; it differs in run control only (the price) and in the restart declaration (restart_kind continuation, restart_source_child W86_CA, restart_source_clock_stop true). It produces W86_CA's two pre-registered end numbers (T and v_end at 48.444 ms, OI-162), which the clock stop cut off. RESTART_FROM names the returned W86_CA tarball and SEED_FROM is refused; the solver is not changed. It may stop on the clock again (mean step below 2.5e-06 s): nothing is run past 0.04845 and it is not continued without a further decision. The reader is scripts/b105_read.py.",
+    "expectation": "## W86_CAX (BATCH 105 launch 3): pre-registration, verbatim from research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 (APPROVED 2026-12-02 10:56, DECISIONS D1 of docket research/investigations/20261202-1004-case-b105-w86-followups/). Read at the last frame the run wrote, against its source W86_CA (run 20261202-044825, clock stop at step 1952) and the returned W86_TK44 (run 20261202-045706), both BATCH 104, one core, Intel Xeon 2.20 GHz, at the same frame (matched time).\n**This child feeds:** gates G1-G3 (G4 is for the cold starts: this child restarts), the restart checks (a)-(c) of section 5 ((d) is the verification engineer's, before the release), the readings T, v_end, content and inlet flow, and the clock-stop reading if it stops again. **G2's numbers for this law:** PHASE_CLOT_S44 damageDriver=tensileStressPackingOnly sc 3.1798767299439, wT 0.93438034932666, spot07 1.0128910180117, spot10 1.2234414680857, spot13 1.2234414680857, spotEdge 1.0128910180117, Luniaxial 1.8 (to 1e-12), ltTension=asymmetric with the PHASE_CLOT_LT_TENSION rows tauHat(0.7) -0.53916609195402, tauHat(1.0883) 0.17660000000000, tauHat(1.3251) 1.18603104, tauHat(1.55) 2.65363848, tauHat(1.8) 4.28503848, tauHatPrime 1.1942528735632 / 2 / 6.5256 / 6.5256 / 6.5256, w(1.8) 0.93438034932666 (BATCH 104's echoes; the law is in units of G, so they are the same for every child here); the config echoes of THIS child: G 11.133356814494324, ltE1 22.266713628988647, ltE2 13.296043368114487, ltE2t 72.65183322866416 (= 6.5256 G), ltD1t 0.0883, ltD2t 0.3251. **The restart anchors (W86_CA's log of run 20261202-044825 and its clock-stop write 0.04350573652: step 1952, uniform/time index 1952, deltaT 3.4563879715847519e-06):** (a) the PHASE_CLOT_S25_RESTART row says `state=restored` and its five scalars equal the source's uniform/phaseClotState exactly: explicitDiffusionRate 652.50749574903273, s26ElasticRate 0, s261TransientRate 541.96376373880935, s23ContentV0 3.2679806193086382e-15, s17SecondDiffSteps 0; (b) clotUxbar at step 1953 against the least-squares straight line through the source's rows of steps 1950-1952 (against the step number) = 1.5353457527427393e-03, gate 0.3 % (1.530740e-03 to 1.539952e-03); (c) dtFluidCo of the PHASE_CLOT_DT row of step 1953 against the same line = 3.4775987706813045e-06, gate 1.5 % (3.425435e-06 to 3.529763e-06); the largest one-step residual of that line over the source's last 200 steps is 0.034 % (clotUxbar) and 0.17 % (dtFluidCo), so the gates are 8.9 and 8.6 times the source's own scatter; the reader is scripts/b105_read.py. X(21.55 ms) is read from the source's log (clotXbar, linear between the MOMENTUM rows). The design text below is unedited.\n\n**All three:** G1 runs to its end or the clock with no FatalError or NaN. G2 the log echoes the child's law (BATCH 104's echoes: sc 3.1798767299439, wT 0.93438034932666, spots, `ltTension=asymmetric`; G 11.133356814494324 for W86_CA_DC and W86_CAX, 18.603864791779344 for W86_M22, E2t = 6.5256 G). G3 the S44 gates (`eventsBelowLc` 0, `rampBelowLf` 0, ratioE >= 1). G4 (cold starts) the seed's U and p hashes are BATCH 104's. A failing run: any other value.\n\n**W86_CAX (W86_CA's two end numbers).** Restart checks, each able to fail: (a) the restored scalars equal the source's `uniform/phaseClotState` exactly (any CPU); (b) at the first restarted step (1953) clotUxbar is within 0.3 % of the straight-line extrapolation of the source's last three rows (the largest one-step residual over the source's last 200 steps is 0.033 %; a 1 % defect fails); (c) the fluid Courant step limit printed at step 1953 is within 1.5 % of the same extrapolation (largest residual 0.145 %); (d) section 4 item 5 before the release. Content at 0.0484 is reported (expected drift about 6e-10), not gated. A failing restart: any of (a)-(c) outside; the run is then not read.\nReadings: T = X(48.444 ms) - X(21.55 ms), with X(21.55 ms) from the source's log; v_end over the last 3.44 ms; content in parent / upper / lower daughter at 0.0484; inlet flow. **If it stops on the clock before 48.444 ms:** T is not read; the travel from 21.55 ms to the stop, the speed over the last 3.44 ms and the content split at the last frame are reported, and OI-162 stays open. An extrapolation, not a reading: at today's 2.32 um/ms T would be 72 to about 83 um, so a finish in that range confirms nothing. **It cannot show whether the clot leaves the daughter** (the rear is 48 um upstream of the tip plane and covers at most about 12 um). Nothing is run past 0.04845.",
+    "_what_a_failing_run_looks_like": "**A FAILING run or reading of W86_CAX (design research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 sections 4 and 5, each gate with its failing result, in the design's own words):**\n- G1: a FatalError or a NaN before the end or the clock budget (9.72 h): the run is NOT READABLE (a clock stop is not a failure; it is read by the clock-stop reading below).\n- G2: the log echoes any other value than the child's law: G 11.133356814494324, ltE1 22.266713628988647, ltE2 13.296043368114487, ltE2t 72.65183322866416 (6.5256 G), ltD1t 0.0883, ltD2t 0.3251, ltTension not asymmetric, damageDriver not tensileStressPackingOnly, or sc, wT, a spot or Luniaxial off the kernel's numbers for this law; PHASE_CLOT_S44 damageDriver=tensileStressPackingOnly sc 3.1798767299439, wT 0.93438034932666, spot07 1.0128910180117, spot10 1.2234414680857, spot13 1.2234414680857, spotEdge 1.0128910180117, Luniaxial 1.8 (to 1e-12), ltTension=asymmetric with the PHASE_CLOT_LT_TENSION rows tauHat(0.7) -0.53916609195402, tauHat(1.0883) 0.17660000000000, tauHat(1.3251) 1.18603104, tauHat(1.55) 2.65363848, tauHat(1.8) 4.28503848, tauHatPrime 1.1942528735632 / 2 / 6.5256 / 6.5256 / 6.5256, w(1.8) 0.93438034932666 (BATCH 104's echoes; the law is in units of G, so they are the same for every child here); each to 1e-12 relative.\n- G3: `eventsBelowLc` >= 1 or `rampBelowLf` >= 1 on any PHASE_CLOT_RUPTURE line, or a stretch event with ratioE < 1.\n- The restart checks (a)-(c), each able to fail: (a) the PHASE_CLOT_S25_RESTART row is not `state=restored`, or any of its five scalars differs from the source's uniform/phaseClotState (explicitDiffusionRate 652.50749574903273, s26ElasticRate 0, s261TransientRate 541.96376373880935, s23ContentV0 3.2679806193086382e-15, s17SecondDiffSteps 0); (b) clotUxbar at step 1953 is outside 1.530740e-03 to 1.539952e-03 (the straight line through the source's steps 1950-1952, 0.3 %); (c) dtFluidCo at step 1953 is outside 3.425435e-06 to 3.529763e-06 (1.5 %). A failing restart: any of (a)-(c) outside; the run is then not read (a defect of the restart, not a result about the clot).\n- The reading: T = X(48.444 ms) - X(21.55 ms), with X(21.55 ms) from the source's log, v_end over the last 3.44 ms, content in parent / upper / lower daughter at 0.0484, inlet flow. If it stops on the clock before 48.444 ms: T is not read; the travel from 21.55 ms to the stop, the speed over the last 3.44 ms and the content split at the last frame are reported, and OI-162 stays open. A finish at 72 to about 83 um is an extrapolation, not a reading: it confirms nothing. It cannot show whether the clot leaves the daughter.\n- Build failures (NOT results): restart_driver.py exits 4 (the source log has no stopAtClockTime line, the chosen write is not the log's last step, or a later full write exists) or 3 (the regenerated dictionaries differ from W86_CA's beyond the declared run control); the restarted log's first step is not 1953; the tarball is not the one of run 20261202-044825 (sha256 in the launch sheet).",
+    "_every_number_and_its_source": {
+      "inherited": "Every key is W86_CA's (BATCH 104, run 20261202-044825; its controls entry is this file's W86_CA, kept active as the source: scripts/active_set.py closes over restart_source_child, as W86_S41 stayed for W86_S41C) except child_id, restart_kind, restart_source_child, restart_source_clock_stop, price_basis, role, expectation, _what_a_failing_run_looks_like and this key (continuation_refusal: every other key equal). Design section 4 items 1-7. No solver change.",
+      "restart_kind, restart_source_child": "continuation of W86_CA: restart_driver.py restarts the source's last full write and masks only controlDict endTime and writeInterval and the movieSet*/beSet* write windows (here none differs: the end and the schedule are W86_CA's).",
+      "restart_source_clock_stop": "true (BATCH 105's new key, read only by a continuation: create_cases.continuation_refusal and restart_driver.py). W86_CA stopped on its wall clock (`stopAtClockTime(timeIndex=1951): stopping now after writing`, log line 235269 of run 20261202-044825), so its last write 0.04350573652 is the stop write and not a scheduled one (the last scheduled write before its endTime is 0.0484). The driver accepts it only on the source log's own evidence: the stopAtClockTime line, exactly one step after it, that step's time equal to the chosen write to 1e-9 relative, and the child's price_basis.start_time_s equal to it.",
+      "end_time_s": "0.04845 s: EQUAL to W86_CA's (the clock stop cut that horizon off; this child finishes it). Nothing is run past it (design section 5).",
+      "movie_extra_fields": "[thetaNetRef]: EQUAL to W86_CA's (the continuation writes its source's frames; restart_driver.py holds movieSet0 objects equal, exit 3 otherwise).",
+      "write_interval_s, write_schedule": "0.0242 s and movie [0, 0.0484, 0.0011], be [0, 0.0484, 0.0121]: W86_CA's. After the stop write 0.04350573652 the run writes the frames at 44.0, 45.1, 46.2 and 47.3 ms and the full write at 0.0484 (219 MB each of the main writes; the frames about 33 MB), and the end 0.04845.",
+      "wall_budget_h and cost": "9.72 h, W86_CA's (34,992 s). Steps: AT LEAST about 1430 (the minimum step 3.4564e-06 s over the 4.944e-3 s left; the fluid Courant step limit was still falling at the stop: 8.92e-06 to 3.479e-06 over steps 1701-1952, slope -1.6e-9 per step), so 7 h or more at 17.3-17.5 s a step (report 01 and red team 02 of the docket); the clock allows (34,992 - 526) / 17.26-17.51 = 1968-1997 steps, so it stops on the clock again if its mean step falls below 2.5e-06 s (28 % under the last step). Same CPU model only when costs are compared.",
+      "price_basis": "steps_upper 2150, clock_stop_sets 1, start_time_s 0.04350573652. steps_upper: the clock cannot allow more steps than (34,992 - 526) / 16.05 = 2147 (16.05 s a step is W86_TK44's, the fastest of the BATCH 104 pair; report 01 of the docket), rounded up to 2150. clock_stop_sets 1: a second stop writes one more full set. start_time_s: W86_CA's stop write (the log's last step `Time = 0.04350573652s`, the directory name in its tarball, uniform/time value 0.0435057365200633844 index 1952), from which y_wide_price counts the writes (full writes after it, movie and be marks after it, the stop write copied into the case); the driver refuses any other chosen write. The price from t = 0 was 2.5 GiB for about 0.6 GB real.",
+      "child_cap_gib": "4.5: W86_CA's (the series' output cap; the continuation prices far below it).",
+      "launch": "BATCH 105 launch 3: RESTART_FROM = the returned W86_CA tarball on Drive (/content/drive/MyDrive/OpenFOAM_Blood/runs/20261202-044825-am2020-main-case/case-after-run-AM2020_planar_mural_detachment.tar.gz); SEED_FROM refused (the state is the source's, not the gate's); its own session, one core.",
+      "seed": "None: a restart. G4 (the seed hashes) is for the cold starts; this child's anchors are the source's stop write (restart checks (a)-(c)). The source itself passed G4 (run record 20261202-044825: U and p hashes, 140250 cells, 16920 clot cells).",
+      "expectation_and_failing_text": "verbatim from research/designs/2026-12-02-case-b105-w86-followups.md rev. 2 section 5 (the paragraph 'All three' and the paragraphs of W86_CAX); the dry run's `expect` section requires the equality; G2's numbers and the restart anchors are in the feeds line and in _what_a_failing_run_looks_like, outside the verbatim text."
+    }
+  },
+  {
+    "series": "y_mca",
+    "child_id": "W86_BM21",
+    "adhesive_strength_pa": 0.468,
+    "be_div_scheme": "Gauss upwind",
+    "bond_hold_dilation": 4,
+    "bond_hold_penalty": 10000000.0,
+    "clot_erosion_rate": 0.0,
+    "platelet_bind_rate": 5.04,
+    "platelet_diffusivity": 0.0,
+    "platelet_inlet_density_m3": 0.0,
+    "platelet_number_density_m3": 250000000000000.0,
+    "platelet_yield_m3": 4.6296e-17,
+    "release_support_limit": 0.5,
+    "residual_chi": 0.00022222,
+    "skeleton_dilute_drag_rate": 0.0,
+    "skeleton_volume_fraction": 0.45,
+    "platelet_adhesion_speed": 0.001209,
+    "network_pressure_weight": "networkPresence",
+    "network_damage_onset_stretch": 1.5,
+    "network_damage_stretch_scale": 1.0,
+    "network_critical_stretch": 2.1,
+    "network_release_time_s": 0.00033,
+    "final_relaxation_unity": true,
+    "n_correctors": 6,
+    "proj_site_log": "yes",
+    "platelet_transport_only": true,
+    "material_label_basis": "transportedLabel",
+    "k0p_m2": 1.3233024691358022e-17,
+    "momentum_pressure_coupling": "blockCoupled",
+    "network_viscosity": "kelvinVoigt",
+    "tau_v_s": 0.001474,
+    "time_scale": 0.6662239929172198,
+    "Gc_j_m2": 9.187645833333335e-05,
+    "v_p_m3": 4.6296e-17,
+    "clot_erosion_tau_pa": 0.12,
+    "skeleton_law": "valanisLandelTrilinear",
+    "G0_phys_pa": 3060.0,
+    "skeleton_law_coeffs": {
+      "E1_pa": 5.213170903190916,
+      "E2_pa": 3.1129221657559554,
+      "D1": 0.188,
+      "D2": 0.261,
+      "kappa": 0.98,
+      "E2t_pa": 17.00953402293132,
+      "D1t": 0.0883,
+      "D2t": 0.3251
+    },
+    "elastic_courant_modulus": "tangent",
+    "elastic_courant": 0.5,
+    "be_accuracy_epsilon": 0.01,
+    "delta_t_s": 5e-06,
+    "max_delta_t_s": 5e-05,
+    "end_time_s": 0.04845,
+    "write_interval_s": 0.0242,
+    "wall_budget_h": 9.72,
+    "clot_override": {
+      "width_D0": 0.86,
+      "length_D0": 2.6666666666666665
+    },
+    "clot_length_phys_m": 0.008,
+    "mm_role": "lt",
+    "mm_seed_child": "MCA_GATE",
+    "write_schedule": {
+      "movie": [
+        [
+          0.0,
+          0.0484,
+          0.0011
+        ]
+      ],
+      "be": [
+        [
+          0.0,
+          0.0484,
+          0.0121
+        ]
+      ]
+    },
+    "movie_extra_fields": [
+      "thetaNetRef"
+    ],
+    "price_basis": {
+      "steps_upper": 8634,
+      "clock_stop_sets": 8
+    },
+    "child_cap_gib": 4.5,
+    "role": "THE TWIN OF THE MEDIAN-THROMBUS RUN, W86_BM21 (research/designs/2026-12-02-case-b105-w86-followups.md rev. 3 section 10 (APPROVED 2026-12-02 11:41, DECISIONS D3 of docket research/investigations/20261202-1004-case-b105-w86-followups/); BATCH 105 launch 5): W86_BM's card with network_critical_stretch 2.10 and nothing else changed. W86_BM is W86_CA's card with G0_phys_pa 3060 Pa, the modulus rule's fit at Boodt's median 75 % stiffness 560 kPa with onset 1.50 (y_mm_units.modulus_from_75pct(560.0e3, 1.50, 1.0, 1.80) = 3060 Pa; step 4 report 02, probes/pa02e_n_target.out.txt L61: G0 3.060 kPa, N 183.0), its coefficients (G, E1, E2, E2t = W86_TK44's times 3060/36500). The onset 1.50 and its scale are unchanged, so the fitted modulus is unchanged (the factor does not depend on the tear stretch) and one key differs from W86_BM. A SEEDED cold start from the OLD gate tarball (run 20261112-121136; RESTART_FROM empty) from t = 0; it probably stops on the clock (about 1950 steps, 9.72 h). No solver change. The reader is scripts/b105_read.py.",
+    "expectation": "## W86_BM21 (BATCH 105 launch 5): pre-registration, verbatim from research/designs/2026-12-02-case-b105-w86-followups.md rev. 3 (APPROVED 2026-12-02 11:41, DECISIONS D3 of docket research/investigations/20261202-1004-case-b105-w86-followups/). Read at the last frame the run wrote, against W86_BM (launch 4 of this batch; the same CPU model is recorded in environment.json) at the same frame (matched time); if W86_BM fails G1, against the returned W86_CA (run 20261202-044825) at matched time, labelled as two changes.\n**This child feeds:** gates G1-G4 and the reading of section 10 (torn material over W86_BM's at matched time, at 12.1 and 24.2 ms; content past the tip plane at 24.2 ms and clotXbar at 12.1 ms reported against W86_BM's). **G2's numbers for this law at tear stretch 2.10 (computed two ways: the solver's own skeletonLawKernel.H through the call sequence of phaseClotAxisymmetricFluid.C L3200-3335, and a Python port; to 6e-15 relative (the tables of 15 rows included), with W86_BM's law at 1.80 as the control reproducing BATCH 104's echoes):** PHASE_CLOT_S44 damageDriver=tensileStressPackingOnly sc 4.5291658708378, wT 1.7419357267993, spot07 0.49928306660775, spot10 0.60306942912771, spot13 0.60306942912771, spotEdge 0.49928306660775, Luniaxial 2.1 (to 1e-12); PHASE_CLOT_S34_CONFIG damageThresholdStretch 2.1, damageThresholdEnergy 1.7419357267993, damageCriticalStress 4.5291658708378; PHASE_CLOT_S14_CONFIG and PHASE_CLOT_S16_CONFIG networkCriticalStretch 2.1; criticalStretch=2.1 on each PHASE_CLOT_RUPTURE line; ltTension=asymmetric with the PHASE_CLOT_LT_TENSION rows tauHat(0.7) -0.53916609195402, tauHat(1.0883) 0.17660000000000, tauHat(1.3251) 1.18603104, tauHat(1.55) 2.65363848, tauHat(1.8) 4.28503848, tauHatPrime 1.1942528735632 / 2 / 6.5256 / 6.5256 / 6.5256, w(1.8) 0.93438034932666 (the log prints these rows at the five fixed stretches 0.7 to 1.8 whatever the tear stretch, and the law is in units of G: they are W86_BM's and BATCH 104's echoes; at the tear stretch itself tauHat(2.1) 6.2427184800000 and w(2.1) 1.7419357267993 = wT); the config echoes of THIS child: G 2.606585451595458, ltE1 5.213170903190916, ltE2 3.1129221657559554, ltE2t 17.00953402293132 (= 6.5256 G), ltD1t 0.0883, ltD2t 0.3251. **G4's anchor:** The pipeline echoes the sha256 of the seed's copied U and p statements in log.mmStart (fields U and p): U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2, p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947 (BATCH 104's W86_CA and W86_TK44, W86_FS, W86_DT, W86_TK and W86_LC all read these); also nCells 140250, source_time 0.0174, clot_cells_c_lt_0 16920 and the first PHASE_CLOT_LAMBDA row clotCells 16920. The design text below is unedited.\n\n**All three:** G1 runs to its end or the clock with no FatalError or NaN. G2 the log echoes the child's law (BATCH 104's echoes: sc 3.1798767299439, wT 0.93438034932666, spots, `ltTension=asymmetric`; G 11.133356814494324 for W86_CA_DC and W86_CAX, 18.603864791779344 for W86_M22, E2t = 6.5256 G). G3 the S44 gates (`eventsBelowLc` 0, `rampBelowLf` 0, ratioE >= 1). G4 (cold starts) the seed's U and p hashes are BATCH 104's. A failing run: any other value.\n\n- **Pre-registration.** G1-G4 as section 5, with W86_BM's G. Main reading: torn material (`rupturedContentFraction`) over W86_BM's at matched time, at 12.1 and 24.2 ms (or at the earlier of the two runs' last frames if either stops before 24.2 ms). Floor 15 %. **Prediction (SUSPECTED): the twin tears less, a ratio of 0.85 or below at 24.2 ms. FALSIFIED if 1.0 or above.** Between 0.85 and 1.0: less, inside the floor, not attributed. **No prediction on where the clot goes:** content past the tip plane at 24.2 ms and clotXbar at 12.1 ms are reported against W86_BM's; a difference below 0.55 points (content) is not attributed. (Precedent: W86_TK against W86_LC changed the pulled side of the law and moved the torn content only.)\n- **Depends on W86_BM:** if W86_BM fails G1, the twin is read against W86_CA at matched time with the same rules and the comparison is labelled as two changes (modulus and tear stretch).",
+    "_what_a_failing_run_looks_like": "**A FAILING run or reading of W86_BM21 (design research/designs/2026-12-02-case-b105-w86-followups.md rev. 3 section 5 and 10, each gate with its failing result, in the design's own words):**\n- G1: a FatalError or a NaN before the end or the clock budget (9.72 h): the run is NOT READABLE (a clock stop is not a failure; it is read at the frames it wrote, by the substitute reading below).\n- G2: the log echoes any other value than the child's law: G 2.606585451595458, ltE1 5.213170903190916, ltE2 3.1129221657559554, ltE2t 17.00953402293132 (6.5256 G), ltD1t 0.0883, ltD2t 0.3251, ltTension not asymmetric, damageDriver not tensileStressPackingOnly, or sc, wT, a spot, Luniaxial or the tear stretch 2.1 off the kernel's numbers for this law (computed two ways: the solver's own skeletonLawKernel.H through the call sequence of phaseClotAxisymmetricFluid.C L3200-3335, and a Python port; to 6e-15 relative (the tables of 15 rows included), with W86_BM's law at 1.80 as the control reproducing BATCH 104's echoes); PHASE_CLOT_S44 damageDriver=tensileStressPackingOnly sc 4.5291658708378, wT 1.7419357267993, spot07 0.49928306660775, spot10 0.60306942912771, spot13 0.60306942912771, spotEdge 0.49928306660775, Luniaxial 2.1 (to 1e-12); PHASE_CLOT_S34_CONFIG damageThresholdStretch 2.1, damageThresholdEnergy 1.7419357267993, damageCriticalStress 4.5291658708378; PHASE_CLOT_S14_CONFIG and PHASE_CLOT_S16_CONFIG networkCriticalStretch 2.1; criticalStretch=2.1 on each PHASE_CLOT_RUPTURE line; ltTension=asymmetric with the PHASE_CLOT_LT_TENSION rows tauHat(0.7) -0.53916609195402, tauHat(1.0883) 0.17660000000000, tauHat(1.3251) 1.18603104, tauHat(1.55) 2.65363848, tauHat(1.8) 4.28503848, tauHatPrime 1.1942528735632 / 2 / 6.5256 / 6.5256 / 6.5256, w(1.8) 0.93438034932666 (the log prints these rows at the five fixed stretches 0.7 to 1.8 whatever the tear stretch, and the law is in units of G: they are W86_BM's and BATCH 104's echoes; at the tear stretch itself tauHat(2.1) 6.2427184800000 and w(2.1) 1.7419357267993 = wT); each to 1e-12 relative.\n- G3: `eventsBelowLc` >= 1 or `rampBelowLf` >= 1 on any PHASE_CLOT_RUPTURE line, or a stretch event with ratioE < 1.\n- G4 (cold start): another hash: the seed is not BATCH 104's. The pipeline echoes the sha256 of the seed's copied U and p statements in log.mmStart (fields U and p): U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2, p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947 (BATCH 104's W86_CA and W86_TK44, W86_FS, W86_DT, W86_TK and W86_LC all read these); also nCells 140250, source_time 0.0174, clot_cells_c_lt_0 16920 and the first PHASE_CLOT_LAMBDA row clotCells 16920.\n- The reading: torn material (`rupturedContentFraction`) over W86_BM's at matched time, at 12.1 and 24.2 ms (or at the earlier of the two runs' last frames if either stops before 24.2 ms). Floor 15 %. Prediction (SUSPECTED): the twin tears less, a ratio of 0.85 or below at 24.2 ms. FALSIFIED if 1.0 or above. Between 0.85 and 1.0: less, inside the floor, not attributed.\n- No prediction on where the clot goes: content past the tip plane at 24.2 ms and clotXbar at 12.1 ms are reported against W86_BM's; a difference below 0.55 points (content) is not attributed.\n- Depends on W86_BM: if W86_BM fails G1, the twin is read against W86_CA at matched time with the same rules and the comparison is labelled as two changes (modulus and tear stretch).\n- Build failures (NOT results): the seed hashes other than above; the clot at t = 0 not 16,920 cells; the banner G, E1, E2 not W86_BM's; network_critical_stretch in the dictionaries other than 2.1; G0_phys_pa in the dictionaries other than 3060.",
+    "_every_number_and_its_source": {
+      "inherited": "Every key is W86_BM's (this file, BATCH 105 launch 4) except network_critical_stretch, _every_number_and_its_source, _what_a_failing_run_looks_like, child_id, expectation, role; W86_BM's own keys are W86_CA's (BATCH 104, run 20261202-044825, returned; its generated dictionaries are in preflight/20261202-044825-am2020-main-case/case-after-run-AM2020_planar_mural_detachment/runs/W86_CA/constant; its controls entry is in cases/AM2020_planar_mural_detachment/archive/retiredChildren.json, children, child_id W86_CA) except G0_phys_pa and skeleton_law_coeffs. W86_CA's own keys are W86_FS's (BATCH 103, run 20261201-151348) with the tension-side law (BATCH 104). Design research/designs/2026-12-02-case-b105-w86-followups.md section 1: route A, no solver change, the S44 build of release 31a7c662; no new key, so every key of this entry is read by create_cases.py as it stands (y_mm_child_refusal pins the stiffness and the tension keys to G0_phys_pa).",
+      "network_critical_stretch": "2.10: design section 10 (rev. 3), DECISIONS D3. Source: retrieved emboli that broke in one place tear at a stretch of 2.0-3.5 (source 207-SUPP, Table 1A-C); a clot of Boodt's median composition at about 2.1-2.25 in the model's measure (step 4 report 11 item 3, SUSPECTED, a lower end). The generator checks only 1 < onset 1.50 < 2.10 (y_mm_rupture_stretch_refusal) and the series' tear-stretch rule; the key is one of the clot keys a clot child may differ from its gate in (Y_MM_LT_CLOT_KEYS).",
+      "G0_phys_pa": "3060 Pa, W86_BM's: y_mm_units.modulus_from_75pct(560.0e3, 1.50, 1.0, 2.10) = 3060.0, the same row as W86_BM (Boodt's median 75 % stiffness 560.0 kPa, onset 1.50, width 1.0; step 4 docket 20261202-1004-np-step4-clot-type-link probes/pa02e_n_target.out.txt L61); the tear stretch 2.10 is only checked by the rule (not below the row's minimum 1.80), so it passes. The G0 is the law's SHEAR modulus.",
+      "skeleton_law_coeffs": "E1_pa 5.213170903190916 = 2 G0_sim, E2_pa 3.1129221657559554 = E1 x 10390 / 17400, G0_sim = 3060 x stress_ratio 8.518253109789077e-4 = 2.606585451595458 Pa (y_mm_units.child_material; probes/g_calc.py, also W86_TK44's G times 3060/36500 to 2e-15 relative; _y_mm_close pins each to the generator's own derivation); D1 0.188, D2 0.261, kappa 0.98, D1t 0.0883, D2t 0.3251 are W86_CA's; E2t_pa 17.00953402293132 = 6.5256 x G0_sim. Equal to W86_BM's (the card's difference from W86_BM is the one key above).",
+      "g2_numbers_at_2.10": "sc 4.5291658708378, wT 1.7419357267993 (14 digits of 4.529165870837773 and 1.7419357267992617), spot07 / spotEdge 0.49928306660775, spot10 / spot13 0.60306942912771, Luniaxial 2.1: WAY 1 the solver's skeletonLawKernel.H (the header itself, read-only) through the call sequence of phaseClotAxisymmetricFluid.C L3200-3335, research/investigations/20261201-1955-np-modulus-rule/probes/ce06_g2_kernel.cpp compiled with clang++ -O0 -std=c++11 -I user-applications/phaseClotAxisymmetricFluid, arguments W86_BM's law (E1 5.213170903190916, E2 3.1129221657559554, D1 0.188, D2 0.261, kappa 0.98, E2t 17.00953402293132, D1t 0.0883, D2t 0.3251), lc 2.1, residualChi 0.00022222, phi0 0.45; WAY 2 ce06_g2.py's Python port (makeLaw, tau, w, f = sc and the bisection of L(f = sc)) plus a port of tensileState / tensileDriverRatio for the four spots: the two agree to sc 0, wT 5.1e-16, spots 1.3e-15 (relative), Luniaxial 0 (absolute). The control: the same two routes at lc 1.80 on W86_BM's law give BATCH 104's echoes (sc 3.1798767299439, wT 0.93438034932666, spots 1.0128910180117 / 1.2234414680857) and the returned W86_CA log's own digits to 2e-15 (sc 3.1798767299439121). Scripts and outputs: research/investigations/20261202-1004-case-b105-w86-followups/probes/ce07_g2_bm21.py and ce07_g2_bm21.out.txt.",
+      "wall_budget_h and cost": "9.72 h, W86_CA's, priced as W86_BM: the same write plan and cells (price_basis below). The clock allows (34,992 - 526) / 17.67 = 1950 steps (W86_CA's log, 17.67 s a step on the Xeon 2.20 GHz; probes/cb01_cost_out.txt of the BATCH 105 docket), so the run probably stops on the clock as W86_BM does; whether a clot that tears less costs more or fewer steps a millisecond is not known (SUSPECTED either way). Up to 9.72 h.",
+      "price_basis": "steps_upper 8634, clock_stop_sets 8: W86_BM's and W86_CA's (the same write plan and cells; 4.453 GiB upper, 3.422 GiB measured, under the 4.5 GiB child cap).",
+      "launch": "BATCH 105 launch 5 (launch 3 is the continuation): a SEEDED cold start (SEED_FROM = the old gate tarball, run 20261112-121136; RESTART_FROM empty), its own session (research/designs/2026-12-02-case-b105-w86-followups.md section 10: five launches, about 40-45 h of Colab in all).",
+      "seed": "The pipeline echoes the sha256 of the seed's copied U and p statements in log.mmStart (fields U and p): U e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2, p 1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947 (BATCH 104's W86_CA and W86_TK44, W86_FS, W86_DT, W86_TK and W86_LC all read these); also nCells 140250, source_time 0.0174, clot_cells_c_lt_0 16920 and the first PHASE_CLOT_LAMBDA row clotCells 16920. G4 compares these, not a hash of the tarball (build erratum E1 of docket 20261201-1955-np-modulus-rule report 06).",
+      "expectation_and_failing_text": "verbatim from research/designs/2026-12-02-case-b105-w86-followups.md rev. 3 section 5 (the paragraph 'All three') and section 10 (the Pre-registration, no-prediction and Depends-on bullets); the dry run's `expect` section requires the equality; G2's numbers at 2.10 and the G4 anchor are in the feeds line and in _what_a_failing_run_looks_like, outside the verbatim text."
     }
   },
  {

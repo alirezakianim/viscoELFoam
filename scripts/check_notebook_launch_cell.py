@@ -42,7 +42,7 @@ import check_notebook_cell_order as cell_order  # noqa: E402
 NOTEBOOK = ROOT / active_set.NOTEBOOK
 PLANT_SEEDED = (93, (1,))      # the cold launch the self-test seeds when the notebook has no SEEDED launch pending
 SEED_ASSEMBLY = "(['--seed-from', SEED_FROM] if SEED_FROM else [])"      # how the cell appends the flag after launch_plan
-FAKE_SEED_NAME = "case-after-run-FAKE-GATE.tar.gz"      # the old gate tarball of a seeded chain's session 1 (a path on Drive; the stub runner never opens it)
+FAKE_SEED_NAME = "20261112-121136-am2020-main-case/case-after-run-FAKE-GATE.tar.gz"      # the old gate tarball of a seeded chain's session 1 (a path on Drive; the stub runner never opens it)
 POPEN = "process = subprocess.Popen(runner_argv(runner, run_id, runner_args, ONLY), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)"
 GIT = ["git", "-c", "user.name=launch-cell-guard", "-c", "user.email=guard@localhost", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
 
@@ -190,13 +190,13 @@ def judge(ns: dict, batch: int, launch: int, err, argvs, restart: str, seed: str
     return bad
 
 
-def run_batch(ns, src_cell, batch, launches, env, td, planted, seed_override=None):
+def run_batch(ns, src_cell, batch, launches, env, td, planted, seed_override=None, restart_override=None):
     """Every launch of `batch` -> [(batch, launch, [problems], only)]; the launches share one content directory. A launch of SEED_LAUNCHES gets SEED_FROM = a fake gate tarball (seed_override replaces it)."""
     out = []
     content = td / f"content_b{batch}"
     for launch in launches:
         pr = ns.get("PROBE_RUNS", {}).get((batch, launch))
-        restart = f"{content}/prev/case-after-run-{pr[2]}.tar.gz" if pr else ""
+        restart = (f"{content}/prev/case-after-run-{pr[2]}.tar.gz" if pr else "") if restart_override is None else restart_override
         seed = (f"{content}/prev/{FAKE_SEED_NAME}" if launch in ns.get("SEED_LAUNCHES", {}).get(batch, ()) else "") if seed_override is None else seed_override
         src = patch(src_cell, content, planted, env["url"], env["tag"], env["digest"], batch, launch, restart, seed)
         err, argvs, _stdout = run_cell(src, content)
@@ -275,6 +275,16 @@ def self_test(repo: Path) -> int:
         else:      # planted: the shipped rule is the generic one (a SEED_FROM on a launch SEED_LAUNCHES does not list is refused), run on the UNPLANTED cell
             r = run_batch(ns, cell, SB, SL[:1], env, td, planted, seed_override=f"{td}/prev/{FAKE_SEED_NAME}")[0]
             expect(f"BATCH {SB} launch {SL[0]} (not seeded in the notebook) with a SEED_FROM set: the cell STOPS with launch_plan's refusal", r[2] and "SEED_FROM is read only by a SEEDED launch" in r[2][0] and "ValueError" in r[2][0], str(r))
+        if ns_s is ns:      # BATCH 105's cold-start refusal has two halves a mutant could drop: RESTART_FROM set, and a SEED_FROM that is not the old gate's run (20261112-121136); each negative is run on the real cell and on a cell without that half (the negative must be able to fail)
+            half = {"RESTART_FROM": ("restart_from or not seed_from or '20261112-121136'", "not seed_from or '20261112-121136'", dict(restart_override=f"{td}/prev/case-after-run-20261202-044825.tar.gz")),
+                    "the seed run id": ("or '20261112-121136' not in str(seed_from)", "", dict(seed_override=f"{td}/prev/20261202-044825-am2020-main-case/case-after-run-W86_CA.tar.gz"))}
+            for name, (drop, keep, kw) in half.items():
+                refused = lambda r: bool(r[2]) and "SEEDED COLD start" in r[2][0] and "ValueError" in r[2][0]
+                r = run_batch(ns, cell, SB, SL[:1], env, td, planted, **kw)[0]
+                expect(f"BATCH {SB} launch {SL[0]} with a cold-start input that breaks {name}: the cell STOPS with the SEEDED COLD start refusal", refused(r), str(r))
+                assert cell.count(drop) == 1, f"self-test: the cell no longer holds the cold-start clause {drop!r} once"
+                r = run_batch(ns, cell.replace(drop, keep), SB, SL[:1], env, td, planted, **kw)[0]
+                expect(f"a cell without {name} in that refusal ACCEPTS the same launch (the negative can fail)", not refused(r), str(r))
         assert cell_s.count(SEED_ASSEMBLY) == 1, "self-test: the cell no longer appends --seed-from as SEED_ASSEMBLY, once"
         r = run_batch(ns_s, cell_s.replace(SEED_ASSEMBLY, "[]"), SB, SL[:1], env, td, planted)[0]
         expect("a cell that stops appending --seed-from: the launch FAILS (--seed-from absent)", r[2] and "--seed-from absent" in r[2][0], str(r))

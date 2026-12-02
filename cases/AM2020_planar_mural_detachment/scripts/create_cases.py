@@ -2133,7 +2133,7 @@ def movie_extra_list_refusal(child: dict, series: dict) -> None:
 def movie_extra_refusal(child: dict, series: dict) -> None:
     """S44 (BATCH 103, W86_FS: thetaNetRef in every movie frame, OI-158): movie_extra_fields on a child that is not a probe_arm child (that kind's own rules are probe_arm_refusal's). It is read by y_wide_function_objects
     for a COLD-START child of a wide series only: a restart child's movie set is its source's (restart_driver.py declares the probe_arm difference and no other), so a restart or continuation naming it is refused."""
-    if "movie_extra_fields" not in child or child.get(RESTART_KIND_KEY) == PROBE_ARM_KIND:
+    if "movie_extra_fields" not in child or child.get(RESTART_KIND_KEY) == PROBE_ARM_KIND or CLOCK_STOP_KEY in child:      # a clock-stop continuation names it EQUAL to its source's: continuation_refusal holds that
         return
     cid = child["child_id"]
     if child["series"] not in Y_WIDE_SERIES:
@@ -2178,6 +2178,8 @@ def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
     stray = [k for k in PROBE_ARM_ONLY_KEYS if k in child and child.get(RESTART_KIND_KEY) != PROBE_ARM_KIND]
     if stray:
         raise ValueError(f"{child['child_id']}: {', '.join(stray)} is read only by a restart_kind {PROBE_ARM_KIND} child (the measuring key and the extra movie fields of design 2026-11-24-probe-late-slide.md); here it would be silently inert")
+    if CLOCK_STOP_KEY in child and child.get(RESTART_KIND_KEY) != CONTINUATION_KIND:
+        raise ValueError(f"{child['child_id']}: {CLOCK_STOP_KEY} is read only by a restart_kind {CONTINUATION_KIND} child (restart_driver.py: it restarts the source's clock-stop write); here it would be silently inert")
     movie_extra_refusal(child, series)
     if REPEATS_KEY in child and not is_fixed_dt_reader(child):
         raise ValueError(f"{child['child_id']}: {REPEATS_KEY} is read only by a fixed_dt reading child (fixed_dt_refusal's twin rule and the scorer's pinned reference); here it would be silently inert")
@@ -2348,7 +2350,11 @@ def fixed_dt_end_refusal(child: dict, src: dict, dt: float) -> None:
 # wall_budget_h) and its prose; restart_driver.py masks controlDict endTime, writeInterval and the movieSet*/beSet* windows (their objects stay equal) and refuses a chosen write that is not the source's last scheduled
 # write. write_schedule is free because the source's frames end at the source's end, and the end rule (y_wide_child_refusal) refuses an end past the last movie mark (report 07b). S34 markers required (no exemption).
 CONTINUATION_KIND = "continuation"
-CONTINUATION_FREE = {"child_id", "role", "expectation", "end_time_s", "write_interval_s", "write_schedule", "wall_budget_h", RESTART_KIND_KEY, "restart_source_child"}
+# BATCH 105, W86_CAX (design research/designs/2026-12-02-case-b105-w86-followups.md sec. 4 items 1, 2 and 7): `restart_source_clock_stop: true` is read ONLY by a continuation. The source stopped on the wall clock (OpenFOAM's stopAtClockTime
+# writes, then stops), so its last write is at the stop, not at a scheduled time, and its horizon was never reached: the child finishes the SOURCE'S OWN horizon (end_time_s EQUAL to the source's), carries the source's movie set (movie_extra_fields EQUAL), and is
+# priced from the stop write (price_basis.start_time_s). restart_driver.py accepts the stop write only on the source log's own evidence (the stopAtClockTime line, then the one step it wrote) and refuses it otherwise (exit 4).
+CLOCK_STOP_KEY = "restart_source_clock_stop"
+CONTINUATION_FREE = {"child_id", "role", "expectation", "end_time_s", "write_interval_s", "write_schedule", "wall_budget_h", RESTART_KIND_KEY, "restart_source_child", CLOCK_STOP_KEY}
 
 
 def continuation_refusal(child: dict, series: dict, by_id: dict) -> None:
@@ -2369,16 +2375,32 @@ def continuation_refusal(child: dict, series: dict, by_id: dict) -> None:
     k = math.floor(se / sw + 1e-9) if _is_number(se) and _is_number(sw) and sw > 0 else 0
     if not (_is_number(se) and _is_number(sw) and _is_number(et) and _is_number(dtm)) or k < 1 or not 0 <= se - k * sw <= dtm * (1 + 1e-9):
         raise ValueError(f"{cid}: its source {src_id}'s end_time_s {se!r} must lie within one max_delta_t_s {dtm!r} after a whole number of its write_interval_s {sw!r}: otherwise its last scheduled write is not at its end and there is nothing to continue")
-    if not et > se:
+    clock = child.get(CLOCK_STOP_KEY, _MISSING)
+    if clock is not _MISSING:
+        # BATCH 105 (W86_CAX): the source stopped on the wall clock before it reached its end, so the child finishes the SOURCE'S OWN horizon: end_time_s EQUAL to it (later would be another horizon, earlier nothing to run). Its movie set is its source's, so a
+        # movie_extra_fields differing from the source's is refused in these words (without the key a continuation may name none: movie_extra_refusal); its price_basis carries start_time_s, the stop write the output is priced from, inside (0, the source's end).
+        if clock is not True:
+            raise ValueError(f"{cid}: {CLOCK_STOP_KEY} {clock!r} must be true (the key is read by presence; any other value would leave a child that looks like a clock-stop continuation and is not)")
+        if not _is_number(et) or et != se:
+            raise ValueError(f"{cid}: end_time_s {et!r} must EQUAL its source's {se!r} under {CLOCK_STOP_KEY}: the source's clock stop cut off that horizon and the continuation finishes it (a later end is another experiment)")
+        if child.get("movie_extra_fields", _MISSING) != src.get("movie_extra_fields", _MISSING):
+            raise ValueError(f"{cid}: movie_extra_fields {child.get('movie_extra_fields', _MISSING)!r} differs from its source {src_id}'s {src.get('movie_extra_fields', _MISSING)!r}: a clock-stop continuation writes its source's frames, so the movie set must be EQUAL (name the source's list, or neither)")
+        if "movie_extra_fields" in child:
+            movie_extra_list_refusal(child, series)
+        t0 = (child.get("price_basis") or {}).get("start_time_s") if isinstance(child.get("price_basis"), dict) else None
+        if not _is_number(t0) or not 0.0 < t0 < se:
+            raise ValueError(f"{cid}: price_basis.start_time_s {t0!r} must be a number inside (0, the source's end {se!r}): the time of the source's clock-stop write, which the output is priced from (restart_driver.py refuses any other chosen write)")
+    elif not et > se:
         raise ValueError(f"{cid}: end_time_s {et!r} must be later than its source's {se!r} (nothing to run)")
     # S41 probe W86_TC (design 2026-11-28-S41-rest-probe-W86_TC.md sec. 2): a continuation may run TODAY's solver on its source's state, i.e. name solver_library in GATE_LIBRARIES while its source runs the live build.
     # The key picks the binary (child.env), not the physics: no dictionary reads it. Any other library, or a source that names one itself, stays under the equality rule below.
     lib = child.get("solver_library", _MISSING)
     if lib is not _MISSING and (lib not in GATE_LIBRARIES or "solver_library" in src):
         raise ValueError(f"{cid}: a continuation may name solver_library only in {list(GATE_LIBRARIES)} and only when its source {src_id} names none (today's solver on the source's state); got {lib!r}, source {src.get('solver_library', 'none')!r}")
-    diff = sorted(k for k in set(child) | set(src) if k not in CONTINUATION_FREE and (k != "solver_library" or lib is _MISSING) and not k.startswith("_") and child.get(k, _MISSING) != src.get(k, _MISSING))
+    free = CONTINUATION_FREE | ({"price_basis"} if clock is not _MISSING else set())      # the output of a continuation of a clock stop is priced from the stop (y_wide_price), not on the source's whole run
+    diff = sorted(k for k in set(child) | set(src) if k not in free and (k != "solver_library" or lib is _MISSING) and not k.startswith("_") and child.get(k, _MISSING) != src.get(k, _MISSING))
     if diff:
-        raise ValueError(f"{cid}: differs from its source {src_id} in {diff}; a continuation carries the source's physics unchanged (free: {sorted(CONTINUATION_FREE - {'child_id'})}, solver_library as above, and underscore notes)")
+        raise ValueError(f"{cid}: differs from its source {src_id} in {diff}; a continuation carries the source's physics unchanged (free: {sorted(free - {'child_id'})}, solver_library as above, and underscore notes)")
 
 
 def adaptive_dt_refusal(child: dict, series: dict, by_id: dict) -> None:
@@ -3771,11 +3793,18 @@ def y_wide_price(child: dict, series: dict, cells: int) -> dict:
     fulls = y_wide_marks([(0.0, end_eff, wi)], end_eff) | {round(end_eff, 9)}
     mv = y_wide_marks(win.get("movie", []), end_eff) - fulls
     bw = y_wide_marks(win.get("be", []), end_eff) - fulls
+    copy_sets = 0
+    if CLOCK_STOP_KEY in child:
+        # BATCH 105 (design sec. 4 item 7): a continuation of a clock stop writes only what lies after the stop write, plus that write copied into the case (it rides in the tarball: one full set); priced from t = 0 it was 2.5 GiB for about 0.6 GB
+        t0 = float(child["price_basis"]["start_time_s"])
+        later = lambda marks: {t for t in marks if t > t0 + 1e-9}
+        fulls, mv, bw, copy_sets = later(fulls), later(mv) - later(fulls), later(bw) - later(fulls), 1
     fixed = steps * (o["log_bytes_per_step"] + o["fo_dat_bytes_per_step"])
     ex_up, ex_me = probe_arm_extra_bytes(child, cells, o)      # S44: a cold-start child's movie_extra_fields, at every movie write (0 for a child without the key)
-    b_up, b_me = _wide_bytes(o, s, len(bw), len(fulls) + sets, len(mv), fixed, ex_up, ex_me)
+    b_up, b_me = _wide_bytes(o, s, len(bw), len(fulls) + sets + copy_sets, len(mv), fixed, ex_up, ex_me)
     return {"cells": cells, "steps": steps, "n_movie_writes": len(mv), "n_be_writes": len(bw), "n_full_writes": len(fulls), "clock_stop_sets": sets,
             "log_and_dat_bytes": fixed, "bytes": b_up, "gib": b_up / GIB, "bytes_measured": b_me, "gib_measured": b_me / GIB, "child_cap_gib": _wide_child_cap(child, o),
+            **({"restart_copy_sets": copy_sets, "start_time_s": t0} if copy_sets else {}),
             **({"movie_extra_bytes_upper_per_write": ex_up, "movie_extra_bytes_measured_per_write": ex_me} if ex_up else {})}
 
 
@@ -3801,6 +3830,7 @@ def y_wide_write_plan(child: dict, series: dict, cells: int) -> dict:
     """child.json `write_plan`: what the child writes if it survives, with the marks it is priced on (the same y_wide_price the output guard and the batch cap use)."""
     plan = y_wide_price(child, series, cells)
     plan["form"] = ("fixed_dt: the copied start write + " + ("the last purgeWrite per-step writes of a reading child" if is_fixed_dt_reader(child) else "one stop write of the warm-up") + " + constant/ + the log, on the measured sizes of the returned run it restarts from" if child.get(RESTART_KIND_KEY) == "fixed_dt"
+                    else "continuation of a clock stop: the writes after the stop write (price_basis.start_time_s), the stop write copied into the case, the clock-stop restart sets and the log" if CLOCK_STOP_KEY in child
                     else "restart probe: restart_probe_steps steps from the source's write; the upper bound of marks inside steps x dtMax, plus the copied restart write" if "restart_source_child" in child
                     else "dry run: the stop's full write plus the marks reached within stop_after_step x dtMax" if "stop_after_step" in child
                     else "per-child schedule: main (full) writes + movie and be windows + restart sets + log, priced on the B85 S1 returned run")
@@ -3917,8 +3947,9 @@ def wide_schedule_refusal(child: dict, series: dict, stadium: bool) -> None:
         if isinstance(wh, bool) or not isinstance(wh, (int, float)) or not 0 < wh <= 11.0:
             raise ValueError(f"{cid}: a wide-series child needs wall_budget_h in (0, 11] h (the stopAtClockTime backstop inside one Colab session); got {wh!r}")
         pb = child.get("price_basis")
-        if not isinstance(pb, dict) or sorted(k for k in pb if not k.startswith("_")) != sorted(WIDE_PRICE_KEYS):
-            raise ValueError(f"{cid}: price_basis must hold exactly {list(WIDE_PRICE_KEYS)} (the steps and the clock-stop restart sets the output is priced on); got {pb!r}")
+        want_pb = sorted(WIDE_PRICE_KEYS + (("start_time_s",) if CLOCK_STOP_KEY in child else ()))      # start_time_s: a clock-stop continuation is priced from the stop write (y_wide_price)
+        if not isinstance(pb, dict) or sorted(k for k in pb if not k.startswith("_")) != want_pb:
+            raise ValueError(f"{cid}: price_basis must hold exactly {want_pb} (the steps and the clock-stop restart sets the output is priced on{', and the stop write the continuation is priced from' if CLOCK_STOP_KEY in child else ''}); got {pb!r}")
         if not _plain_int(pb["steps_upper"]) or pb["steps_upper"] < 1 or not _plain_int(pb["clock_stop_sets"]) or pb["clock_stop_sets"] < 0:
             raise ValueError(f"{cid}: price_basis.steps_upper must be an integer >= 1 and clock_stop_sets an integer >= 0 (got {pb!r})")
     et = child.get("end_time_s")
@@ -4475,7 +4506,7 @@ def y_mm_pairs_refusal(controls: dict) -> None:
                 if cc_.get(Y_MM_SEED_KEY) != by_role[src]["child_id"]:
                     raise ValueError(f"{cc_['child_id']}: {Y_MM_SEED_KEY} {cc_.get(Y_MM_SEED_KEY)!r} must be the {src} child {by_role[src]['child_id']!r} (design Amendment 2.1 #5)")
         free = {"child_id", "mm_role", Y_MM_SEED_KEY, "role", "expectation", "end_time_s", "write_interval_s", "write_schedule", "wall_budget_h", "price_basis", "clot_override", Y_MM_LT_CLOT_LENGTH_KEY, WIDE_CHILD_CAP_KEY,
-                "stop_after_step", "solver_library", S26_EPS_KEY, "movie_extra_fields"}   # movie_extra_fields (S44, W86_FS): the field list of the movie frames, an output key like the cap (movie_extra_refusal); S26_EPS_KEY (be_accuracy_epsilon; W86_H, BATCH 100, design 2026-11-28-S41-revert-and-W86-half-tolerance.md sec. 2.2): the declared per-step tolerance is step control, not state: it sets the size of the steps taken from the gate's write, and the gate's write is the same state under any value (s26_epsilon_refusal holds its range); the cap is an output-size key, not physics; S37 run 1 (BATCH 95): the 60-step start-up children carry the step stop and (the shipped arm) the s36 library, both run control (y_wide_child_refusal admits solver_library only as s36 beside a stop_after_step)
+                "stop_after_step", "solver_library", S26_EPS_KEY, "movie_extra_fields", "max_delta_t_s"}   # max_delta_t_s (BATCH 105, W86_CA_DC, design research/designs/2026-12-02-case-b105-w86-followups.md section 2): the step cap is step control like be_accuracy_epsilon, not state: it sets the size of the steps taken from the gate's write (written to controlDict maxDeltaT and read back by y_wide_controldict_apply; priced by y_wide_price; refused above the series' by the key loop of the entry rule); movie_extra_fields (S44, W86_FS): the field list of the movie frames, an output key like the cap (movie_extra_refusal); S26_EPS_KEY (be_accuracy_epsilon; W86_H, BATCH 100, design 2026-11-28-S41-revert-and-W86-half-tolerance.md sec. 2.2): the declared per-step tolerance is step control, not state: it sets the size of the steps taken from the gate's write, and the gate's write is the same state under any value (s26_epsilon_refusal holds its range); the cap is an output-size key, not physics; S37 run 1 (BATCH 95): the 60-step start-up children carry the step stop and (the shipped arm) the s36 library, both run control (y_wide_child_refusal admits solver_library only as s36 beside a stop_after_step)
         g = by_role["gate"]
         for a in lts:        # S33: each clot child differs from its gate only in the free keys plus the two rupture stretches and the toughness (Gc_phys_j_m2 and its derived Gc_j_m2, checked in y_mm_child_refusal)
             diff = sorted(k for k in (set(a) | set(g)) if not k.startswith("_") and k not in free and k not in Y_MM_LT_CLOT_KEYS and a.get(k) != g.get(k))
@@ -7386,7 +7417,7 @@ def main() -> int:
                 json.dumps(_sd, indent=1) + "\n")
             spec["seed_theta_peak"] = _sd
         # S25 B76-RT: what Allrun, restart_driver.py and step_stop_watcher.py read from child.json (only a child that names them).
-        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY) + PROBE_ARM_ONLY_KEYS + ("movie_extra_fields",):       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
+        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY, CLOCK_STOP_KEY) + PROBE_ARM_ONLY_KEYS + ("movie_extra_fields",):       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
             if _k in child:
                 spec[_k] = child[_k]
         if child.get(RESTART_KIND_KEY) == PROBE_ARM_KIND and child.get("tau_v_s") != spec_by_id[child["restart_source_child"]].get("tau_v_s"):

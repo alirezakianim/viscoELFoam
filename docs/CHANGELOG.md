@@ -3,6 +3,60 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release cc191c2c (2026-12-02): five follow-up children of the held-clot case (BATCH 105); a continuation from a clock stop; the modulus rule as a fit per row
+
+### Solver
+
+- No change. The solver sources are those of release d0438378.
+
+### Case and tooling
+
+- BATCH 104 has returned and its two children are retired from the launch
+  set. With one skeleton law (Valanis-Landel trilinear with its tension
+  branch) the held clot behaves differently at the two moduli: at G0 36.5 kPa
+  it travels 3.3 um between 21.55 and 43.5 ms; at 13.07 kPa it travels
+  71.9 um and 58 % of its content is inside one daughter when that run stops
+  on its wall-clock limit. Lowering G0 lowers the elastic law, the network
+  pressure and the Kelvin-Voigt viscosity together, so the pair does not
+  isolate the elastic modulus.
+- BATCH 105, five children of the same clot and seed, one Colab session
+  each:
+  - W86_CA_DC: the 13.07 kPa child with its time step capped at 0.0011/155 s,
+    to 7.8 ms. It tests whether the larger steps the softer run took before
+    it reached the fork, not its modulus, start the difference.
+  - W86_M22: the same law at G0 21.84 kPa (a sensitivity value, not a clot
+    type).
+  - W86_CAX: a continuation of W86_CA from the state it wrote at its
+    wall-clock stop, to the planned end time.
+  - W86_BM: the same clot at G0 3.06 kPa, the fit at the median 75 %
+    compression stiffness of retrieved thrombi (Boodt et al. 2021, 560 kPa).
+  - W86_BM21: W86_BM with the rupture stretch at 2.10 in place of 1.80.
+  Each child's gates, readings and noise floors are in its `expectation`.
+- A continuation may now start from the write a run makes at its wall-clock
+  stop: the child key `restart_source_clock_stop`. The generator lets such a
+  child end at its source's end time and requires its movie fields to equal
+  the source's; the restart driver accepts the write only if the source log
+  holds the stop line, the chosen time is the log's last step and no later
+  full write exists. The key is refused on every other kind of child.
+- The notebook refuses a seed or restart tarball that does not name the run
+  it must come from.
+- CORRECTION to release 31a7c662. That release keyed the modulus rule on the
+  rupture stretch and its notes implied the two fitted ratios (163.6 and
+  176.2) differ because the two clot types have different rupture stretches.
+  They do not: the ratio does not depend on the rupture stretch. It is set by
+  the damage onset stretch (1.30 and 1.50 for the two types), and it also
+  moves with the onset width, the target and the sample width of the fit.
+  The two released moduli (11.31 and 13.07 kPa) are unchanged.
+  `scripts/y_gate/y_mm_units.py`: `modulus_from_75pct` is now a fit per row,
+  keyed on the 75 % target, the onset stretch and its width; the rupture
+  stretch is only checked; an unfitted row is refused. Rows: 1849.2 kPa at
+  onset 1.30 gives 11.31 kPa; 2303.6 kPa at 1.50 gives 13.07 kPa; 560.0 kPa
+  at 1.50 gives 3.06 kPa.
+- A clot child may set `max_delta_t_s` apart from its gate (a step control).
+- The dry run checks the five cards against their baseline key by key, the
+  rule's rows and refusals, the continuation's refusals each for its own
+  reason, and the restart from the real returned tarball.
+
 ## Release 31a7c662 (2026-12-01): a modulus rule for the skeleton law with its tension branch; two test children at today's and at the new modulus (BATCH 104)
 
 ### Solver
