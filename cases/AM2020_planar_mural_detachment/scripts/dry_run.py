@@ -1151,7 +1151,7 @@ def s33_tooling_checks(only: str | None = None) -> None:
 #   units     R11: y_gate/y_mm_units.py exits 0; four defects planted in a copy (E1 = G0, a child_material that ignores G0, the table at 29.3 kPa, the E2 ratio dropped) each make it exit 1.
 #   preempt   the s32 negative "the source edited, the probe not" with the three ids absent from its tuple is pre-empted by the pairs rule ("differs from its gate"), and with them present it fails on "differs from its source".
 #   batch91   the notebook's BATCH 91: BATCHES / LAUNCHES / seeds / restarts / launch_plan refusals; every launch's filter generates by itself, one child, 4.321 GiB.
-TENSION_DESIGN = "research/designs/2026-12-01-S44-fibre-stress-rupture-and-packing-only-driver.md"     # (re-aimed at the BATCH 103 build: the S43 design 2026-11-30-S43-tension-only-damage-driver.md is on file, its child W86_DT retired; before, at the BATCH 102 build: the S42 design 2026-11-29-S42-skeleton-law-tension-branch.md is on file, its children W86_TK / W86_LC retired; before, at the BATCH 101 build: the half-tolerance design 2026-11-28-S41-revert-and-W86-half-tolerance.md is on file, its children retired)
+TENSION_DESIGN = "research/designs/2026-12-01-modulus-rule-for-the-tension-side-law.md"     # (re-aimed at the BATCH 103 build: the S43 design 2026-11-30-S43-tension-only-damage-driver.md is on file, its child W86_DT retired; before, at the BATCH 102 build: the S42 design 2026-11-29-S42-skeleton-law-tension-branch.md is on file, its children W86_TK / W86_LC retired; before, at the BATCH 101 build: the half-tolerance design 2026-11-28-S41-revert-and-W86-half-tolerance.md is on file, its children retired)
 
 
 def _s34tt_edit(pid, **kw):
@@ -1173,16 +1173,16 @@ def s34tt_child() -> str:
 
 
 def _s34tt_expect_section() -> None:
-    """The S44 child W86_FS carries the pre-registration of TENSION_DESIGN sec. 9 (from "## 9. Pre-registration" to "## 10. Build and verification plan") verbatim after one heading and one feeds line: the expectation
+    """Each BATCH 104 child (W86_TK44, W86_CA) carries the pre-registration of TENSION_DESIGN sec. 6 (from "## 6. Test runs and pre-registration" to "## 7. Build and verification plan") verbatim after one heading and one feeds line: the expectation
     ENDS with that text, character for character. Three plants must each be refused; a controls text that is not an exact slice of the design makes THIS section fail (it never edits either)."""
     # RE-AIMED at the BATCH 100 build (2026-11-28; the S41 children W86_S41, W86_S41C and W86_TC retired): each active clot child's expectation ENDS with sec. 3 of HALFTOL_DESIGN verbatim ("## 3. Pre-registration" up to
     # "## 4. Cost"), after one heading and one 'This child feeds' line. Three plants per child (a line removed, T <= 3.5 -> 3.6 um, a clause added) are refused.
     controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
     kids = {c["child_id"]: c for c in controls["children"]}
     d = (S262_REPO / TENSION_DESIGN).read_text()
-    stage = {"3": d[d.index("## 9. Pre-registration"):d.index("## 10. Build and verification plan")].rstrip("\n")}
-    want = {"W86_FS": "3"}      # RE-AIMED at the BATCH 103 build (2026-12-01; W86_DT retired): the S44 design's sec. 9, three plants as before, the P1 band [0.05, 0.60] altered in the plant
-    assert set(want) <= set(kids) and "| G3 | **no stretch event with fibre stretch below lc:**" in stage["3"] and "| G6 |" in stage["3"] and "| P1 |" in stage["3"] and "| P3 |" in stage["3"] and "[0.05, 0.60]" in stage["3"] and len(stage["3"]) > 2500, {k: len(v) for k, v in stage.items()}
+    stage = {"3": d[d.index("## 6. Test runs and pre-registration"):d.index("## 7. Build and verification plan")].rstrip("\n")}
+    want = {"W86_TK44": "3", "W86_CA": "3"}      # RE-AIMED at the BATCH 104 build (2026-12-01; W86_FS retired): the modulus-rule design's sec. 6 (rev. 2), three plants as before, the outcome line T <= 3.5 um altered in the plant
+    assert set(want) <= set(kids) and "| G4 | the seed is W86_FS's:" in stage["3"] and "| G2 |" in stage["3"] and "- B1: W86_CA's clot pressure range" in stage["3"] and "- B2: W86_TK44 does not tear more than W86_FS" in stage["3"] and "HOLD: T <= 3.5 um" in stage["3"] and len(stage["3"]) > 2500, {k: len(v) for k, v in stage.items()}
 
     def defects(texts: dict) -> list:
         out = []
@@ -1192,7 +1192,7 @@ def _s34tt_expect_section() -> None:
             if head is None or head.count("\n") != 3 or "**This child feeds:**" not in head:
                 lines = [l for l in reg.split("\n") if l.strip()]
                 missing = [l for l in lines if l not in t]
-                out.append(f"{who}: the expectation does not end with the S44 design sec. 9 verbatim after one heading and one feeds line ({len(missing)} lines missing" + (f", first {missing[0][:60]!r}" if missing else ", or text added") + ")")
+                out.append(f"{who}: the expectation does not end with the modulus-rule design sec. 6 verbatim after one heading and one feeds line ({len(missing)} lines missing" + (f", first {missing[0][:60]!r}" if missing else ", or text added") + ")")
         return out
     good = {cid: kids[cid]["expectation"] for cid in want}
     assert defects(good) == [], defects(good)
@@ -1201,11 +1201,11 @@ def _s34tt_expect_section() -> None:
             assert isinstance(kids[cid][key], str) and len(kids[cid][key]) > 200, (cid, key)
     for N in want:
         line2 = [l for l in stage[want[N]].split("\n") if l.strip()][4]      # the G1 row (the third non-blank line is the table header)
-        altered = good[N].replace("[0.05, 0.60]", "[0.05, 0.61]")
-        for label, texts in ((f"a line removed from {N}", {N: good[N].replace(line2, "")}), (f"a word altered in {N} (the P1 band [0.05, 0.60] -> [0.05, 0.61])", {N: altered}),
+        altered = good[N].replace("HOLD: T <= 3.5 um", "HOLD: T <= 3.6 um")
+        for label, texts in ((f"a line removed from {N}", {N: good[N].replace(line2, "")}), (f"a word altered in {N} (the HOLD line T <= 3.5 um -> 3.6 um)", {N: altered}),
                              (f"a clause added to {N}", {N: good[N] + " (the band may be widened after the run.)"})):
             assert good[N] != texts[N] and defects(texts), label
-    print(f"   S44 expect: {sorted(want)} carry the S44 design's sec. 9 verbatim ({len(stage['3'])} characters); 3 plants refused on each")
+    print(f"   B104 expect: {sorted(want)} carry the modulus-rule design's sec. 6 verbatim ({len(stage['3'])} characters); 3 plants refused on each")
 
 
 def _s34tt_refusals_section() -> None:
@@ -1289,6 +1289,20 @@ def _s34tt_units_section() -> None:
             bad = subprocess.run([sys.executable, "-B", str(q)], capture_output=True, text=True)
         assert bad.returncode != 0 and "y_mm_units:" in bad.stderr, (label, bad.returncode, bad.stderr[-300:])
         print(f"   s34tt units: exit 0 on the real file; with {label} planted in a copy it exits {bad.returncode}: {bad.stderr.strip().splitlines()[-1][:150]}")
+    # BATCH 104: the modulus rule (y_mm_units.modulus_from_75pct): each defect planted in a copy must fail the self-test for the rule's own words
+    rule_plants = (("an unfitted tear stretch interpolated", '    raise ValueError(f"y_mm_units modulus rule: tear stretch {tear_stretch!r} was not fitted', '    return 170.0\n    raise ValueError(f"y_mm_units modulus rule: tear stretch {tear_stretch!r} was not fitted'),
+                   ("the two fits swapped", "1.55: (1849.2, 11.306, 29.3,", "1.55: (2303.6, 13.071, 29.3,"),
+                   ("the rounded N 163.6 used instead of the fit's G0", "return target / g0\n", "return {1.55: 163.6, 1.80: 176.2}[lc]\n"),
+                   ("no rounding to the approved digits", 'return float(f"{g0:.{MODULUS_RULE_DIGITS - 1}e}")', "return g0"),
+                   ("a bool accepted as the target", "isinstance(target_75_pa, bool) or ", ""))
+    for label, old, new in rule_plants:
+        assert text.count(old) == 1, (label, text.count(old))
+        with tempfile.TemporaryDirectory(prefix="am2020-b104-units-") as tmp:
+            q = Path(tmp) / "y_mm_units.py"
+            q.write_text(text.replace(old, new))
+            bad = subprocess.run([sys.executable, "-B", str(q)], capture_output=True, text=True)
+        assert bad.returncode != 0 and "y_mm_units modulus rule:" in bad.stderr, (label, bad.returncode, bad.stderr[-300:])
+        print(f"   b104 units: the modulus rule with {label} planted in a copy exits {bad.returncode}: {bad.stderr.strip().splitlines()[-1][:150]}")
 
 
 def _s42_tension_section() -> None:
@@ -1331,8 +1345,94 @@ def _s42_tension_section() -> None:
         print(f"   s42 tension: refused {label}{' (pin patched out)' if patch else ''}: ...{last[-140:]}")
 
 
+# ---- BATCH 104 (design research/designs/2026-12-01-modulus-rule-for-the-tension-side-law.md rev. 2; docket research/investigations/20261201-1955-np-modulus-rule/): W86_TK44 and W86_CA ----
+# Run alone: python3 -B -c "import dry_run; dry_run.s34tt_checks('b104')"   (about 90 s: one generation per refusal)
+B104_SEED_SHA = {"U": "e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2", "p": "1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947"}     # log.mmStart fields U / p sha256 of the seed's copied statements (y_mm_start.py L224); read in the returned W86_FS (20261201-151348), W86_DT, W86_TK and W86_LC
+B104_G0 = {"W86_TK44": 36500.0, "W86_CA": 13070.0}      # today's 36.5 kPa (the law alone) and the approved 13.07 kPa = y_mm_units.modulus_from_75pct(2303.6e3, 1.80)
+B104_FS_DIFF = {"child_id", "G0_phys_pa", "skeleton_law_coeffs", "role", "expectation", "_what_a_failing_run_looks_like", "_every_number_and_its_source"}
+
+
+def _b104_section() -> None:
+    """BATCH 104. (1) Each child is W86_FS's archived card in every key but the declared ones, and its law is the eight-coefficient tension law at its own G0 (E2t = 6.5256 G, D1t, D2t as W86_TK's); (2) W86_CA's G0 is the rule's
+    (y_mm_units.modulus_from_75pct, the fit's 75 % target and its tear stretch lc from the child's own network_critical_stretch); (3) the seed hashes the children record are the pipeline's (log.mmStart of the returned runs, on disk or not);
+    (4) the refusals: the 36.5 kPa coefficients on W86_CA, a tension slope not 6.5256 G on either child, a partial tension set, a 13.07 kPa G0 with W86_TK's absolute E2t, a seed hash altered in the record; each is refused for its own words and the
+    unmutated child generates. The generator's cap for the pair (two clot children in ONE launch set) is refused, each alone generates: the launches are two sessions."""
+    import importlib.util
+    sys.path.insert(0, str(YMM_SCRIPTS / "y_gate"))
+    import y_mm_units
+    sp = importlib.util.spec_from_file_location("create_cases_b104", CASE / "scripts" / "create_cases.py")
+    gen = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(gen)
+    kids = {c["child_id"]: c for c in controls_children()}
+    arch = json.loads((CASE / "archive" / "retiredChildren.json").read_text())
+    # the reference card is the ARCHIVED clot child of BATCH 103 (the archive's record of that batch names it; W86_FS, found by batch number, never spelt: a retired id as a string constant is a guard finding)
+    fs_id = arch["batches"]["103"]["children"][0]
+    assert len(arch["batches"]["103"]["children"]) == 1
+    fs = json.loads(next(c["text"] for c in arch["children"] if c["child_id"] == fs_id))
+    assert fs["series"] == "y_mca" and fs["mm_role"] == "lt" and "E2t_pa" not in fs["skeleton_law_coeffs"] and fs["G0_phys_pa"] == 36500.0 and fs["movie_extra_fields"] == ["thetaNetRef"], fs_id
+    def card_ok(cid, c, g0):
+        diff = {k for k in set(c) | set(fs) if c.get(k) != fs.get(k)}
+        assert diff <= B104_FS_DIFF and {"child_id", "skeleton_law_coeffs"} <= diff and (("G0_phys_pa" in diff) == (g0 != 36500.0)), (cid, sorted(diff))
+        k = c["skeleton_law_coeffs"]
+        assert c["G0_phys_pa"] == g0, (cid, "G0_phys_pa is not", g0, "but", c["G0_phys_pa"])
+        assert "E2t_pa" in k and "D1t" in k and "D2t" in k, (cid, "the tension-side law is not on the card")
+        assert k["E2t_pa"] == gen.Y_MM_TENSION["e2t"] * 0.5 * k["E1_pa"] and (k["D1t"], k["D2t"]) == (0.0883, 0.3251), (cid, "E2t is not 6.5256 G, or D1t / D2t are not W86_TK's")
+        assert math.isclose(k["E1_pa"], 2.0 * g0 * 8.518253109789077e-4, rel_tol=1e-12), (cid, "E1 is not 2 G0 x the stress ratio")
+        for key in ("U", "p"):
+            assert B104_SEED_SHA[key] in c["_every_number_and_its_source"]["seed"] and B104_SEED_SHA[key] in c["_what_a_failing_run_looks_like"], (cid, "the seed hash", key)
+        return sorted(diff)
+    for cid, g0 in B104_G0.items():
+        print(f"   b104 card: {cid} equals W86_FS's archived card but for {card_ok(cid, kids[cid], g0)}; G0 {g0:g}, E2t = 6.5256 G, D1t 0.0883, D2t 0.3251, E1 = 2 G0 x 8.518253109789077e-4; the seed hashes are in its record")
+    plants = (("the tension keys dropped (a five-key law, W86_FS's)", lambda c: c["skeleton_law_coeffs"].pop("E2t_pa") and None),
+              ("E2t_pa 1 % off 6.5256 G", lambda c: c["skeleton_law_coeffs"].__setitem__("E2t_pa", c["skeleton_law_coeffs"]["E2t_pa"] * 1.01)),
+              ("a seed hash altered in the record", lambda c: c["_every_number_and_its_source"].__setitem__("seed", c["_every_number_and_its_source"]["seed"].replace(B104_SEED_SHA["U"], "0" + B104_SEED_SHA["U"][1:]))),
+              ("a key outside the declared difference (platelet_bind_rate x1.1)", lambda c: c.__setitem__("platelet_bind_rate", 1.1 * c["platelet_bind_rate"])),
+              ("G0_phys_pa 13071 (the fit's unrounded digit, not the approved 13070)", lambda c: c.__setitem__("G0_phys_pa", 13071.0)))
+    for label, mut in plants:
+        bad = json.loads(json.dumps(kids["W86_CA"]))
+        mut(bad)
+        try:
+            card_ok("W86_CA", bad, 13070.0)
+        except AssertionError as error:
+            print(f"   b104 card: the plant {label!r} on W86_CA is refused: {str(error)[:100]}")
+            continue
+        raise AssertionError(f"b104: the plant {label!r} was not refused (the card row cannot fail)")
+    lc = kids["W86_CA"]["network_critical_stretch"]
+    assert y_mm_units.modulus_from_75pct(2303.6e3, lc) == B104_G0["W86_CA"], (lc, y_mm_units.modulus_from_75pct(2303.6e3, lc))
+    print(f"   b104 rule: W86_CA's G0 13070 Pa = y_mm_units.modulus_from_75pct(2303.6e3, lc {lc}) = {y_mm_units.modulus_from_75pct(2303.6e3, lc):g}; the 29.3 type (lc 1.55) would give {y_mm_units.modulus_from_75pct(1849.2e3, 1.55):g} and is not run here")
+    # the pipeline's own record of the seed, when the returned run is on disk (it is not in a release package)
+    mm = CASE.parents[1] / "preflight" / "20261201-151348-am2020-main-case" / "case-after-run-AM2020_planar_mural_detachment" / "runs" / fs_id / "log.mmStart"
+    if mm.is_file():
+        rec = json.loads(mm.read_text())
+        assert {k: v["sha256"] for k, v in rec["fields"].items()} == B104_SEED_SHA and rec["nCells"] == 140250 and rec["Vs"]["clot_cells_c_lt_0"] == 16920, rec["fields"]
+        print("   b104 seed: the returned W86_FS's log.mmStart carries U / p sha256 equal to the recorded ones, 140250 cells, 16920 clot cells")
+    else:
+        print("   b104 seed: the returned W86_FS is not on this disk; the recorded hashes are the literals above (read by step3_read.py G4 at the return)")
+    A, T = "W86_CA", "W86_TK44"
+    cc_a, cc_t = kids[A]["skeleton_law_coeffs"], kids[T]["skeleton_law_coeffs"]
+    cases = (
+        ("R1 W86_CA with W86_TK44's (36.5 kPa) coefficients", A, _s34tt_edit(A, skeleton_law_coeffs=dict(cc_t)), "skeleton_law_coeffs.E1_pa (the child's own G0_phys_pa) is "),
+        ("R2 W86_CA with W86_TK44's absolute E2t_pa (the 36.5 kPa tension slope on 13.07 kPa)", A, _s34tt_edit(A, skeleton_law_coeffs=dict(cc_a, E2t_pa=cc_t["E2t_pa"])), "skeleton_law_coeffs.E2t_pa (S42: 6.5256 x G0_sim; the child's own G0_phys_pa)"),
+        ("R3 W86_TK44 with E2t = 4 G (a softer tension slope)", T, _s34tt_edit(T, skeleton_law_coeffs=dict(cc_t, E2t_pa=4.0 * 0.5 * cc_t["E1_pa"])), "skeleton_law_coeffs.E2t_pa (S42: 6.5256 x G0_sim; the child's own G0_phys_pa)"),
+        ("R5 W86_CA with only E2t_pa (a partial tension set)", A, _s34tt_edit(A, skeleton_law_coeffs={k: v for k, v in cc_a.items() if k not in ("D1t", "D2t")}), "or those and all three of E2t_pa, D1t, D2t (S42 section 9 item 1)"),
+        ("R6 W86_CA with G0_phys_pa 36500 (the modulus not moved, the coefficients at 13.07 kPa)", A, _s34tt_edit(A, G0_phys_pa=36500.0), "skeleton_law_coeffs.E1_pa (the child's own G0_phys_pa) is "),
+        ("R7 W86_TK44 with G0_phys_pa 13070 (the coefficients at 36.5 kPa)", T, _s34tt_edit(T, G0_phys_pa=13070.0), "skeleton_law_coeffs.E1_pa (the child's own G0_phys_pa) is "),
+    )
+    for label, cid, fn, why in cases:
+        rc, _built, last = _s33_generate([cid], mutate_controls=fn)
+        assert rc != 0 and why in last, (label, rc, last[:500], why)
+        print(f"   b104 refusals: refused {label}: ...{last[-110:]}")
+    for cid in (T, A):
+        rc, built, last = _s33_generate([cid])
+        assert rc == 0 and built == [cid], (cid, rc, last[:300])
+    print("   b104 refusals: the unmutated W86_TK44 and W86_CA each generate alone (each refusal above is its mutation's)")
+    rc, _built, last = _s33_generate([T, A])
+    assert rc != 0 and "GiB batch cap" in last, (rc, last[:400])
+    print(f"   b104 refusals: the pair in ONE launch set is refused by the generator's cap (two sessions are the design): ...{last[-130:]}")
+
+
 def s34tt_checks(only: str | None = None) -> None:
-    sections = (("expect", _s34tt_expect_section), ("refusals", _s34tt_refusals_section), ("patched", _s34tt_patched_section), ("units", _s34tt_units_section), ("s42", _s42_tension_section))
+    sections = (("expect", _s34tt_expect_section), ("refusals", _s34tt_refusals_section), ("patched", _s34tt_patched_section), ("units", _s34tt_units_section), ("s42", _s42_tension_section), ("b104", _b104_section))
     ran = 0
     for name, fn in sections:
         if only is not None and only != name:

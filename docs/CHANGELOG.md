@@ -3,6 +3,48 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 31a7c662 (2026-12-01): a modulus rule for the skeleton law with its tension branch; two test children at today's and at the new modulus (BATCH 104)
+
+### Solver
+
+- No change. The solver sources are those of release d0438378.
+
+### Case and tooling
+
+- A rule for the shear modulus G0 of the Valanis-Landel trilinear law when it
+  carries its tension branch (eight coefficients). At the moduli used so far
+  (29.3 and 36.5 kPa, set for the law without the tension branch) that law
+  overshoots the tangent stiffness measured on retrieved thrombi at 75 %
+  compression (Boodt et al. 2021) 2.6 to 2.9 times.
+- The rule: G0 is the value at which an offline model of that
+  unconfined-compression test (the solver's own constitutive kernel, with
+  drainage, the damage driver and the tear rule on) best fits the three
+  reported stiffness values: the tangents at 40 % and 75 % strain and the
+  secant from 0 to 75 %, each taken as a median and scaled to the clot type's
+  75 % target. It gives 13.07 kPa for the 36.5 kPa type (rupture stretch
+  1.80) and 11.31 kPa for the 29.3 kPa type (rupture stretch 1.55).
+- `scripts/y_gate/y_mm_units.py`: `modulus_from_75pct(target_75_pa,
+  tear_stretch)` returns that G0. Only the two fitted rupture stretches are
+  accepted; any other is refused, not interpolated. G0 is the law's shear
+  modulus, not a compressive tangent.
+- Limits of the rule: one dataset of 41 thrombi; two of its three values are
+  reported as means and were converted to medians with a lognormal
+  assumption; fitting the 75 % point alone or the 40 % point alone gives 12.4
+  and 14.1 kPa for the 36.5 kPa type.
+- What moves with G0 in a case: G, E1, E2, the tension coefficient E2t, the
+  network pressure coefficient and the Kelvin-Voigt viscosity (the viscous
+  time is held). The permeability, the fracture energy, the time scale and
+  the drive are held, so the load ratio rises as G0 falls.
+- BATCH 104, two cold-start children of the held-clot case from the same
+  seed, one Colab session each: W86_TK44 (the tension branch at G0 36.5 kPa)
+  and W86_CA (the same at 13.07 kPa). Together they show one law at two
+  moduli. Their gates and readings are in each child's `expectation`.
+- W86_FS (BATCH 103) has returned and is retired. It met its gates: none of
+  its 1892 stretch tear events had a fibre stretch below lc.
+- The 29.3 kPa type is not run with the tension branch in this release.
+- The dry run checks the two cards against the retired baseline card key by
+  key, the rule's values and its refusals, and the seed.
+
 ## Release d0438378 (2026-12-01): the network tears on its fibre stress; the damage driver drops the expansion term; a new held-clot baseline (BATCH 103)
 
 ### Solver

@@ -1087,6 +1087,20 @@ def self_test() -> int:
     for who, card_, log_ in (("the 36.5 kPa card on the 29.3 kPa log", c365, elog), ("the 29.3 kPa card on the 36.5 kPa log", ec, elog365)):
         r = lt_verdict(card_, mg365 if card_ is c365 else mgood, log_)
         check(r["verdict"] == FAIL and all(any(f.startswith(f"banner {w} ") for f in r["fails"]) for w in ("G", "E1", "E2")), f"LT banner E: {who} fails on banner G, E1 and E2")
+    # BATCH 104 (design 2026-12-01-modulus-rule-for-the-tension-side-law.md rev. 2 section 4, 7): the 13.07 kPa child's card (W86_CA): G0 13070 Pa x the stress ratio 8.518253109789077e-4 = G 11.133356814494324, E1 = 2 G, E2 = E1 x 10390 / 17400
+    # (y_mm_units.child_material), load.P_over_G0 7910 / 13070 and the sealed-balance limit scaled as the 36.5 kPa card's was (0.0522 = 0.065 x 29.3 / 36.5): 0.065 x 29.3 / 13.07. Same scorer, no scorer code changed: the card is read; it passes on its own log and fails
+    # banner G, E1 and E2 on the 36.5 kPa and the 29.3 kPa logs, and each of those cards fails on its log
+    c1307 = _mca_card(core_median_dlam_sealed_max=0.065 * 29.3 / 13.07)
+    c1307["banner"].update(G_sim_pa=11.133356814494324, E1_sim_pa=22.266713628988647, E2_sim_pa=13.296043368114487)
+    c1307["load"] = dict(c1307.get("load") or {}, P_over_G0=7910.0 / 13070.0)
+    elog1307 = elog.replace("G=24.958481611681997", "G=11.133356814494324").replace("ltE1=49.91696322336399", "ltE1=22.266713628988647").replace("ltE2=29.80673838452597", "ltE2=13.296043368114487")
+    mg1307 = {**mgood, "lambda_sealed": (7910.0 / 13070.0) * 0.98}
+    check(elog1307 != elog and lt_verdict(c1307, mg1307, elog1307)["verdict"] == "CLOG", "LT banner E: the 13.07 kPa card's G, E1, E2 and P*/G0 met on a 13.07 kPa log")
+    check(any(f.startswith("sealed Lambda") for f in lt_verdict(c1307, mgood, elog1307)["fails"]), "LT banner E: the 13.07 kPa card's load.P_over_G0 is what the sealed-Lambda balance reads (the old 0.891 fails it)")
+    for who, card_, mm_, log_ in (("the 13.07 kPa card on the 36.5 kPa log", c1307, mg1307, elog365), ("the 13.07 kPa card on the 29.3 kPa log", c1307, mg1307, elog),
+                                  ("the 36.5 kPa card on the 13.07 kPa log", c365, mg365, elog1307), ("the 29.3 kPa card on the 13.07 kPa log", ec, mgood, elog1307)):
+        r = lt_verdict(card_, mm_, log_)
+        check(r["verdict"] == FAIL and all(any(f.startswith(f"banner {w} ") for f in r["fails"]) for w in ("G", "E1", "E2")), f"LT banner E: {who} fails on banner G, E1 and E2")
     check("banner_E" in lt_verdict(ec, mgood, log.replace("G=7.41", "G=24.958481611681997"))["not_measured"], "LT banner E: a log without ltE1/ltE2 is NOT_MEASURED, not passed")
     check(lt_verdict(_card(), good, log.replace("x=1\n", "ltE1=1 ltE2=1\n"))["verdict"] == "CLOG", "LT banner E: a y_mm card (no E keys) does not judge ltE1 / ltE2")
     half = _card(); half["banner"]["E1_sim_pa"] = 49.9

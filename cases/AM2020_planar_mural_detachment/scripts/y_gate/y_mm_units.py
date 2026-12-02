@@ -94,6 +94,73 @@ def child_material(d: dict, material_phys: dict, g0_phys: float) -> dict:
     return {"G0_sim_pa": g0_phys * s_r, "E1_sim_pa": e1, "E2_sim_pa": e1 * (material_phys["E2_phys_pa"] / material_phys["E1_phys_pa"])}
 
 
+# ---- the modulus rule of the law with its own tension side (roadmap step 3; design research/designs/2026-12-01-modulus-rule-for-the-tension-side-law.md rev. 2, APPROVED by Alireza 2026-12-01,
+# DECISIONS D1 of docket research/investigations/20261201-1955-np-modulus-rule/) ----
+# G0 is the law's SHEAR modulus (pure-shear stress 4 G0 x strain), NOT a compressive tangent. The rule (design section 2, "all-values fit"): the G0 at which the offline model of Boodt's test (source 119
+# pp.2510-2513; the solver's physics, S44's rules) best fits his three stiffness values (the tangents at 40 % and 75 % and the secant 0-75 %, each a MEDIAN, scaled to the clot type's 75 % target),
+# so G0 = (the type's 75 % target) / N. N is a FITTED number of the clot type, not a constant: it depends on the type's tear stretch (the two differ by 7.7 %), so a tear stretch that was not
+# fitted is REFUSED, never interpolated (design section 2 [R1]; a single constant for every clot type is step 4's to fix).
+# The fit's own printed numbers, probes/pa04_refit.py -> probes/pa04_refit.out.txt L57 (29.3 kPa type) and L58 (36.5 kPa type), medians, rule (c): (75 % target kPa, G0 kPa) = (1849.2, 11.306) at tear
+# stretch 1.55 and (2303.6, 13.071) at 1.80; N = target / G0 = 163.56 and 176.24, printed there as 163.6 and 176.2 (the design's "163.6 and 176.2"). G0 is returned to the 4 significant digits the design
+# approved (11.31 and 13.07 kPa): the printed N alone would give 11.30 kPa for the 29.3 type (1849.2 / 163.6 = 11.303), so the rule carries the fit's G0 digits, not the rounded N.
+MODULUS_FIT = {   # tear stretch lc -> (75 % target in kPa, fitted G0 in kPa, the type's old G0 in kPa, the report line)
+    1.55: (1849.2, 11.306, 29.3, "probes/pa04_refit.out.txt L57 (medians, rule (c), the 29.3 kPa type)"),
+    1.80: (2303.6, 13.071, 36.5, "probes/pa04_refit.out.txt L58 (medians, rule (c), the 36.5 kPa type)"),
+}
+MODULUS_RULE_DIGITS = 4     # the digits of the approved values (11.31 and 13.07 kPa; the controls carry 13070 for the W86 clot)
+
+
+def modulus_ratio(tear_stretch: float) -> float:
+    """N = the 75 % target / G0 of the fit for this tear stretch. Only the two fitted tear stretches (1.55 and 1.80, to 1e-9 relative) are accepted; any other is refused, never interpolated."""
+    if isinstance(tear_stretch, bool) or not isinstance(tear_stretch, (int, float)) or not math.isfinite(tear_stretch):
+        raise ValueError(f"y_mm_units modulus rule: tear stretch {tear_stretch!r} is not a finite number")
+    for lc, (target, g0, _old, _src) in MODULUS_FIT.items():
+        if math.isclose(tear_stretch, lc, rel_tol=1e-9, abs_tol=0.0):
+            return target / g0
+    raise ValueError(f"y_mm_units modulus rule: tear stretch {tear_stretch!r} was not fitted (fitted: {sorted(MODULUS_FIT)}); the rule is not interpolated (design 2026-12-01-modulus-rule rev. 2 section 2 [R1])")
+
+
+def modulus_from_75pct(target_75_pa: float, tear_stretch: float) -> float:
+    """G0_phys_pa (the law's shear modulus, Pa) of a clot type from its 75 % target (Pa) and its tear stretch: target / N, to MODULUS_RULE_DIGITS significant digits. The two fitted types give
+    11310 Pa (target 1849.2 kPa, lc 1.55) and 13070 Pa (2303.6 kPa, lc 1.80)."""
+    if isinstance(target_75_pa, bool) or not isinstance(target_75_pa, (int, float)) or not math.isfinite(target_75_pa) or not target_75_pa > 0:
+        raise ValueError(f"y_mm_units modulus rule: the 75 % target {target_75_pa!r} must be a finite number above 0 (Pa)")
+    g0 = target_75_pa / modulus_ratio(tear_stretch)
+    return float(f"{g0:.{MODULUS_RULE_DIGITS - 1}e}")
+
+
+def modulus_rule_self_test() -> None:
+    """The rule on the fit's two types, to the digits the fit carries, and the negatives it must refuse; each negative is a call that must raise (the test cannot pass on a rule that accepts it)."""
+    for lc, (target, g0, old, _src) in MODULUS_FIT.items():
+        got = modulus_from_75pct(target * 1e3, lc)
+        want = float(f"{g0 * 1e3:.{MODULUS_RULE_DIGITS - 1}e}")
+        if not (got == want and math.isclose(got, {1.55: 11310.0, 1.80: 13070.0}[lc], rel_tol=1e-12)):
+            raise ValueError(f"y_mm_units modulus rule: lc {lc}: G0 {got!r} Pa, the fit carries {g0} kPa (approved {want!r} Pa)")
+        if not math.isclose(modulus_ratio(lc), {1.55: 163.6, 1.80: 176.2}[lc], abs_tol=0.05):
+            raise ValueError(f"y_mm_units modulus rule: N {modulus_ratio(lc)!r} does not print as the report's {{1.55: 163.6, 1.80: 176.2}}[{lc}]")
+        if not math.isclose(target, 63.112 * old, rel_tol=2e-5):      # the type's 75 % target is the old law's own 75 % tangent, 63.112 x its old G0 (1849.2 and 2303.6 kPa): the table's target is pinned by a second route,
+            raise ValueError(f"y_mm_units modulus rule: the 75 % target {target!r} kPa of lc {lc} is not 63.112 x the old G0 {old} kPa")      # because target / (target / G0) returns G0 for ANY table target (verification 07 m1)
+        if not math.isclose(g0 / old, {1.55: 0.3859, 1.80: 0.3581}[lc], abs_tol=5e-5):      # the factors on today's 29.3 and 36.5 kPa (report 04 table: 0.3859, 0.3581)
+            raise ValueError(f"y_mm_units modulus rule: the factor {g0 / old!r} is not the report's for lc {lc}")
+    for label, args in (("an unfitted tear stretch between the two (1.65): interpolation", (2.0e6, 1.65)), ("an unfitted tear stretch 1.5", (1.8e6, 1.5)), ("a tear stretch 1.8001 (off by 5.6e-5 relative)", (2.3e6, 1.8001)),
+                        ("a tear stretch as a string", (2.3e6, "1.80")), ("a tear stretch NaN", (2.3e6, float("nan"))), ("a tear stretch True", (2.3e6, True)),
+                        ("a target of 0", (0.0, 1.80)), ("a negative target", (-2.3e6, 1.80)), ("a target NaN", (float("nan"), 1.80)), ("a target in kPa as a string", ("2303.6", 1.80)),
+                        ("a target True", (True, 1.80))):
+        try:
+            modulus_from_75pct(*args)
+        except ValueError:
+            continue
+        raise ValueError(f"y_mm_units modulus rule: the negative {label!r} was not refused (the self-test cannot fail)")
+    # a target that is NOT in the table, against a literal: 2000 kPa at lc 1.80 is 2000 / 176.24 = 11.35 kPa (so a changed N or target in the table shows)
+    if modulus_from_75pct(2.0e6, 1.80) != 11350.0 or modulus_from_75pct(2.0e6, 1.55) != 12230.0:
+        raise ValueError(f"y_mm_units modulus rule: 2000 kPa gives {modulus_from_75pct(2.0e6, 1.80)!r} / {modulus_from_75pct(2.0e6, 1.55)!r} Pa, not 11350 / 12230")
+    # the two ratios cannot be swapped or merged: each type's own N must give the other's G0 away
+    if math.isclose(modulus_from_75pct(2303.6e3, 1.55), modulus_from_75pct(2303.6e3, 1.80), rel_tol=1e-3):
+        raise ValueError("y_mm_units modulus rule: lc 1.55 and 1.80 give the same G0 for one target (the ratios were merged)")
+    if modulus_from_75pct(1849.2e3, 1.80) == 11310.0 or modulus_from_75pct(2303.6e3, 1.55) == 13070.0:
+        raise ValueError("y_mm_units modulus rule: a type gives the other type's G0 (the ratios were swapped)")
+
+
 def check_design(got: dict, design: dict = DESIGN) -> None:
     """Every printed design number reproduced to its printed digits; raises ValueError naming the first that is not."""
     for key, (want, tol) in design.items():
@@ -163,6 +230,7 @@ def self_test() -> None:
         except ValueError:
             continue
         raise ValueError(f"y_mm_units: the negative {label!r} was not refused (the self-test cannot fail)")
+    modulus_rule_self_test()
 
 
 if __name__ == "__main__":

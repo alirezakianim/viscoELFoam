@@ -262,8 +262,8 @@ def files():
 
 def cases_mut(f):
     j = json.loads(f["J"])
-    hit = [ch for ch in j["children"] if (ch.get("child_id") or ch.get("id")) == "W86_FS"]      # the active W86 child (W86_S41 retired at the S41 revert; W86_TK / W86_LC at BATCH 102; W86_DT at BATCH 103)
-    assert len(hit) == 1, "no W86_FS child to plant the negative on"
+    hit = [ch for ch in j["children"] if (ch.get("child_id") or ch.get("id")) == "W86_TK44"]      # the active W86 child (W86_S41 retired at the S41 revert; W86_TK / W86_LC at BATCH 102; W86_DT at BATCH 103)
+    assert len(hit) == 1, "no W86_TK44 child to plant the negative on"
     hit[0].pop("time_scale")
     return {**f, "J": json.dumps(j)}
 
