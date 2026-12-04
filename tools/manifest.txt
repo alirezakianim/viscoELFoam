@@ -125,6 +125,7 @@ scripts/check_ax_mesh.py
 scripts/check_ax_scoring.py
 scripts/check_b_transport_algebra.py
 scripts/check_case_boundaries.py
+scripts/check_checkpoint.py
 scripts/check_content_record_parser.py
 scripts/check_d74_refI.py
 scripts/check_dictionary_read_forms.py
@@ -164,6 +165,7 @@ scripts/check_s26_dt_bounds.py
 scripts/check_s27_wiring.py
 scripts/check_s28_wiring.py
 scripts/check_s34_damage_threshold.py
+scripts/check_s45_hook.py
 scripts/check_saddle_mesh.py
 scripts/check_scheme_coverage.py
 scripts/check_stage2_case_generation.py

@@ -57,6 +57,7 @@
 #include "fvmSup.H"
 #include "PstreamReduceOps.H"
 #include "Switch.H"
+#include "OSspecific.H"             // S45: isFile, rm (the write on request)
 #include "zeroGradientFvPatchFields.H"
 #include "slipFvPatchFields.H"      // S10: skeleton wall condition
 #include "fixedValueFvPatchFields.H"
@@ -20713,6 +20714,22 @@ void Foam::solvers::phaseClotAxisymmetricFluid::postSolve()
 
     // S25 C: LAST, after every writer of the persisted scalars this step.
     storeRestartState();
+
+    // S45 2.1: after afterWrite and the state are taken; writeTime_ stays false, so foamRun writes nothing more and the next step does not rebuild.
+    if (isFile(runTime.path()/"writeCheckpoint"))
+    {
+        rm(runTime.path()/"writeCheckpoint");
+        runTime.writeTimeDict();
+        runTime.objectRegistry::writeObject
+        (
+            runTime.writeFormat(),
+            IOstream::currentVersion,
+            runTime.writeCompression(),
+            true
+        );
+        Info<< "PHASE_CLOT_CHECKPOINT time=" << runTime.name()
+            << " index=" << runTime.timeIndex() << endl;
+    }
 
     // Diagnostic only, and only when asked for. Evaluated at write times so
     // the cost is bounded by the number of write steps rather than by the

@@ -23,6 +23,7 @@ import hashlib
 import importlib.util
 import tarfile
 import json
+import math
 import os
 import re
 import shlex
@@ -516,17 +517,410 @@ def start_watchers(gate: Path, width_script: Path, watched: dict = None, poll_s:
     return stop_event, threads
 
 
+# S45 (research/designs/2026-12-03-S45-checkpoint-and-resume.md rev. 1, section 2.2): THE BACKUP THREAD.
+#
+# The solver (phaseClotAxisymmetricFluid.C, end of postSolve) writes a full state when the file <case>/writeCheckpoint
+# exists, removes the file and prints `PHASE_CLOT_CHECKPOINT time=<name> index=<n>`. This thread asks for it on a clock,
+# packs the state with the case's own non-time files into state-<NNNN>.tar.gz (the layout of case-after-run-*.tar.gz),
+# removes the backup directory from the running case at once (the assessor runs inside Allrun and reads every time
+# directory), and copies the tarball to <run_drive>/checkpoint/. A backup failure never stops the run.
+# Every clock, poll and timeout is a parameter: scripts/check_checkpoint.py drives it in seconds against a stub solver.
+CHECKPOINT_REQUEST = "writeCheckpoint"
+CHECKPOINT_BUSY = "writeCheckpoint.busy"
+CHECKPOINT_FIRST_DELAY_S = 180.0     # design 2.2 item 1: after the first `Time =` row
+CHECKPOINT_ACK_TIMEOUT_S = 300.0     # item 3
+CHECKPOINT_POLL_S = 5.0
+CHECKPOINT_MIN_FREE_GIB = 4.0        # item 9
+CHECKPOINT_KEEP = 2                  # item 6: states kept on Drive
+_CK_ACK = re.compile(r"^PHASE_CLOT_CHECKPOINT time=(\S+) index=(\d+)\s*$")
+_CK_TIME = re.compile(r"^Time = (\S+?)s?\s*$")
+_CK_INTERVAL = re.compile(r"writeControl\s+(?:adjustableRunTime|runTime)\s*;\s*writeInterval\s+([0-9.eE+-]+)\s*;")
+
+
+def checkpoint_grids(case: Path) -> list:
+    """The write interval and every frame interval of the child's system/controlDict (each `writeControl adjustableRunTime; writeInterval I;`
+    pair: the top level and every writeObjects function object)."""
+    return sorted({float(m.group(1)) for m in _CK_INTERVAL.finditer((case / "system" / "controlDict").read_text())})
+
+
+def checkpoint_grid_blocked(t: float, dt: float, grids: list) -> bool:
+    """Design 2.2 item 2: no request while t is on a grid time or t + 2 deltaT reaches the next one ("on" = abs(t/I - round(t/I)) < 1e-6)."""
+    for interval in grids:
+        q = t / interval
+        if abs(q - round(q)) < 1e-6 or (t + 2 * dt) / interval >= math.ceil(q) - 1e-6:
+            return True
+    return False
+
+
+def checkpoint_on_grid(name: str, grids: list) -> bool:
+    return any(abs(float(name) / g - round(float(name) / g)) < 1e-6 for g in grids)
+
+
+def checkpoint_dir_closed(directory: Path, footer) -> str:
+    """'' when every file of the directory is non-empty and ends in the OpenFOAM footer line (restart_driver.FOOTER), else the first offender."""
+    for f in sorted(p for p in directory.rglob("*") if p.is_file()):
+        size = f.stat().st_size
+        with f.open("rb") as fh:
+            fh.seek(max(0, size - 256))
+            tail = [ln for ln in fh.read().splitlines() if ln.strip()]
+        if size == 0 or not tail or not footer.match(tail[-1]):
+            return str(f.relative_to(directory))
+    return ""
+
+
+def pack_state(case: Path, gate_name: str, backup: Path, out: Path) -> list:
+    """Design 2.2 item 5: every entry of the child directory that is not a time directory (dictionaries, every log, postProcessing, child.json) plus
+    `backup`, as case-after-run-<gate>/runs/<child>/..., gzip level 1. Read back whole and compared with the files added before it is called verified.
+    Returns the member names."""
+    top, added = f"case-after-run-{gate_name}/runs/{case.name}", []
+
+    def note(info):
+        if info.isfile():
+            added.append(info.name)
+        return info
+
+    def numeric(entry: Path) -> bool:
+        try:
+            float(entry.name)
+        except ValueError:
+            return False
+        return entry.is_dir()
+
+    with tarfile.open(out, "w:gz", compresslevel=1) as tf:
+        for entry in sorted(case.iterdir()):
+            if entry.name in (CHECKPOINT_REQUEST, CHECKPOINT_BUSY) or (numeric(entry) and entry != backup):
+                continue
+            tf.add(entry, arcname=f"{top}/{entry.name}", filter=note)
+    with tarfile.open(out, "r:gz") as tf:
+        found = [m.name for m in tf if m.isfile()]
+    if sorted(found) != sorted(added):
+        raise RuntimeError(f"{out.name}: {len(found)} members read back, {len(added)} added")
+    return found
+
+
+def _copy_partial_then_rename(source: Path, target: Path) -> None:
+    part = target.with_name(target.name + ".partial")
+    shutil.copyfile(source, part)
+    os.replace(part, target)
+
+
+class CheckpointStore:
+    """The session's Drive-side checkpoint directory (<run_drive>/checkpoint), shared by the threads of every child: one counter, the newest two states, checkpoint.json."""
+
+    def __init__(self, drive_dir: Path, local_dir: Path, build_key: dict, driver, min_free_gib: float = CHECKPOINT_MIN_FREE_GIB, free_fn=None):
+        self.drive, self.local, self.key, self.driver = drive_dir, local_dir, build_key, driver
+        self.min_free_gib = min_free_gib
+        self.free_fn = free_fn or (lambda path: shutil.disk_usage(path).free)
+        self.lock, self.k, self.states, self.started = threading.Lock(), 0, [], time.monotonic()
+
+    def free_gib(self) -> float:
+        self.drive.mkdir(parents=True, exist_ok=True)
+        return self.free_fn(self.drive) / 2**30
+
+    def publish(self, local: Path, record: dict) -> None:
+        """Tarball then its .sha256, each as .partial then renamed; then checkpoint.json; then only the newest CHECKPOINT_KEEP states stay."""
+        with self.lock:
+            self.drive.mkdir(parents=True, exist_ok=True)
+            _copy_partial_then_rename(local, self.drive / local.name)
+            _copy_partial_then_rename(local.with_name(local.name + ".sha256"), self.drive / (local.name + ".sha256"))
+            self.states.append(record)
+            for old in self.states[:-CHECKPOINT_KEEP]:
+                (self.drive / old["name"]).unlink(missing_ok=True)
+                (self.drive / (old["name"] + ".sha256")).unlink(missing_ok=True)
+            self.states = self.states[-CHECKPOINT_KEEP:]
+            body = {"child": record["child"], "time": record["time"], "index": record["index"],
+                    "wall_clock": datetime.now().isoformat(timespec="seconds"), "session_s": round(time.monotonic() - self.started, 1),
+                    "build_key": self.key, "states": self.states}
+            part = self.drive / "checkpoint.json.partial"
+            part.write_text(json.dumps(body, indent=1) + "\n")
+            os.replace(part, self.drive / "checkpoint.json")
+
+
+class Checkpointer:
+    """One child's backup state machine (design 2.2 items 1-7, 9, 10). tick() reads the new solver-log rows and does at most one step; run() ticks until the stop event."""
+
+    def __init__(self, case: Path, gate_name: str, store: CheckpointStore, interval_s: float, first_delay_s: float = CHECKPOINT_FIRST_DELAY_S,
+                 poll_s: float = CHECKPOINT_POLL_S, ack_timeout_s: float = CHECKPOINT_ACK_TIMEOUT_S, clock=time.monotonic):
+        self.case, self.gate_name, self.store = case, gate_name, store
+        self.interval_s, self.first_delay_s, self.poll_s, self.ack_timeout_s, self.clock = interval_s, first_delay_s, poll_s, ack_timeout_s, clock
+        self.offset, self.partial = 0, b""
+        self.rows, self.t, self.dt, self.step, self.ended, self.acks = 0, None, None, None, False, []
+        self.first_row_at, self.next_due, self.pending, self.grids, self.framed = None, None, None, None, set()
+
+    # -- the log
+    def _read_log(self) -> None:
+        path = self.case / WATCHER_LOG
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return
+        if size < self.offset:
+            self.offset, self.partial = 0, b""
+        with path.open("rb") as fh:
+            fh.seek(self.offset)
+            data = fh.read()
+        self.offset += len(data)
+        *lines, self.partial = (self.partial + data).split(b"\n")
+        for raw in lines:
+            line = raw.decode(errors="replace").rstrip("\r")
+            if line.startswith("Time = "):
+                m = _CK_TIME.match(line)
+                if m:
+                    self.rows, self.t = self.rows + 1, float(m.group(1))
+            elif line.startswith("deltaT = "):
+                self.dt = float(line.split()[2])
+            elif line.startswith("PHASE_CLOT_DT step="):
+                self.step = int(line.split()[1].split("=")[1])
+            elif line.startswith("PHASE_CLOT_CHECKPOINT "):
+                m = _CK_ACK.match(line)
+                if m:
+                    self.acks.append({"name": m.group(1), "index": int(m.group(2)), "rows": self.rows})
+            elif line == "End":
+                self.ended = True
+
+    # -- the steps
+    def _due(self, now: float) -> bool:
+        return (now >= self.next_due and not self.ended and None not in (self.t, self.dt, self.step)
+                and not checkpoint_grid_blocked(self.t, self.dt, self.grids))
+
+    def _request(self, now: float) -> None:
+        (self.case / CHECKPOINT_BUSY).write_text("busy\n")       # first: Allrun waits for it to vanish
+        (self.case / CHECKPOINT_REQUEST).write_text("")
+        self.pending = {"t0": now, "floor": self.step, "ack": None}
+        self.next_due = now + self.interval_s
+
+    def _drop(self, ack: dict) -> bool:
+        """An acknowledgement that is not taken: its directory is removed once a later `Time =` row proves the solver has left it (False: not yet), unless its
+        time is on a grid (a frame or a scheduled write shares the name)."""
+        later = self.rows > ack["rows"]
+        if not later and not self.ended:
+            return False
+        d = self.case / ack["name"]
+        if later and d.is_dir() and not checkpoint_on_grid(ack["name"], self.grids):
+            shutil.rmtree(d)
+            print(f"CHECKPOINT: removed {d.name} (acknowledgement index={ack['index']} was not taken)", flush=True)
+        return True
+
+    def _abandon(self) -> None:
+        (self.case / CHECKPOINT_REQUEST).unlink(missing_ok=True)
+        (self.case / CHECKPOINT_BUSY).unlink(missing_ok=True)
+        self.pending = None
+
+    def _fail(self, why: str) -> None:
+        print(f"CHECKPOINT FAILED ({why})", flush=True)
+        self._abandon()
+
+    def tick(self) -> None:
+        self._read_log()
+        now = self.clock()
+        if self.grids is None:
+            self.grids = checkpoint_grids(self.case)
+            if not self.grids:
+                raise RuntimeError(f"{self.case / 'system' / 'controlDict'} names no writeInterval: the grid rule of design 2.2 item 2 cannot be applied")
+        if self.rows and self.first_row_at is None:
+            self.first_row_at, self.next_due = now, now + self.first_delay_s
+        fresh, self.acks = self.acks, []
+        for ack in fresh:
+            # matched by index; and only when the solver has taken the request file (it removes it BEFORE it writes): an acknowledgement that arrives while the next
+            # request is still waiting is the late one of the request before, not an answer to this one
+            if (self.pending is not None and self.pending["ack"] is None and ack["index"] >= self.pending["floor"]
+                    and not (self.case / CHECKPOINT_REQUEST).exists()):
+                self.pending["ack"], self.pending["ack_at"] = ack, now
+            elif not self._drop(ack):
+                self.acks.append(ack)
+        if self.pending is None:
+            if self.first_row_at is not None and self._due(now):
+                self._request(now)
+        elif self.pending["ack"] is None:
+            if now - self.pending["t0"] > self.ack_timeout_s:
+                self._fail("no acknowledgement")
+        elif self.rows > self.pending["ack"]["rows"] or self.ended or now - self.pending["ack_at"] > self.ack_timeout_s:
+            self._finish()
+
+    def _invalid(self, d: Path) -> str:
+        if not d.is_dir():
+            return f"{d.name} is not a directory"
+        kind, why = self.store.driver.classify(d)
+        if kind != "full":
+            return f"{kind}: {why}"
+        if not (d / "uniform" / "phaseClotState").is_file():
+            return "no uniform/phaseClotState (a restart from it would run state=seeded)"
+        return ""
+
+    def _finish(self) -> None:
+        pending, ack = self.pending, self.pending["ack"]
+        # keep: the solver ended on this step (it is its last state) or the time is on a grid (a frame or a scheduled write shares the directory)
+        d, keep = self.case / ack["name"], self.rows <= ack["rows"] or checkpoint_on_grid(ack["name"], self.grids)
+        try:
+            why = self._invalid(d)
+            if why:
+                if d.is_dir() and not checkpoint_on_grid(ack["name"], self.grids):
+                    shutil.rmtree(d)
+                self._fail(f"state rejected: {why}")
+            else:
+                try:
+                    self._pack(pending, ack, d, keep)
+                except Exception:
+                    if not keep and d.is_dir():      # a backup that was not packed must not stay: the assessor inside Allrun reads every time directory (verification fix)
+                        shutil.rmtree(d, ignore_errors=True)
+                    raise
+        finally:
+            (self.case / CHECKPOINT_BUSY).unlink(missing_ok=True)
+            self.pending = None
+        if why == "":
+            self._frames()
+
+    def _pack(self, pending: dict, ack: dict, d: Path, keep: bool) -> None:
+        store = self.store
+        started = time.monotonic()
+        with store.lock:
+            store.k += 1
+            k = store.k
+        name = f"state-{k:04d}.tar.gz"
+        store.local.mkdir(parents=True, exist_ok=True)
+        local = store.local / name
+        try:
+            pack_state(self.case, self.gate_name, d, local)
+            digest = sha256(local)
+            local.with_name(name + ".sha256").write_text(f"{digest}  {name}\n")
+            pack_s = time.monotonic() - started
+            if not keep:
+                shutil.rmtree(d)         # at once, whatever the Drive copy does
+            free = store.free_gib()
+            if free < store.min_free_gib:
+                print(f"CHECKPOINT SKIPPED (Drive free {free:.2f} GiB is below {store.min_free_gib:g} GiB; state #{k} not copied)", flush=True)
+                return
+            store.publish(local, {"name": name, "sha256": digest, "bytes": local.stat().st_size, "child": self.case.name, "time": ack["name"], "index": ack["index"]})
+        finally:
+            local.unlink(missing_ok=True)
+            local.with_name(name + ".sha256").unlink(missing_ok=True)
+        print(f"CHECKPOINT OK #{k} t={float(ack['name']) * 1e3:.4f} step={ack['index']} pack={pack_s:.1f} "
+              f"write={pending['ack_at'] - pending['t0']:.1f} driveFree={free:.1f} -> RESUME_FROM = '{store.drive}'", flush=True)
+
+    def _frames(self) -> None:
+        """Design 2.2 item 7: every other time directory (frames, 0, scheduled full writes) once, as checkpoint/times/<child>/<time>.tar.gz, only when its time
+        is below the latest `Time =` row and every file passes the footer check."""
+        store = self.store
+        for d in sorted(self.case.iterdir()):
+            try:
+                value = float(d.name)
+            except ValueError:
+                continue
+            if not d.is_dir() or d.name in self.framed or value >= self.t:
+                continue
+            self.framed.add(d.name)
+            bad = checkpoint_dir_closed(d, store.driver.FOOTER)
+            if bad:
+                print(f"CHECKPOINT: frame {d.name} not packed ({bad} has no closing footer)", flush=True)
+                continue
+            if store.free_gib() < store.min_free_gib:
+                print(f"CHECKPOINT SKIPPED (Drive free below {store.min_free_gib:g} GiB; frame {d.name} not copied)", flush=True)
+                continue
+            store.local.mkdir(parents=True, exist_ok=True)
+            local = store.local / f"{self.case.name}-{d.name}.tar.gz"
+            try:
+                with tarfile.open(local, "w:gz", compresslevel=1) as tf:
+                    tf.add(d, arcname=f"case-after-run-{self.gate_name}/runs/{self.case.name}/{d.name}")
+                target = store.drive / "times" / self.case.name / f"{d.name}.tar.gz"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                _copy_partial_then_rename(local, target)
+            finally:
+                local.unlink(missing_ok=True)
+
+    def run(self, stop_event) -> None:
+        while not stop_event.is_set():
+            try:
+                self.tick()
+            except Exception:        # item 9: printed, and the thread goes on; the run is never stopped by a backup
+                print(f"CHECKPOINT ERROR {self.case.name}\n{traceback.format_exc()}", flush=True)
+                self._abandon()
+                self.next_due = self.clock() + self.interval_s
+                if not self.grids:
+                    return
+            stop_event.wait(self.poll_s)
+        self._abandon()
+
+
+def start_checkpointers(gate: Path, stop_event, store: CheckpointStore, interval_s: float, **timing):
+    """One daemon thread per running child (a spawner starts it when the child's solver log appears), ended by the same stop event as the watchers.
+    Returns (spawner, the list the spawner fills with the per-child threads)."""
+    threads, seen = [], set()
+
+    def spawn_seen():
+        while not stop_event.is_set():
+            for log in sorted((gate / "runs").glob(f"*/{WATCHER_LOG}")):
+                if log.parent.name not in seen:
+                    seen.add(log.parent.name)
+                    thread = threading.Thread(target=Checkpointer(log.parent, gate.name, store, interval_s, **timing).run, args=(stop_event,),
+                                              daemon=True, name=f"checkpoint-{log.parent.name}")
+                    thread.start()
+                    threads.append(thread)
+            stop_event.wait(timing.get("poll_s", CHECKPOINT_POLL_S))
+
+    spawner = threading.Thread(target=spawn_seen, daemon=True, name="checkpoint-spawner")
+    spawner.start()
+    return spawner, threads
+
+
+def checkpoint_build_key(result: dict) -> dict:
+    """Design 2.3 'Build key': the repo digest of a GitHub package, the zip's sha256 for a zip (a GitHub package's zip sha is not a release id)."""
+    if result.get("source") == "github":
+        return {"source": "github", "repo_digest": result["repo_digest"]}
+    return {"source": "zip", "package_sha256": result["package_sha256"]}
+
+
+def pick_checkpoint_state(directory: Path, dest: Path, build_key) -> Path:
+    """Design 2.3: a directory that holds state-*.tar.gz is a backup directory. Refused under another build key (a chain does not span builds); the newest state is copied
+    to local disk and its sha256 checked ON THE COPY; a state that fails is printed and the next older one is taken. A `.partial` is never a candidate. -> the local copy."""
+    if build_key is None:
+        raise RuntimeError(f"S45 resume: {directory} is a backup directory and the caller gave no build key to compare")
+    try:
+        recorded = json.loads((directory / "checkpoint.json").read_text()).get("build_key")
+    except (OSError, ValueError, AttributeError) as error:
+        raise RuntimeError(f"S45 resume: {directory}/checkpoint.json cannot be read ({error}): its build cannot be decided") from error
+    if recorded != build_key:
+        raise RuntimeError(f"S45 resume: {directory} was written under build {recorded}, this session is {build_key}: a chain does not span builds")
+    staged = dest.with_name(dest.name + "_state")
+    staged.mkdir(parents=True, exist_ok=True)
+    for state in sorted(directory.glob("state-*.tar.gz"), reverse=True):
+        copy = staged / state.name
+        shutil.copyfile(state, copy)
+        try:
+            want = state.with_name(state.name + ".sha256").read_text().split()[0]
+        except (OSError, IndexError):
+            want = None
+        got = sha256(copy)
+        if want == got:
+            return copy
+        print(f"[main-case] S45 resume: {state.name} fails its sha256 (recorded {want}, copy {got}); taking the next older state", flush=True)
+    raise RuntimeError(f"S45 resume: no state in {directory} passes its sha256")
+
+
+def stopped_on_clock(log: Path) -> bool:
+    """The child's solver log ends in stopAtClockTime's `stopping now after writing` (the last 256 KB)."""
+    with log.open("rb") as fh:
+        fh.seek(max(0, log.stat().st_size - 262144))
+        tail = fh.read().decode(errors="replace")
+    return "stopAtClockTime" in tail and "stopping now after writing" in tail
+
+
 def run_children_and_archive(gate: Path, openfoam_bash: str, series_filter: str, archive_script: Path,
                              gate_artifact: Path, fields: str, width_script: Path, watched: dict = None,
-                             poll_s: float = WATCHER_POLL_S):
+                             poll_s: float = WATCHER_POLL_S, checkpoint: dict = None):
     """Allrun, then the archive. The archive runs whatever Allrun returned, so a
     watcher stop (foamRun exits normally after its writeNow) is archived exactly
     as a completed child is. Returns (allrun exit, archive exit, child ids)."""
     stop_event, threads = start_watchers(gate, width_script, watched, poll_s)
+    spawner = None
+    if checkpoint:      # S45: the backup thread, beside the watchers, ended by the same stop event (`checkpoint`: {"store": CheckpointStore, "interval_s": seconds, + timing parameters}; None = today's runner)
+        spawner, ck_threads = start_checkpointers(gate, stop_event, **checkpoint)
     try:
         code = stream(openfoam_bash + f" && cd {shlex.quote(str(gate))} && bash ./Allrun {series_filter}")
     finally:
         stop_event.set()
+        if spawner is not None:
+            spawner.join(timeout=1800)
+            threads = threads + ck_threads
         for thread in threads:
             thread.join(timeout=1800)   # a width measurement in flight is seconds; this only bounds a hang
     # CHILD LIST FROM matrix.json, not from this file. The hard-coded tuple that
@@ -802,16 +1196,20 @@ def selected_child_ids(series_filter: str, controls: Path) -> list:
             if not tokens or k["child_id"] in tokens or k.get("series") in tokens]
 
 
-def stage_restart(restart_from: str, child_ids: list, driver_path: Path, dest: Path) -> dict:
+def stage_restart(restart_from: str, child_ids: list, driver_path: Path, dest: Path, build_key: dict = None) -> dict:
     """S25 section 2C. `restart_from` is a previous session's case-after-run-*.tar.gz (its full writes and
     dictionaries are extracted into dest) or a directory laid out dest-style, <dir>/<child>/<time dirs>,
     constant/, system/. EVERY selected child must have a full intact write in it (restart_driver.choose;
     there is no latestTime and no frame): refused here, at minute 3, not by Allrun after the compile.
     Exports AM2020_RESTART_FROM for Allrun, which stages the choice per child after regenerating the case
     and refuses regenerated dictionaries that differ from the writing session's. A selected child whose source state is of a release before S34, or of a release the state's own evidence
-    (restart_driver.state_release: its solver log, or the record extracted from the tarball's) cannot decide, is refused here unless its restart_kind is fixed_dt (S34 design section 5) and it does not declare restart_state_release "s34" (then the markers are required)."""
+    (restart_driver.state_release: its solver log, or the record extracted from the tarball's) cannot decide, is refused here unless its restart_kind is fixed_dt (S34 design section 5) and it does not declare restart_state_release "s34" (then the markers are required).
+    S45 section 2.3: a directory that holds state-*.tar.gz is a backup directory (<run_drive>/checkpoint): pick_checkpoint_state refuses it under another `build_key`, takes the newest state whose sha256 holds on the local copy, and that copy goes down the tarball branch below."""
     driver = load_module("restart_driver_for_runner", driver_path)
     src = Path(restart_from)
+    state = None
+    if src.is_dir() and any(src.glob("state-*.tar.gz")):
+        state = src = pick_checkpoint_state(src, dest, build_key)
     child_ids = driver.tarball_children(child_ids)     # every selected child restarts from the tarball (the fixed_dt readers too since rev. 3: the sibling-reader role is deleted)
     try:
         if src.is_file():
@@ -830,7 +1228,7 @@ def stage_restart(restart_from: str, child_ids: list, driver_path: Path, dest: P
     except driver.RestartError as error:
         raise RuntimeError(f"S25 restart: {error}") from error
     os.environ["AM2020_RESTART_FROM"] = str(source)
-    return {"restart_from": restart_from, "source": str(source), "chosen": chosen, "extracted": extracted}
+    return {"restart_from": restart_from, "source": str(source), "chosen": chosen, "extracted": extracted, **({"checkpoint_state": str(state), "build_key": build_key} if state else {})}
 
 
 def stage_seed(seed_from: str, restarting: bool, child_ids: list, controls: Path, starter_path: Path, dest: Path):
@@ -988,6 +1386,16 @@ def _non_negative_int(text: str) -> int:
     return value
 
 
+def _non_negative_float(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number")
+    if not value >= 0:
+        raise argparse.ArgumentTypeError(f"{value} is negative")
+    return value
+
+
 def _cbwr_value(text: str) -> str:
     if not text.strip() and text != "":
         raise argparse.ArgumentTypeError("whitespace only")
@@ -1099,6 +1507,14 @@ def main() -> int:
         help=(
             "Y_MM (Amendment 2.1 #5): the case-after-run-*.tar.gz of the session that ran the child whose last state seeds a selected child (MM_LT from MM_GATE). Required when a selected child is "
             "seeded from a child this launch does not run, refused otherwise and with --restart-from. Empty (the default) seeds from this session's runs/ (MM_GATE from MM_STEADY) or not at all."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint-minutes", type=_non_negative_float, default=30.0,
+        help=(
+            "S45 (research/designs/2026-12-03-S45-checkpoint-and-resume.md): every this many minutes the backup thread asks the running solver for a full state, packs it with the "
+            "child's logs and dictionaries and copies it to <run on Drive>/checkpoint/ (the newest two kept); the first request goes out 180 s after the first `Time =` row. "
+            "0 switches the thread off and is today's runner."
         ),
     )
     parser.add_argument(
@@ -1217,7 +1633,7 @@ def main() -> int:
                 selected_child_ids(series_filter, PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment"
                                    / "constant" / "mainCaseControls.json"),
                 PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment" / "scripts" / "restart_driver.py",
-                CONTENT / "restart_source")
+                CONTENT / "restart_source", checkpoint_build_key(result))
             result["restart"] = restart_record
             print(f"[main-case] S25: restarting from {restart_record['chosen']} ({restart_record['source']})", flush=True)
         # Y_MM: the seed of a clot child (a cold start from another child's last state), staged like a restart and refused where it would be inert (stage_seed)
@@ -1394,9 +1810,15 @@ def main() -> int:
             # Allrun, the 5 ms watcher beside it, then the archive: the
             # archive runs after a watcher stop exactly as after a normal end
             # (run_children_and_archive).
+            # S45: the backup thread (--checkpoint-minutes 0: none, today's runner).
+            checkpoint = None
+            if args.checkpoint_minutes > 0:
+                checkpoint = {"interval_s": args.checkpoint_minutes * 60.0,
+                              "store": CheckpointStore(run_drive / "checkpoint", run_local / "checkpoint-local", checkpoint_build_key(result),
+                                                       load_module("restart_driver_for_checkpoint", PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment" / "scripts" / "restart_driver.py"))}
             code, archive_code, child_ids = run_children_and_archive(
                 gate, openfoam_bash, series_filter, archive_script,
-                gate_artifact, fields, PROJECT_LOCAL / "scripts" / "na03_width.py")
+                gate_artifact, fields, PROJECT_LOCAL / "scripts" / "na03_width.py", checkpoint=checkpoint)
             watcher = {}
             for child_id in WATCHED_CHILDREN:
                 verdict_file = gate / "runs" / child_id / WATCHER_VERDICT
@@ -1478,6 +1900,10 @@ def main() -> int:
             (run_drive / f"case_after_run_integrity-{name}.json").write_text(
                 json.dumps({**integrity, "files": local_files}, indent=2) + "\n"
             )
+            if checkpoint and integrity["intact"]:      # S45 2.2 item 10: after a stop on the wall clock the end-of-run tarball is the newer state
+                for child_dir in sorted((gate / "runs").glob(f"*/{WATCHER_LOG}")):
+                    if stopped_on_clock(child_dir):
+                        print(f"CHECKPOINT END child={child_dir.parent.name} stopped on its wall clock; the end-of-run tarball is the newest state -> RESUME_FROM = '{drive_tarball}'", flush=True)
             print(
                 f"[archive] {name}: "
                 + ("intact" if integrity["intact"] else "TRUNCATED")

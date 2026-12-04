@@ -264,12 +264,12 @@ run_child() {
       # pipeline, so it is always foamRun's status and never awk's.
       if [ "$jobs_max" -gt 1 ]; then
         foamRun 2>&1 | tee "$solver_log" | grep --line-buffered -E \
-          '^Time =|^deltaT =|PHASE_CLOT_FSI |PHASE_CLOT_COST|PHASE_CLOT_DEBOND|PHASE_CLOT_RELEASED|PHASE_CLOT_BODY_VELOCITY|PHASE_CLOT_SKELETON_DIVERGED|PHASE_CLOT_SKELETON_TERMINAL|PHASE_CLOT_MATERIAL_VELOCITY|PHASE_CLOT_DETACHMENT|^ExecutionTime =|^End$|^time step continuity errors|^#[0-9]+ |FOAM FATAL|^SIMPLE solution converged' \
+          '^Time =|^deltaT =|PHASE_CLOT_FSI |PHASE_CLOT_COST|PHASE_CLOT_DEBOND|PHASE_CLOT_RELEASED|PHASE_CLOT_BODY_VELOCITY|PHASE_CLOT_SKELETON_DIVERGED|PHASE_CLOT_SKELETON_TERMINAL|PHASE_CLOT_MATERIAL_VELOCITY|PHASE_CLOT_DETACHMENT|PHASE_CLOT_CHECKPOINT|^ExecutionTime =|^End$|^time step continuity errors|^#[0-9]+ |FOAM FATAL|^SIMPLE solution converged' \
           | awk -v id="$child_id" '{ print "[" id "] " $0; fflush() }'
         code=${PIPESTATUS[0]}
       else
         foamRun 2>&1 | tee "$solver_log" | grep --line-buffered -E \
-          '^Time =|^deltaT =|PHASE_CLOT_FSI |PHASE_CLOT_COST|PHASE_CLOT_DEBOND|PHASE_CLOT_RELEASED|PHASE_CLOT_BODY_VELOCITY|PHASE_CLOT_SKELETON_DIVERGED|PHASE_CLOT_SKELETON_TERMINAL|PHASE_CLOT_MATERIAL_VELOCITY|PHASE_CLOT_DETACHMENT|^ExecutionTime =|^End$|^time step continuity errors|^#[0-9]+ |FOAM FATAL|^SIMPLE solution converged'
+          '^Time =|^deltaT =|PHASE_CLOT_FSI |PHASE_CLOT_COST|PHASE_CLOT_DEBOND|PHASE_CLOT_RELEASED|PHASE_CLOT_BODY_VELOCITY|PHASE_CLOT_SKELETON_DIVERGED|PHASE_CLOT_SKELETON_TERMINAL|PHASE_CLOT_MATERIAL_VELOCITY|PHASE_CLOT_DETACHMENT|PHASE_CLOT_CHECKPOINT|^ExecutionTime =|^End$|^time step continuity errors|^#[0-9]+ |FOAM FATAL|^SIMPLE solution converged'
         code=${PIPESTATUS[0]}
       fi
       elapsed_seconds=$((SECONDS - start_seconds))
@@ -280,6 +280,12 @@ run_child() {
       # solver having got slower. ExecutionTime in the solver log is the
       # contention-robust metric; use that for cost models.
       printf 'WALL_SECONDS=%s\nCONCURRENCY=%s\n' "$elapsed_seconds" "$jobs_max" > log.wallTime
+      # >>> S45 checkpoint wait
+      # S45 design 2.2 item 8: the backup thread (run_main_case_colab.py) may still hold a request or a pack. A request foamRun did not take is removed, and the
+      # assessor below (it reads every time directory) must not meet a backup directory: wait, at most 600 s, for writeCheckpoint.busy to vanish.
+      rm -f writeCheckpoint
+      for _ in $(seq 1 600); do [ -e writeCheckpoint.busy ] || break; sleep 1; done
+      # <<< S45 checkpoint wait
       echo "$code" > run-exit-code.txt
       echo "[$child_id] exit=$code wall=${elapsed_seconds}s"
       exit 0

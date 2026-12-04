@@ -3,6 +3,52 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release e8ed9d27 (2026-12-03): a backup of the running case to Drive and a resume from it (S45); BATCH 105 unchanged
+
+### Solver
+
+- **A full state on request.** When the file `writeCheckpoint` exists in the
+  case directory at the end of a step, the solver removes it, writes the time
+  dictionary and every registered field (the set of a scheduled write) and
+  prints `PHASE_CLOT_CHECKPOINT time=<t> index=<n>`.
+- The write does not mark the step as a write time. The block pattern is
+  therefore not rebuilt on the next step, as it is after a scheduled write,
+  and a run that is backed up takes the same steps as one that is not. This
+  holds by construction of the code; it is first measured on the next runs.
+- Serial runs only. No dictionary entry and no switch.
+
+### Case and tooling
+
+- **Why.** A Colab session that ends early left only the inputs on Drive: the
+  case was copied at the end of the run. Two 7-hour sessions of BATCH 105
+  were lost that way, twice.
+- **The backup thread** (`run_main_case_colab.py`, `--checkpoint-minutes`,
+  default 30, 0 = off). It asks the solver for a state 180 s after the first
+  step and then at the interval, never within two steps of a frame time or a
+  scheduled write. It packs the state with the child's logs and dictionaries
+  as `state-<NNNN>.tar.gz` with a sha256, removes the backup directory from
+  the running case, and copies the tarball to `<run on Drive>/checkpoint/`
+  (written as `.partial`, then renamed; the newest two are kept). Frames
+  written so far are copied once under `checkpoint/times/`. A failed backup
+  is printed and never stops the run.
+- **The resume** (notebook: `RESUME_FROM`). It names a backup directory or an
+  end-of-run tarball; the same launch continues from the newest state whose
+  sha256 holds on a local copy. A backup written by another build is refused.
+- `Allrun` waits for a backup in flight before the end-of-run assessment.
+- New offline checks: `scripts/check_checkpoint.py` (the thread against a
+  stub solver, 25 cases) and `scripts/check_s45_hook.py` (the text and order
+  of the solver hook, with a self-test of 18 mutants).
+- The generated cases of BATCH 105 are byte-identical to release cc191c2c.
+
+### Limits
+
+- The solver hook and a resume were not run before this release: there is no
+  OpenFOAM build on the development machine. The first Colab sessions test
+  them.
+- A run that spans several sessions is returned as several folders; a reader
+  that joins them is not in this release.
+- A resume from an end-of-run tarball is not compared against the build.
+
 ## Release cc191c2c (2026-12-02): five follow-up children of the held-clot case (BATCH 105); a continuation from a clock stop; the modulus rule as a fit per row
 
 ### Solver
