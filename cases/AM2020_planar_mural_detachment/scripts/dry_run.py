@@ -431,6 +431,40 @@ def s23_generator_negatives(only: str | None = None) -> None:
     series_generator_negatives(S23_REFUSALS, "S23", only)
 
 
+def s46_generator_negatives(only: str | None = None) -> None:
+    """S46 stage 1 (design research/designs/2026-12-04-S46-fibre-network-volume-law.md section 9 G2, G10; report 26 D4): each refusal of the Gate 3 arm S46_A seen to fire for its stated reason on a fresh
+    copy of the live case (a filter of S46_A alone, through filtered_generation: no new build_case site), then the pristine copy generates it (a negative that always fails proves nothing). A cell-list
+    defect is planted by a one-line patch of the COPY's generator that rewrites the copy's list before it is read."""
+    arm = "S46_A"
+    read = '    src = CASE / "constant" / S46_PROBE_SOURCE\n'
+
+    def kid(c):
+        return next(x for x in c["children"] if x["child_id"] == arm)
+
+    def plant(expr):
+        return (read, read + f"    src.write_text({expr})\n")
+    rows = [("S46_A without skeleton_law_coeffs.kappa (the packing stiffness under fibreNetwork)", lambda c: kid(c)["skeleton_law_coeffs"].pop("kappa"), None, "skeleton_law_coeffs must hold the source's keys"),
+            ("S46_A with an unknown law fibreNetworkX", lambda c: kid(c).__setitem__("skeleton_law", "fibreNetworkX"), None, "skeleton_law 'fibreNetworkX' must be"),
+            ("the Gate 3 cell list with the header of another mesh (# nCells 140249)", None, plant("src.read_text().replace('# nCells 140250', '# nCells 140249')"), "the series' mesh has 140250 cells"),
+            ("the Gate 3 cell list with the index 140250 (one past the mesh)", None, plant("src.read_text() + '140250 0\\n'"), "out of range [0, 140250)"),
+            ("the Gate 3 cell list with the index -1", None, plant("src.read_text() + '-1 1\\n'"), "out of range [0, 140250)")]
+    ran = 0
+    for label, controls_edit, patch, expected in rows:
+        if only is not None and only not in label:
+            continue
+        rc, _built, last = filtered_generation([arm], mutate_controls=controls_edit, patch_generator=patch)
+        if rc == 0:
+            raise AssertionError(f"the generator ACCEPTED {label}; it must refuse")
+        if expected not in last:
+            raise AssertionError(f"the generator refused {label} for the WRONG reason: {last}")
+        print(f"generator refuses: {label:<72} -> {last[:110]}")
+        ran += 1
+    assert ran > 0, f"no S46 negative matches {only!r}"
+    rc, built, last = filtered_generation([arm])
+    assert rc == 0 and built == [arm], f"the pristine copy did not generate {arm}: {last}"
+    print(f"   {ran} S46 generator negatives refused; the pristine copy generates {built}")
+
+
 def s19_generator_negatives(only: str | None = None) -> None:
     series_generator_negatives(S19_REFUSALS, "S19", only)
 
@@ -3275,6 +3309,7 @@ def main() -> int:
     run_direct("s19_generator_refuses_bad_keys_on_the_active_series", s19_generator_negatives)
     run_direct("s22_generator_refuses_bad_solver_keys", s22_generator_negatives)
     run_direct("s23_generator_refuses_bad_tear_ratio", s23_generator_negatives)
+    run_direct("s46_generator_refuses_bad_gate3_arm", s46_generator_negatives)
     run_direct("clot_override_refusals_and_the_three_gate_children", clot_override_checks)
     run_direct("ymca_series_refusals_restart_source_rule_and_stray_arm_keys", ymca_series_refusal_checks)
     run_direct("r5_interval_pin_map_is_empty_and_closed", r5_pin_checks)

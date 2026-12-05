@@ -11,6 +11,7 @@
 #include "damagePartitionKernel.H"  // S18p: PassengersDebug (no OpenFOAM deps)
 #include "blockCoupledKernel.H"     // S19: the block step, UMFPACK (no OpenFOAM deps)
 #include "skeletonLawKernel.H"      // S25 A: the LT skeleton law (no OpenFOAM deps)
+#include "fibreNetworkKernel.H"     // S46: the fibreNetwork law (no OpenFOAM deps)
 
 namespace Foam
 {
@@ -961,8 +962,29 @@ class phaseClotAxisymmetricFluid
         //  under shipped).
         word skeletonLaw_;
         bool skeletonLawLT_;
+        //- S46 (design 2026-12-04-S46 section 9 G1): skeletonLaw
+        //  "fibreNetwork", the fibre-network law (fibreNetworkKernel.H).
+        //  It reads skeletonLawCoeffs and takes pole 1 and LT's tear sites
+        //  ("tabled" = LT or FN); its deviator and tangent are its own.
+        bool skeletonLawFN_;
         skeletonLawKernel::Coeffs skeletonLawCoeffs_;
         skeletonLawKernel::Law skeletonLawTable_;
+        //- S46: rule S20 under fibreNetwork (built after its t* table
+        //  is validated against this case's law), empty otherwise, inside
+        //  the rev. 4 K9 exact memo: one slot per cell (patch faces are
+        //  evaluated directly), none under any other law. Mutable: the
+        //  const fibreResponse() fills it; no result depends on it.
+        mutable fibreNetworkKernel::Memo fibreRule_;
+        //- S46 E11 (design 2026-12-04-S46 section 9 G10): the Gate 3 probe.
+        //  Entry cellSetProbeFile (absent: nothing is read, computed or
+        //  printed). gate3Set_ per mesh cell: -1 not listed, 0 set C, 1 set
+        //  D; gate3W_ the weights theta V frozen at construction; the
+        //  running outward relative-flux volumes of D and C (m^3).
+        fileName cellSetProbeFile_;
+        labelList gate3Set_;
+        scalarField gate3W_;
+        scalar gate3QoutD_;
+        scalar gate3QoutC_;
         word elasticCourantModulus_;
 
         //- Which p_n(phi_s) form to use: "poleAtMax" (the shipped law, a
@@ -1742,6 +1764,11 @@ class phaseClotAxisymmetricFluid
     scalar s25NetDiffR3As_;
     scalar s25NetDiffW_;
     scalar s25NetDiffA_;
+    //- S46 rev. 4 K6 (log-only, PHASE_CLOT_S46_STEP): the last netDiff
+    //  bound's taut clot cells with fibre slope Lambda <= 0, and with Lambda
+    //  > 0 and one negative in-plane principal value. -1: not evaluated.
+    label s46LambdaNonPos_;
+    label s46NegInPlane_;
     //  S28 R5 (design 2026-10-21-S28-torn-bound.md amendment 2.1; the
     //  in-vivo restart probes): LOG-ONLY. The network argument a the S25
     //  bound evaluated (networkPressureArgument(), the netDiffA source) at
@@ -3063,6 +3090,33 @@ class phaseClotAxisymmetricFluid
     //  SPD; and the field of it over be_'s cells and patch faces.
     symmTensor skeletonLawDeviator(const symmTensor& be) const;
     tmp<volSymmTensorField> skeletonLawDeviatorField() const;
+
+    //- S46 E5/E10: the fibreNetwork kernel at one cell (patchi < 0) or
+    //  patch face, J = phi0/a with a = networkPressureArgument() there;
+    //  FatalError naming the site and the values on every refusal. And
+    //  M* = dev(tau_f) (rev. 4 K1: Kirchhoff, no 1/J) over be_'s cells and
+    //  patch faces.
+    fibreNetworkKernel::Response fibreResponse
+    (
+        const symmTensor& be,
+        const scalar a,
+        const label patchi,
+        const label i
+    ) const;
+    tmp<volSymmTensorField> fibreDeviatorField() const;
+
+    //- S46 rev. 4 K2/K3 (design section 10.2): the fibre's isotropic part
+    //  as a phase pressure, P_f = W_f q_f, q_f = -tr(tau_f)/3 <= 0, on the
+    //  cells and every patch face, W_f the deviator's own factor (weight
+    //  as consumed, splitDev's intact share, gD G). Under fibreNetwork only.
+    tmp<volScalarField> fibrePartialPressure() const;
+
+    //- S46 E11 (design section 9 G10): read cellSetProbeFile and print
+    //  PHASE_CLOT_GATE3_SET once (construction); refusals in its body.
+    void setupGate3Probe();
+
+    //- S46 E11: PHASE_CLOT_GATE3_EDGE, every step, after the step's fluxes.
+    void writeGate3Probe();
 
     //- S17 split: max over cells of |M_used - M_ref|, the reference rebuilt
     //  HERE from the raw fields (site 0 skeletonFaceStress, 1 elasticStress).

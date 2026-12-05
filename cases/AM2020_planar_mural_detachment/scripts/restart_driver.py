@@ -347,7 +347,11 @@ RESTART_KINDS = {"step_halved": {"system/controlDict": ("maxCo", "maxDeltaT"), "
                  # probe_arm (BATCH 96, design 2026-11-24-probe-late-slide.md rev. 1a items 1-2): the declared differences are NESTED or ADDED entries a flat top-level mask cannot hold, so _mask_probe_arm
                  # declares them (PROBE_ARM_DECLARED), each tied to a key of child.json: movieSet0 objects = the source's list + child.json movie_extra_fields EXACTLY; tearIndicatorMin present in the case
                  # only, 0.5, with child.json tear_indicator_min; networkViscosityTau = child.json tau_v_s x time_scale, with child.json tau_v_s (written by the generator only for the arm whose tau differs).
-                 "probe_arm": {}}
+                 "probe_arm": {},
+                 # s46_arm (S46 stage 1 Gate 3, design research/designs/2026-12-04-S46-fibre-network-volume-law.md section 5 and 9 G10): a restart of W86_M22's write 1034 that differs in the step control (adjustTimeStep, deltaT: the
+                 # fixed 48 us step of arms B B2 A C; fixed_dt_declaration / adaptive_dt_declaration read the case back) and in the DECLARED entries of _mask_s46_arm, each tied to a key of child.json.
+                 "s46_arm": {"system/controlDict": ("adjustTimeStep", "deltaT")}}
+S46_ARM_DECLARED = ("cellSetProbeFile", "skeletonLaw", "networkPressureCoeff", "skeletonLawCoeffs/kappa")
 PROBE_ARM_DECLARED = ("functions/movieSet0/objects", "networkViscosityTau", "tearIndicatorMin")
 PROBE_ARM_TEAR_VALUE = 0.5
 # a READING child of fixed_dt (a tarball restart of the warm-up's returned write, child.json write_every_step true) differs from the warm-up in its write schedule too: a full write every step, purgeWrite 10.
@@ -553,6 +557,58 @@ def _mask_probe_arm(rel: str, ta: str, tb: str, probe: dict) -> tuple[str, str, 
     return ta, tb, seen
 
 
+def _kappa_entry(text: str):
+    """(start, end, value text) of the single `kappa v;` of the top-level skeletonLawCoeffs block, or None (absent, repeated, or no such block)."""
+    blocks = [b for b in _blocks(text) if b["depth"] == 0 and b["name"] == "skeletonLawCoeffs"]
+    if len(blocks) != 1:
+        return None
+    b = blocks[0]
+    hits = list(re.finditer(r"(?m)^(\s*kappa\s+)([^;\n]+);", text[b["open"] + 1:b["close"]]))
+    if len(hits) != 1:
+        return None
+    base = b["open"] + 1
+    return base + hits[0].start(2), base + hits[0].end(2), hits[0].group(2).strip()
+
+
+def _mask_s46_arm(rel: str, ta: str, tb: str, probe: dict) -> tuple[str, str, dict]:
+    """The declared differences of restart_kind s46_arm (S46_ARM_DECLARED), each tied to its child.json key (`probe`): a declaration the dictionary does not bear out is exit 3 (a child that names the key and a
+    case that lacks it would be silently inert), and a difference with no declaration is left in place, so compare_dictionaries reports the file. cellSetProbeFile is in the case only (child.json cell_set_probe_file);
+    skeletonLaw is child.json skeleton_law where it differs from the source's; kappa AND networkPressureCoeff (the solver refuses one without the other) are child.json skeleton_law_coeffs.kappa where it differs.
+    -> (case text, source text, {key: (case value, source value)})."""
+    seen = {}
+    if rel != "constant/phaseClotProperties":
+        return ta, tb, seen
+    want_file = probe.get("cell_set_probe_file")
+    ea, eb = _top_level_entry(ta, "cellSetProbeFile"), _top_level_entry(tb, "cellSetProbeFile")
+    if want_file is not None:
+        if ea is None or eb is not None or ea[2] != '"' + str(want_file) + '"':
+            raise RestartError(3, f"{rel}: child.json cell_set_probe_file {want_file!r} needs exactly one `cellSetProbeFile \"{want_file}\";` in the restarted case and none in the source's (case {None if ea is None else ea[2]}, source {None if eb is None else eb[2]})")
+        seen["cellSetProbeFile"] = (ea[2], "<absent>")
+        ta = _drop_line(ta, ea)
+    law = probe.get("skeleton_law")
+    la, lb = _top_level_entry(ta, "skeletonLaw"), _top_level_entry(tb, "skeletonLaw")
+    if law is not None and la is not None and lb is not None and la[2] != lb[2]:
+        if la[2] != law:
+            raise RestartError(3, f"{rel}: child.json skeleton_law {law!r}: the restarted case holds skeletonLaw {la[2]} and the source {lb[2]}; the declared law must be the case's")
+        seen["skeletonLaw"] = (la[2], lb[2])
+        ta, tb = _free_value(ta, la[0], la[1]), _free_value(tb, lb[0], lb[1])
+    kappa = (probe.get("skeleton_law_coeffs") or {}).get("kappa")
+    ka, kb = _kappa_entry(ta), _kappa_entry(tb)
+    pa, pb = _top_level_entry(ta, "networkPressureCoeff"), _top_level_entry(tb, "networkPressureCoeff")
+    if kappa is not None and None not in (ka, kb, pa, pb) and float(ka[2]) != float(kb[2]):
+        try:
+            ok = isinstance(kappa, (int, float)) and not isinstance(kappa, bool) and float(ka[2]) == float(kappa) and float(pa[2]) == float(kappa) and float(pb[2]) == float(kb[2])
+        except ValueError:
+            ok = False
+        if not ok:
+            raise RestartError(3, f"{rel}: child.json skeleton_law_coeffs.kappa {kappa!r}: the restarted case holds kappa {ka[2]} and networkPressureCoeff {pa[2]}, the source {kb[2]} and {pb[2]}; both must be the declared kappa in the case and the source's pair must be equal")
+        seen["skeletonLawCoeffs/kappa"], seen["networkPressureCoeff"] = (ka[2], kb[2]), (pa[2], pb[2])
+        # the later entry first, so the earlier offsets stay valid
+        for (ca, cb) in sorted(((ka, kb), (pa, pb)), key=lambda t: -t[0][0]):
+            ta, tb = _free_value(ta, ca[0], ca[1]), _free_value(tb, cb[0], cb[1])
+    return ta, tb, seen
+
+
 WINDOW_SET_NAME = r"(movie|be)Set\d+"                  # the wide series' write sets (create_cases y_wide_function_objects)
 WINDOW_KEYS = ("writeInterval", "startTime", "endTime")    # a write window; every other entry of a set block (type, libs, objects, writeOption, writeControl) is compared
 
@@ -612,6 +668,9 @@ def mask_declared(rel: str, ta: str, tb: str, kind: str, reading: bool = False, 
         tb = tb[:eb[0]] + KIND_FREE_VALUE + tb[eb[1]:]
     if kind == "probe_arm":
         ta, tb, more = _mask_probe_arm(rel, ta, tb, probe or {})
+        seen.update(more)
+    if kind == "s46_arm":
+        ta, tb, more = _mask_s46_arm(rel, ta, tb, probe or {})
         seen.update(more)
     if kind == "continuation" and rel == "system/controlDict":
         ta, tb, more = _mask_write_windows(ta, tb)
@@ -836,7 +895,7 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
             fixed_dt = _spec.get("fixed_delta_t_s")
             reading_child = _spec.get("write_every_step") is True
             declared_release = _spec.get(STATE_RELEASE_KEY)
-            probe = _spec if kind == "probe_arm" else None      # the declarations _mask_probe_arm ties the dictionary differences to
+            probe = _spec if kind in ("probe_arm", "s46_arm") else None      # the declarations _mask_probe_arm ties the dictionary differences to
             clock_stop = _spec.get(CLOCK_STOP_KEY)
             start_time = (_spec.get("write_plan") or {}).get("start_time_s")
         except (OSError, ValueError, AttributeError) as error:
@@ -851,8 +910,10 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     if kind is not None and (kind not in RESTART_KINDS or src == case or (type(want_index) is not int and kind != "continuation")):
         raise RestartError(4, f"{spec_path} restart_kind {kind!r}: it must be one of {sorted(RESTART_KINDS)} and names a restart probe of ANOTHER session's write (restart_source_index); "
                               f"in place, or without the index, the kind would be silently inert")
-    if kind == "fixed_dt":
-        fixed_dt_declaration(control, fixed_dt)
+    if kind == "fixed_dt" or (kind == "s46_arm" and fixed_dt is not None):
+        fixed_dt_declaration(control, fixed_dt)      # s46_arm B B2 A C: the fixed 48 us step
+    if kind == "s46_arm" and fixed_dt is None:
+        adaptive_dt_declaration(control)             # s46_arm B0: the ORIGINAL adaptive controlDict (the case must say adjustTimeStep yes)
     if kind == "adaptive_dt":
         adaptive_dt_declaration(control)
     # S32 probes: a probe whose source holds several full writes (the old run's 0.0242 s and 0.04196 s) restarts from the one it names, not from the latest; an index given on the command line wins (the guard below then compares).
@@ -894,7 +955,7 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
         # "the kind would be silently inert": at least one masked key must differ. A fixed_dt READER at the warm-up's own dt (FD_8, 5e-8 = FD_W's) differs from it in the WRITE keys only (writeControl,
         # writeInterval, purgeWrite), not in deltaT: the check is passed by the schedule keys, and it still fails for a reader whose child.json lost write_every_step (then nothing is masked, exit 3).
         if kind is not None and not clock_stop and not any(any(a != b for a, b in v.values()) for v in declared.values()):      # a clock-stop continuation finishes its source's own horizon: it declares no run-control difference, its declaration is the chosen write (clock_stop_refusal)
-            raise RestartError(3, f"restart_kind {kind}: none of {sorted([k for v in RESTART_KINDS[kind].values() for k in v] + (list(PROBE_ARM_DECLARED) if kind == 'probe_arm' else []))} differs from the source's: the kind would be silently inert")
+            raise RestartError(3, f"restart_kind {kind}: none of {sorted([k for v in RESTART_KINDS[kind].values() for k in v] + (list(PROBE_ARM_DECLARED) if kind == 'probe_arm' else list(S46_ARM_DECLARED) if kind == 's46_arm' else []))} differs from the source's: the kind would be silently inert")
         if differing and not accept_differences:
             raise RestartError(3, f"the regenerated case differs from the session that wrote {chosen.name} in "
                                   f"{', '.join(differing)}; a restart under other dictionaries is another experiment")

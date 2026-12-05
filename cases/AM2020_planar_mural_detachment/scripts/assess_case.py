@@ -1327,10 +1327,213 @@ def lt_w(hi: tuple, abc: tuple, l: float) -> float:
     return acc if l >= 1.0 else -acc
 
 
+# S46 (design 2026-12-04-S46 rev. 3 section 9): fibreNetwork reads skeletonLawCoeffs and runs every tear, threshold, driver and pole site as LT does
+# ("tabled" = LT or fibreNetwork, solver .C skeletonLawLT_ || skeletonLawFN_; pole 1). Its own sites are the deviator, tangent, p* and wave tangent.
+TABLED_LAWS = ("valanisLandelTrilinear", "fibreNetwork")
+S46_RESIDUAL_TOL = 1e-4   # the solver refuses the t* table above it (s46FibreRule); the printed residual must be at or below it
+
+
+def s46_check(text: str, d: dict) -> str | None:
+    """G-S46 (design 2026-12-04-S46 rev. 3 section 9 G9): PHASE_CLOT_S46_CONFIG prints under fibreNetwork only, once per PHASE_CLOT_S25_CONFIG (one per
+    construction), with skeletonLaw=fibreNetwork, rule=S20, directions=1200, pole=1, form=kirchhoffOneWeight, tangentSlack=lBelow1 (rev. 4 K1, K7, K8), validationResidual <= S46_RESIDUAL_TOL and kappa = the dictionary's
+    skeletonLawCoeffs kappa (%.17g, rel. 1e-12). Under every other law: no such line (Gate 2b: an existing child prints nothing new). None = pass."""
+    lines = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S46_CONFIG (.*)$", text, re.M)]
+    if d["law"] != "fibreNetwork":
+        return (f"{len(lines)} PHASE_CLOT_S46_CONFIG line(s) under skeletonLaw {d['law']} (printed under fibreNetwork only)" if lines else None) or s46_step_check(text, d)
+    n25 = len(re.findall(r"^PHASE_CLOT_S25_CONFIG ", text, re.M))
+    if not lines or len(lines) != max(n25, 1):
+        return f"{len(lines)} PHASE_CLOT_S46_CONFIG line(s) for {n25} PHASE_CLOT_S25_CONFIG line(s) under fibreNetwork (one each)"
+    kd = (d["coeffs"] or {}).get("kappa")
+    for ln in lines:
+        for k, v in (("skeletonLaw", "fibreNetwork"), ("rule", "S20"), ("directions", "1200"), ("pole", "1"), ("form", "kirchhoffOneWeight"), ("tangentSlack", "lBelow1")):
+            if ln.get(k) != v:
+                return f"PHASE_CLOT_S46_CONFIG {k}={ln.get(k)!r}, not {v!r}"
+        try:
+            res, kap = float(ln["validationResidual"]), float(ln["kappa"])
+        except (KeyError, ValueError):
+            return "PHASE_CLOT_S46_CONFIG validationResidual or kappa unreadable"
+        if not res <= S46_RESIDUAL_TOL:
+            return f"PHASE_CLOT_S46_CONFIG validationResidual={res!r} > {S46_RESIDUAL_TOL}"
+        if kd is None or not abs(kap - kd) <= 1e-12 * abs(kd):
+            return f"PHASE_CLOT_S46_CONFIG kappa={kap!r}, the dictionary's skeletonLawCoeffs kappa is {kd!r}"
+    return s46_step_check(text, d)
+
+
+S46_STEP_KEYS = ("memoHits", "memoMisses", "waveHits", "waveMisses", "lambdaNonPos", "negInPlane")
+
+
+def s46_step_check(text: str, d: dict) -> str | None:
+    """G-S46 step line (rev. 4 K6/K9, solver .C PHASE_CLOT_S46_STEP): printed under fibreNetwork only, once per PHASE_CLOT_COST (the same function, after it,
+    no return between). Each line: the six keys as integers; the four memo counts >= 0 (this step's, then reset); waveHits + waveMisses <= memoHits + memoMisses
+    (every wave-tangent call follows a cell response of the same cell, .C S26 site); lambdaNonPos, negInPlane >= -1 (-1 before the first bound). Their
+    sizes are information. None = pass."""
+    lines = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S46_STEP (.*)$", text, re.M)]
+    if d["law"] != "fibreNetwork":
+        return f"{len(lines)} PHASE_CLOT_S46_STEP line(s) under skeletonLaw {d['law']} (printed under fibreNetwork only)" if lines else None
+    ncost = len(re.findall(r"^PHASE_CLOT_COST ", text, re.M))
+    if len(lines) != ncost:
+        return f"{len(lines)} PHASE_CLOT_S46_STEP line(s) for {ncost} PHASE_CLOT_COST line(s) under fibreNetwork (one each)"
+    for ln in lines:
+        try:
+            v = {k: int(ln[k]) for k in S46_STEP_KEYS}
+        except (KeyError, ValueError):
+            return f"PHASE_CLOT_S46_STEP time={ln.get('time')}: a key of {S46_STEP_KEYS} missing or not an integer"
+        if min(v["memoHits"], v["memoMisses"], v["waveHits"], v["waveMisses"]) < 0 or min(v["lambdaNonPos"], v["negInPlane"]) < -1:
+            return f"PHASE_CLOT_S46_STEP time={ln.get('time')}: a negative count {v}"
+        if v["waveHits"] + v["waveMisses"] > v["memoHits"] + v["memoMisses"]:
+            return f"PHASE_CLOT_S46_STEP time={ln.get('time')}: {v['waveHits'] + v['waveMisses']} wave-tangent calls > {v['memoHits'] + v['memoMisses']} cell responses"
+    return None
+
+
+# S46 Gate 3 reader (design 2026-12-04-S46 rev. 3 section 5 Gate 3 and section 9 G10; case-engineer report 25). It reads the PHASE_CLOT_GATE3_SET / PHASE_CLOT_GATE3_EDGE lines of the five arms S46_B0, S46_B,
+# S46_B2, S46_A, S46_C (the design's B' is B2) and applies the pre-registered FAIL rules at the arms' last step (restart index 1034 + 75 = 1109), in the order of the design: QoutD first, JaD_mean second.
+# Every threshold is the design's number: report 16 item 7 (a fifth of the rev. 3 empirical +1.85e-18 m3 / -0.098; the rate bound +1.18e-17 m3 / -0.584; 10 x the B/B2 difference).
+# Rev. 4 (design section 10.4): the thresholds are NOT changed; the predicted values are A minus B +1.71e-18 m3 / -0.091 (C minus B unchanged). pD_wDev is replaced by pD_fib
+# (P_f alone on set D, 0 under any other law); F6 FAILS arm A if pD_fib > 0 at any step (the fibre part is a tension by construction).
+S46_G3_STEPS = 75
+S46_G3_RESTART_INDEX = 1034
+S46_G3_ARMS = ("B0", "B", "B2", "A", "C")
+S46_G3_SETS = {"nD": 66, "nC": 95}      # the frozen split of report 16 (66 + 95 = 161 cells)
+S46_G3_QOUT_LOW, S46_G3_QOUT_HIGH = 3.7e-19, 1.18e-17     # A minus B QoutD must lie in (LOW, HIGH]
+S46_G3_JA_LOW, S46_G3_JA_HIGH = -0.020, -0.584            # A minus B JaD_mean must be < LOW and >= HIGH
+S46_G3_FLOOR_FACTOR = 10.0
+S46_G3_PRINT_RESOLUTION = 5e-11     # %.10e prints 11 significant digits: a floor below half a unit of the last digit (relative) is not a floor (the rule must stay able to fail at B = B2 exactly)
+S46_G3_FIELDS = ("step", "time", "deltaT", "JaD_mean", "JaD_p10", "JaD_p50", "JaD_p90", "JaC_mean", "QoutD", "QoutC", "pD_mean", "pD_fib")
+
+
+def s46_gate3_parse(text: str) -> dict:
+    """{'set': the GATE3_SET fields (or None), 'rows': the GATE3_EDGE rows as dicts of floats, in the log's order}. A row with a missing field, a non-finite value or a repeated step is an error (ValueError)."""
+    out = {"set": None, "rows": []}
+    for m in re.finditer(r"^PHASE_CLOT_GATE3_(SET|EDGE) (.*)$", text, re.M):
+        kv = dict(re.findall(r"(\w+)=(\S+)", m.group(2)))
+        if m.group(1) == "SET":
+            if out["set"] is not None:
+                raise ValueError("a second PHASE_CLOT_GATE3_SET line (it prints once)")
+            out["set"] = kv
+            continue
+        miss = [k for k in S46_G3_FIELDS if k not in kv]
+        if miss:
+            raise ValueError(f"PHASE_CLOT_GATE3_EDGE without {miss}")
+        row = {k: float(kv[k]) for k in S46_G3_FIELDS}
+        if not all(math.isfinite(v) for v in row.values()):
+            raise ValueError(f"PHASE_CLOT_GATE3_EDGE step {kv['step']}: a non-finite value")
+        if out["rows"] and row["step"] <= out["rows"][-1]["step"]:
+            raise ValueError(f"PHASE_CLOT_GATE3_EDGE step {kv['step']} does not follow step {out['rows'][-1]['step']:.0f}")
+        out["rows"].append(row)
+    return out
+
+
+def _s46_sign(x: float) -> int:
+    return (x > 0) - (x < 0)
+
+
+def s46_gate3_report(logs: dict) -> dict:
+    """logs: {arm: the text of that arm's log.phaseClotAxisymmetricFluid} for the arms present. -> {'verdict': 'PASS' | 'FAIL' | 'NOT READABLE', 'fails': [rule words], 'unreadable': [words], 'numbers': {...}, 'info': {...}}.
+    FAIL rules (design section 5 Gate 3, T/16 item 9), read in the order QoutD, JaD_mean at step 1109:
+      F1 A minus B QoutD <= +3.7e-19 m3, or A minus B JaD_mean >= -0.020;      F2 A minus B QoutD > +1.18e-17 m3, or A minus B JaD_mean < -0.584;
+      F3 C minus B NOT of the opposite sign to A minus B in QoutD or in JaD_mean (the design says 'the same sign'; a zero is not opposite, so it fails: the gate must be able to fail);
+      F4 |A minus B| < 10 x |B minus B2| in QoutD or in JaD_mean (the floor is at least the print resolution, so B = B2 exactly does not switch the rule off);
+      F5 arm A or arm C stops before step 75 (its last GATE3_EDGE step is not 1034 + 75, or it prints fewer than 75 rows, or it is absent);
+      F6 (rev. 4, section 10.4) pD_fib > 0 at any GATE3_EDGE step of arm A.
+    NOT READABLE: arm B or B2 absent or short (no floor, no reference), a set that is not the frozen 66 + 95, a step grid or a fixed step the arms do not share (the arms are not one experiment), a parse error."""
+    res = {"verdict": None, "fails": [], "unreadable": [], "numbers": {}, "info": {}}
+    parsed = {}
+    for arm in S46_G3_ARMS:
+        if arm not in logs:
+            continue
+        try:
+            parsed[arm] = s46_gate3_parse(logs[arm])
+        except ValueError as error:
+            res["unreadable"].append(f"arm {arm}: {error}")
+    last = S46_G3_RESTART_INDEX + S46_G3_STEPS
+    short = {}
+    for arm in ("B", "B2", "A", "C"):
+        rows = parsed.get(arm, {}).get("rows", [])
+        ok = len(rows) >= S46_G3_STEPS and any(r["step"] == last for r in rows)
+        short[arm] = not ok
+        if arm in logs and arm in parsed and not ok:
+            res["info"][f"{arm}_rows"] = len(rows)
+    for arm in ("A", "C"):
+        if short[arm]:
+            res["fails"].append(f"F5 arm {arm} stops before step {S46_G3_STEPS} ({len(parsed.get(arm, {}).get('rows', []))} GATE3_EDGE rows; step {last} {'absent' if arm in parsed else 'its log is absent or unreadable'})")
+    for r in parsed.get("A", {}).get("rows", []):
+        if r["pD_fib"] > 0:
+            res["fails"].append(f"F6 arm A pD_fib {r['pD_fib']:+.3e} Pa > 0 at step {r['step']:.0f} (the fibre part is a tension by construction)")
+            break
+    for arm in ("B", "B2"):
+        if short[arm]:
+            res["unreadable"].append(f"arm {arm} has no GATE3_EDGE row at step {last} (the reference and the floor need it)")
+    for arm, pr in parsed.items():
+        st = pr["set"]
+        if st is None:
+            res["unreadable"].append(f"arm {arm}: no PHASE_CLOT_GATE3_SET line")
+        elif (int(st.get("nD", -1)), int(st.get("nC", -1))) != (S46_G3_SETS["nD"], S46_G3_SETS["nC"]):
+            res["unreadable"].append(f"arm {arm}: GATE3_SET nD={st.get('nD')} nC={st.get('nC')}, the frozen sets are {S46_G3_SETS['nD']} + {S46_G3_SETS['nC']}")
+    sets = {arm: (pr["set"] or {}).get("idSumD") for arm, pr in parsed.items()}
+    if len({v for v in sets.values() if v is not None}) > 1:
+        res["unreadable"].append(f"the arms print different idSumD {sets}: not one frozen set")
+    fixed = [a for a in ("B", "B2", "A", "C") if a in parsed and not short[a]]
+    grids = {a: [(r["step"], r["deltaT"]) for r in parsed[a]["rows"][:S46_G3_STEPS]] for a in fixed}
+    if len({tuple(g) for g in grids.values()}) > 1:
+        res["unreadable"].append("the fixed arms B, B2, A, C do not share one step grid (step, deltaT)")
+    if res["unreadable"] or any(short[a] for a in ("B", "B2")) or short["A"] or short["C"]:
+        res["verdict"] = "FAIL" if res["fails"] else "NOT READABLE"
+        if "B0" in parsed and parsed["B0"]["rows"]:
+            res["info"]["B0_last"] = {k: parsed["B0"]["rows"][-1][k] for k in ("step", "JaD_mean", "QoutD")}
+        return res
+    at = {a: next(r for r in parsed[a]["rows"] if r["step"] == last) for a in ("B", "B2", "A", "C")}
+    q = {a: at[a]["QoutD"] for a in at}
+    j = {a: at[a]["JaD_mean"] for a in at}
+    dqA, djA, dqC, djC = q["A"] - q["B"], j["A"] - j["B"], q["C"] - q["B"], j["C"] - j["B"]
+    fq = max(abs(q["B"] - q["B2"]), S46_G3_PRINT_RESOLUTION * max(abs(q["B"]), abs(q["B2"])))
+    fj = max(abs(j["B"] - j["B2"]), S46_G3_PRINT_RESOLUTION * max(abs(j["B"]), abs(j["B2"])))
+    res["numbers"] = {"step": last, "A-B QoutD": dqA, "A-B JaD_mean": djA, "C-B QoutD": dqC, "C-B JaD_mean": djC, "B-B2 QoutD": q["B"] - q["B2"], "B-B2 JaD_mean": j["B"] - j["B2"], "floor QoutD": fq, "floor JaD_mean": fj}
+    if dqA <= S46_G3_QOUT_LOW:
+        res["fails"].append(f"F1 A minus B QoutD {dqA:+.3e} m3 <= +{S46_G3_QOUT_LOW:.1e}")
+    if djA >= S46_G3_JA_LOW:
+        res["fails"].append(f"F1 A minus B JaD_mean {djA:+.4f} >= {S46_G3_JA_LOW}")
+    if dqA > S46_G3_QOUT_HIGH:
+        res["fails"].append(f"F2 A minus B QoutD {dqA:+.3e} m3 > +{S46_G3_QOUT_HIGH:.2e} (beyond the rate bound)")
+    if djA < S46_G3_JA_HIGH:
+        res["fails"].append(f"F2 A minus B JaD_mean {djA:+.4f} < {S46_G3_JA_HIGH} (beyond the rate bound)")
+    if not _s46_sign(dqC) * _s46_sign(dqA) < 0:
+        res["fails"].append(f"F3 C minus B QoutD {dqC:+.3e} is not of the opposite sign to A minus B {dqA:+.3e}")
+    if not _s46_sign(djC) * _s46_sign(djA) < 0:
+        res["fails"].append(f"F3 C minus B JaD_mean {djC:+.4f} is not of the opposite sign to A minus B {djA:+.4f}")
+    if abs(dqA) < S46_G3_FLOOR_FACTOR * fq:
+        res["fails"].append(f"F4 |A minus B| QoutD {abs(dqA):.3e} < {S46_G3_FLOOR_FACTOR:g} x the B/B2 floor {fq:.3e}")
+    if abs(djA) < S46_G3_FLOOR_FACTOR * fj:
+        res["fails"].append(f"F4 |A minus B| JaD_mean {abs(djA):.4f} < {S46_G3_FLOOR_FACTOR:g} x the B/B2 floor {fj:.3e}")
+    if "B0" in parsed and parsed["B0"]["rows"]:
+        res["info"]["B0_last"] = {k: parsed["B0"]["rows"][-1][k] for k in ("step", "JaD_mean", "QoutD")}
+    res["verdict"] = "FAIL" if res["fails"] else "PASS"
+    return res
+
+
+def s46_gate3_main(argv: list) -> int:
+    """assess_case.py --s46-gate3 ARM=LOGFILE ... (arms B0 B B2 A C; each log is that child's log.phaseClotAxisymmetricFluid). Exit 0 PASS, 1 FAIL, 2 NOT READABLE."""
+    logs = {}
+    for a in argv:
+        arm, _eq, path = a.partition("=")
+        if arm not in S46_G3_ARMS or not path:
+            print(f"arguments are ARM=LOGFILE with ARM in {S46_G3_ARMS}; got {a!r}", file=sys.stderr)
+            return 2
+        logs[arm] = Path(path).read_text(errors="replace")
+    r = s46_gate3_report(logs)
+    print("S46 GATE 3:", r["verdict"])
+    for k, v in r["numbers"].items():
+        print(f"  {k}: {v!r}")
+    for w in r["fails"] + r["unreadable"]:
+        print("  - " + w)
+    for k, v in r["info"].items():
+        print(f"  info {k}: {v}")
+    return {"PASS": 0, "FAIL": 1}.get(r["verdict"], 2)
+
+
 def s34_damage_energy(lc: float, law: str, coeffs: dict | None) -> float:
     """w_c per unit G, computed here and not by the solver's formula: the isochoric energy at the incompressible uniaxial state of the rupture stretch, stretches (lc, lc^-1/2, lc^-1/2).
     shipped (neo-Hookean): 0.5 (lc^2 + 2/lc - 3). valanisLandelTrilinear: sum_i w(l_i), w(l) = int_1^l tauHat(x)/x dx by composite Simpson on each segment of tauHat (lt_table, lt_w)."""
-    if law != "valanisLandelTrilinear":
+    if law not in TABLED_LAWS:
         return 0.5 * (lc * lc + 2.0 / lc - 3.0)
     hi, abc = lt_table(coeffs)
     return lt_w(hi, abc, lc) + 2.0 * lt_w(hi, abc, lc ** -0.5)
@@ -1361,7 +1564,7 @@ S43_DRV_KEYS = ("nOnset", "nOnsetTail", "nOnsetVolumetricDriven", "nOnsetVolumet
 
 def s43_tau(law: str, coeffs: dict | None):
     """tauHat(l) per unit G: neo-Hookean l^2; LT/C-A A + B l + C l^2 on lt_table's segment (k = #breaks at or below l, skeletonLawKernel::segOf)."""
-    if law != "valanisLandelTrilinear":
+    if law not in TABLED_LAWS:
         return lambda l: l * l
     hi, abc = lt_table(coeffs)
     return lambda l: (lambda A, B, C: A + B * l + C * l * l)(*abc[sum(x <= l for x in hi)])
@@ -1369,7 +1572,7 @@ def s43_tau(law: str, coeffs: dict | None):
 
 def s43_threshold(lc: float, law: str, coeffs: dict | None) -> float:
     """S43's wT = w(lc) = int_1^lc tauHat(x)/x dx per unit G: neo-Hookean (lc^2 - 1)/2; LT by Simpson (lt_w), not the solver's closed form."""
-    return lt_w(*lt_table(coeffs), lc) if law == "valanisLandelTrilinear" else 0.5 * (lc * lc - 1.0)
+    return lt_w(*lt_table(coeffs), lc) if law in TABLED_LAWS else 0.5 * (lc * lc - 1.0)
 
 
 def s43_expected(d: dict) -> dict:
@@ -1382,7 +1585,7 @@ def s43_expected(d: dict) -> dict:
     sc = (2.0 / 3.0) * (tau(lc) - tau(lc ** -0.5))
     wt = s43_threshold(lc, law, co)
     phi0, kap, rchi = d["phi0"], d["kappa"], d["residualChi"]
-    pole = 1.0 if law == "valanisLandelTrilinear" else d["phiSMax"]
+    pole = 1.0 if law in TABLED_LAWS else d["phiSMax"]
     lb = (1.9, 1.05, 1.0 / 1.995)
     cb = (lb[0] * lb[1] * lb[2]) ** (1.0 / 3.0)
     t = [tau(x / cb) for x in lb]
@@ -1413,7 +1616,7 @@ def s43_check(text: str, d: dict, cfg: dict | None) -> tuple:
     rep: dict = {"s43": True}
     if cfg.get("damageDriver") != S44_DRIVER:
         return f"damageDriver {cfg.get('damageDriver')!r} is not {S44_DRIVER!r}", rep
-    need = [k for k in ("lc", "phi0", "kappa", "residualChi") if d.get(k) is None] + (["phiSMax"] if d["law"] != "valanisLandelTrilinear" and d.get("phiSMax") is None else [])
+    need = [k for k in ("lc", "phi0", "kappa", "residualChi") if d.get(k) is None] + (["phiSMax"] if d["law"] not in TABLED_LAWS and d.get("phiSMax") is None else [])
     if need:
         return f"the dictionary lacks {need} (not measured)", rep
     want = s43_expected(d)
@@ -1545,7 +1748,7 @@ def s42_lt_check(text: str, d: dict) -> str | None:
     if not any("ltTension" in c for c in cfgs):
         return None
     lts = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_LT_TENSION (.*)$", text, re.M)]
-    lt = d["law"] == "valanisLandelTrilinear"
+    lt = d["law"] in TABLED_LAWS
     co = d["coeffs"] or {}
     want = "asymmetric" if lt and co.get("D2t", 0) != 0 else "odd"
     for c in cfgs:
@@ -1622,7 +1825,7 @@ def s34_report(text: str, case: Path) -> dict:
     want = None
     if lc is None:
         why_wc = "networkCriticalStretch is not in constant/phaseClotProperties (not measured)"
-    elif d["law"] == "valanisLandelTrilinear" and not (d["coeffs"] and all(k in d["coeffs"] for k in ("E1", "E2", "D1", "D2"))):
+    elif d["law"] in TABLED_LAWS and not (d["coeffs"] and all(k in d["coeffs"] for k in ("E1", "E2", "D1", "D2"))):
         why_wc = "skeletonLaw valanisLandelTrilinear without skeletonLawCoeffs E1 E2 D1 D2 (not measured)"
     elif (out["config"] or {}).get("damageDriver") is not None:
         want = s43_threshold(lc, d["law"], d["coeffs"])          # S43 / S44: the threshold is wT = w(lc); sc and the spots are G-S43's (which refuses any word but S44_DRIVER)
@@ -1727,12 +1930,15 @@ def s34_report(text: str, case: Path) -> dict:
     hc_gated_why = why_hc if s36 else None
     why_lt = s42_lt_check(text, d)
     out["lt_tension"] = {"ok": why_lt is None, "why": why_lt}
+    why_s46 = s46_check(text, d)
+    out["s46"] = {"ok": why_s46 is None, "why": why_s46}
     why_s43, out["s43"] = s43_check(text, d, out["config"])
     out["s43"]["ok"], out["s43"]["why"] = why_s43 is None, why_s43
-    out["ok"] = why_wc is None and why_t is None and hc_gated_why is None and why_lt is None and why_s43 is None
+    out["ok"] = why_wc is None and why_t is None and hc_gated_why is None and why_lt is None and why_s43 is None and why_s46 is None
     out["reason"] = None if out["ok"] else "; ".join(
         ([f"G-S34-WC: {why_wc}: the phase field's threshold is not the driver's energy at the rupture stretch (S34 2.3, D5)"] if why_wc else [])
         + ([f"G-S42-LT: {why_lt}: the solver built another law than the dictionary names (S42 section 10)"] if why_lt else [])
+        + ([f"G-S46: {why_s46}: the fibreNetwork config or step line is missing, wrong, or printed under another law (S46 section 9 G9, section 10.2 K9)"] if why_s46 else [])
         + ([f"G-S43: {why_s43}: the damage driver is not the designed tensile driver, or it drives the edge by volume (S43 sections 10, 12)"] if why_s43 else [])
         + ([f"G-S34-TEAR: {why_t}: the tear law fired below its criterion (S34 section 7)"] if why_t else [])
         + ([f"G-S34-HC: {hc_gated_why}: the damage solve broke its maximum principle where Hc = 0 (S36 section 7, D6)"] if hc_gated_why else [])) + ": inadmissible."
@@ -9385,6 +9591,8 @@ def step_watcher_gate(case: Path, spec: dict, child: dict) -> dict:
 
 
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "--s46-gate3":      # S46 Gate 3: the multi-arm reader (s46_gate3_report); no case root
+        return s46_gate3_main(sys.argv[2:])
     case_root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path.cwd()
     controls = json.loads(
         (case_root / "constant" / "mainCaseControls.json").read_text()

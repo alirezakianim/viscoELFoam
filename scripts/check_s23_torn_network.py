@@ -249,7 +249,10 @@ def p_builders_dstar(t):
     return ("{w=skeletonStressWeight();}applyTornStressWeight(w);recordStressWeight(w.primitiveField(),0);" in c
             and "{phiS=skeletonStressWeight();}applyTornStressWeight(phiS);"
                 "recordStressWeight(phiS.primitiveField(),1);" in c
-            and c.count("applyTornStressWeight(") == 3)
+            # S46 rev. 4 K2 (design 2026-12-04-S46 section 10.2; report 37): the fibre's isotropic part P_f takes the deviator's
+            # weight as consumed, so fibrePartialPressure() applies the same d* weight to the same skeletonStressWeight()
+            and 'volScalarFieldwF("elasticSolidWeight",skeletonStressWeight());applyTornStressWeight(wF);' in c
+            and c.count("applyTornStressWeight(") == 4)
 
 
 def p_apply_only_torn(t):

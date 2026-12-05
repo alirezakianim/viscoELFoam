@@ -134,11 +134,26 @@ def s32_ctf(txt: str) -> str:
     return txt
 
 
+# S46 rev. 4 K5 (design 2026-12-04-S46 section 10.2; docket 20261204-1015 report 37): under fibreNetwork the tension a torn
+# face loses is the fibre's P_f (owned and pinned by scripts/check_s46_fibre_network.py P8b). Every other law's Pt and the
+# rest of correctTornFaces are unchanged: the backup's text, with S32_CTF_EDITS and then exactly this edit, must equal live.
+S46_CTF_EDITS = [('constvolScalarFieldPt("tensionBranch",intactShare()*min(pnU,dimensionedScalar(pnU.dimensions(),0)));',
+                  '//S46rev.4K5(designsection10.2):underfibreNetworkthetension//atornfacelosesisthefibre\'sP_f(networkPressure()ispacking//alone,soaImin(pnU,0)=0there).constvolScalarFieldPt("tensionBranch",skeletonLawFN_?fibrePartialPressure():intactShare()*min(pnU,dimensionedScalar(pnU.dimensions(),0)));')]
+
+
+def s46_ctf(txt: str) -> str:
+    for a, b in S46_CTF_EDITS:
+        if txt.count(a) != 1:
+            raise AssertionError(f"S46 edit anchor occurs {txt.count(a)} times in the backup's correctTornFaces: {a}")
+        txt = txt.replace(a, b)
+    return txt
+
+
 def derived_pins(c: Src) -> dict[str, str]:
     """the pre-S28 facts this guard compares against, derived from a (backup) .C."""
     r, init = bound_rate(c)
     return {"rate27": init, "rate27Uses": digest("\n".join(sorted(rate_uses(c, r)))),
-            "whole:correctTornFaces": digest(s32_ctf(whole(c, "correctTornFaces"))),
+            "whole:correctTornFaces": digest(s46_ctf(s32_ctf(whole(c, "correctTornFaces")))),
             "whole:tornNetworkCells": digest(whole(c, "tornNetworkCells"))}
 
 
@@ -147,7 +162,7 @@ def derived_pins(c: Src) -> dict[str, str]:
 PINS = {
     "rate27": "phiSc*iASS25*slopeS25*sqr(maxDCS25[celli])/rhoS25",
     "rate27Uses": "93d1e48ff6f4ccf5",
-    "whole:correctTornFaces": "6e67b037c4565dbf",   # S32: the backup's text with S32_CTF_EDITS applied
+    "whole:correctTornFaces": "5b4fde9ceea76889",   # S32 + S46 rev. 4: the backup's text with S32_CTF_EDITS, S46_CTF_EDITS (was 6e67b037c4565dbf)
     "whole:tornNetworkCells": "c79eb9a0674b3d89",
 }
 

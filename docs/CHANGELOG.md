@@ -3,6 +3,73 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 8296be69 (2026-12-05): a fibre-network skeleton law beside the present one, with its two gates (S46 stage 1); BATCH 106
+
+### Solver
+
+- **Why.** Pulled and drained, the present skeleton laws gain volume: the
+  deviator acts on the isochoric stretches and the volume is a separate law,
+  so the lateral stress in tension is compressive and the network pressure
+  turns negative. A pulled fibrin network loses liquid instead.
+- **The law** (law name `fibreNetwork`; `fibreNetworkKernel.H`,
+  `fibreNetworkTable.H`). Fibres carry tension only. The Kirchhoff stress is
+  an average over 1200 directions (a Gauss-Legendre product rule on one
+  octant) of a tabulated fibre law at the fibre stretch; a slack fibre
+  (stretch below 1) carries nothing. Compression is carried by the packing
+  branch of the network pressure, with `skeletonLawCoeffs.kappa` as its
+  stiffness; damage never degrades it.
+- **One tensor under one weight.** The deviator of the fibre stress enters
+  the skeleton stress. Its isotropic part enters the network partial pressure
+  after the damage mapping, on the compact pressure flux. Both parts carry
+  the same factor: the solid weight after the torn-cell weight, the intact
+  share, the phase-field degradation and the modulus. Under this law
+  `networkPressure()` returns the packing branch only, and a torn face
+  removes the fibre part.
+- **The time-step bound** of the network pressure adds the fibre slope: the
+  larger in-plane principal value of the derivative of the applied fibre
+  stress with respect to the solid fraction, where it is positive.
+  `PHASE_CLOT_S46_STEP` prints, each step, the memo counts and the number of
+  taut cells whose slope is not positive.
+- **A per-cell memo** keyed on the inputs bit for bit keeps the kernel to one
+  evaluation per cell and step. A hit returns the stored bits.
+- **A cell-set probe** (`cellSetProbeFile`): `PHASE_CLOT_GATE3_SET` once and
+  `PHASE_CLOT_GATE3_EDGE` each step for a frozen list of cells: the mean
+  volume ratio, the time-integrated outward relative flux, the applied
+  network partial pressure and its fibre part. Without the entry there is no
+  print and no cost. Serial runs only.
+- `PHASE_CLOT_S46_CONFIG` prints under this law only. Every other law's code
+  path is meant to be unchanged; launch 1 of BATCH 106 tests that on a run.
+
+### Case and tooling
+
+- BATCH 106: two launches on the one-core runtime.
+- Launch 1, `S46_G2B`: the card of `W86_BM` from t = 0, stopped after 20
+  steps, a seeded cold start. Every `PHASE_CLOT_*` line is compared with the
+  log of the earlier build.
+- Launch 2, five arms in one session, each a restart of the 24.2 ms write of
+  `W86_M22`. `S46_A`: the new law at the same modulus, packing stiffness
+  0.33. `S46_B` and `S46_B2`: the present law twice (the noise floor).
+  `S46_C`: the present law at packing stiffness 0.33. Each of these runs 75
+  steps of 48 us. `S46_B0`: the present law for 10 adaptive steps,
+  information only.
+- The reader in `assess_case.py` carries the pass and fail rules of the
+  arms; one of them: the fibre part of the edge pressure must not be positive
+  at any step.
+- `constant/s46Gate3Cells.txt` is the frozen cell list of the probe.
+
+### Limits
+
+- No run of the new law exists yet: there is no OpenFOAM build on the
+  development machine. The kernel is tested offline (a host test with
+  floating-point traps, and deletion tests on the source). The two launches
+  are its first runs.
+- The law is not calibrated in this release: the arms use the modulus of
+  `W86_M22`. A pass of launch 2 shows the sign of the liquid exchange over 75
+  steps; it is not a physical result.
+- The fibre slope is not positive in part of the partly occupied cells. The
+  bound adds nothing there, and the count is logged.
+- As built, the law costs more per step than the present one.
+
 ## Release e8ed9d27 (2026-12-03): a backup of the running case to Drive and a resume from it (S45); BATCH 105 unchanged
 
 ### Solver

@@ -166,7 +166,7 @@ def P_c_timescale(f):
 
 
 LT_ANCHORS = [  # the refusal conditions, one unique statement each
-    '        if (law != "shipped" && law != "valanisLandelTrilinear")\n',
+    '        if\n        (\n            law != "shipped" && law != "valanisLandelTrilinear"\n         && law != "fibreNetwork"\n        )\n',
     '        if (!props.isDict("skeletonLawCoeffs"))\n',
     '            if (!d.found(names[k]))\n',
     '            if (!std::isfinite(v[k]))\n',
@@ -175,7 +175,7 @@ LT_ANCHORS = [  # the refusal conditions, one unique statement each
     '        if (!(v[2] >= 0))\n',
     '        if (m != "constant" && m != "tangent")\n',
     '        if (m == "tangent" && !lt)\n',
-    '            if (coreShell_)\n            {\n                FatalErrorInFunction\n                    << "skeletonLaw valanisLandelTrilinear with coreShell "',
+    '            if (coreShell_)\n            {\n                FatalErrorInFunction\n                    << "skeletonLaw " << skeletonLaw_ << " with coreShell "',
     '                !phaseClotProperties_.found("G")\n             || G_.value() != 0.5*skeletonLawCoeffs_.E1\n',
     '                !phaseClotProperties_.found("networkPressureCoeff")\n             || networkPressureCoeff_ != skeletonLawCoeffs_.kappa\n',
     '            if (!(skeletonVolumeFraction_ < networkPole()))\n',

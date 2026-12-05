@@ -75,21 +75,21 @@ COEFF = "constvolScalarFieldcoeff(GcField_/ell_+2.0*Hc);"
 EQN = ('constsurfaceScalarFielddgGammaMagSf("dgGammaMagSf",linear<scalar>(mesh_).interpolate(GcField_*ell_)*mesh_.magSf());'
        "fvScalarMatrixDgEqn(fvm::Sp(coeff,Dg_)-fv::gaussLaplacianScheme<scalar,scalar>::fvmLaplacianUncorrected"
        "(dgGammaMagSf,mesh_.nonOrthDeltaCoeffs(),Dg_)==2.0*Hc);")
-S43_SETUP = ("constscalarsc=skeletonLawKernel::tensileCriticalStress(skeletonLawLT_,skeletonLawTable_,networkCriticalStretch_);"
+S43_SETUP = ("constscalarsc=skeletonLawKernel::tensileCriticalStress(skeletonLawLT_||skeletonLawFN_,skeletonLawTable_,networkCriticalStretch_);"
              "constscalarwT=damageThresholdEnergy();constscalarphi0=skeletonVolumeFraction_;constscalarpole=networkPole();"
              "constvolScalarFieldaS43(networkPressureArgument());")
 S43_ALIAS_C = "constscalarField&aI=aS43.primitiveField();constscalarField&refI=thetaNetRef_.primitiveField();"
 S43_EV_C = "constvectorevV(eigenValues(beI[celli]));constdoubleevA[3]={evV.x(),evV.y(),evV.z()};"
-S43_CELL = ("if(!skeletonLawKernel::tensileDriverRatio(skeletonLawLT_,skeletonLawTable_,evA,aI[celli],refI[celli],phi0,pole,"
+S43_CELL = ("if(!skeletonLawKernel::tensileDriverRatio(skeletonLawLT_||skeletonLawFN_,skeletonLawTable_,evA,aI[celli],refI[celli],phi0,pole,"
             "networkPressureCoeff_,residualChi_,sc,ratio,shI[celli],devAbove,ratioA,ratioDev)){FatalErrorInFunction")
 S43_KEEP = "s43Ratio[celli]=ratio;s43DevAbove[celli]=devAbove;s43Ja[celli]=phi0/aI[celli];s43RatioA[celli]=ratioA;"
 S43_ALIAS_P = "constscalarField&aP=aS43.boundaryField()[patchi];constscalarField&refP=thetaNetRef_.boundaryField()[patchi];"
 S43_EV_P = "constvectorevV(eigenValues(beP[facei]));constdoubleevA[3]={evV.x(),evV.y(),evV.z()};"
-S43_PATCH = ("if(!skeletonLawKernel::tensileDriverRatio(skeletonLawLT_,skeletonLawTable_,evA,aP[facei],refP[facei],phi0,pole,"
+S43_PATCH = ("if(!skeletonLawKernel::tensileDriverRatio(skeletonLawLT_||skeletonLawFN_,skeletonLawTable_,evA,aP[facei],refP[facei],phi0,pole,"
              "networkPressureCoeff_,residualChi_,sc,ratio,shB[patchi][facei],devAbove,ratioA,ratioDev)){FatalErrorInFunction")
 PSI = "psiPlusRaw=GField_*wT*shareS43;"
-THR = "returnskeletonLawKernel::tensileThresholdEnergy(skeletonLawLT_,skeletonLawTable_,networkCriticalStretch_);"
-REF_SC = ("constscalars43Sc=skeletonLawKernel::tensileCriticalStress(skeletonLawLT_,skeletonLawTable_,networkCriticalStretch_);"
+THR = "returnskeletonLawKernel::tensileThresholdEnergy(skeletonLawLT_||skeletonLawFN_,skeletonLawTable_,networkCriticalStretch_);"
+REF_SC = ("constscalars43Sc=skeletonLawKernel::tensileCriticalStress(skeletonLawLT_||skeletonLawFN_,skeletonLawTable_,networkCriticalStretch_);"
           "constscalars43WT=damageThresholdEnergy();if(!(s43Sc>0)||!(s43WT>0)){FatalErrorInFunction")
 REF_CHI = 'if(!(residualChi_>0)){FatalErrorInFunction<<"S43:residualChiis"'
 ECHO = ('Info<<"PHASE_CLOT_S34_CONFIG"<<"damageThresholdStretch="<<networkCriticalStretch_'
@@ -100,13 +100,13 @@ SPOT_STATE = ("constdoubleevS[3]={1.9*1.9,1.05*1.05,1.0/(1.995*1.995)};constdoub
               "constdoublerefS[4]={phi0,phi0,phi0,residualChi_*skeletonVolumeFraction_};"
               'constchar*constkeyS[4]={"spot07","spot10","spot13","spotEdge"};')
 SPOT_HEAD = 'os<<"sc="<<s43Sc<<"wT="<<s43WT;'
-SPOT_CALL = ("if(skeletonLawKernel::tensileDriverRatio(skeletonLawLT_,skeletonLawTable_,evS,phi0/JaS[k],refS[k],phi0,"
+SPOT_CALL = ("if(skeletonLawKernel::tensileDriverRatio(skeletonLawLT_||skeletonLawFN_,skeletonLawTable_,evS,phi0/JaS[k],refS[k],phi0,"
              'networkPole(),networkPressureCoeff_,residualChi_,s43Sc,ratioS,shareS,devS,ratioAS,ratioDevS)){os<<shareS;}else{os<<"none";}}'
              'Info<<"PHASE_CLOT_S43"<<os.str().c_str()<<endl;')
 # S44 (design 2026-12-01-S44 rev. 1 sections 7, 8, 9 G2): the state word, the same spots and the kernel's unit value L(uniaxial lc)
 SPOT_S44 = ('o44<<"PHASE_CLOT_S44damageDriver="<<"tensileStressPackingOnly"<<os.str()<<"Luniaxial=";if(skeletonLawKernel::tensileState('
-            'skeletonLawLT_,skeletonLawTable_,evU,phi0,phi0,phi0,networkPole(),networkPressureCoeff_,residualChi_,stU)){o44<<'
-            'skeletonLawKernel::uniaxialStretch(skeletonLawLT_,skeletonLawTable_,stU.sigE,stU.sigE<s43Sc?1.0:lcU,stU.sigE<s43Sc?lcU:stU.l[2]);}'
+            'skeletonLawLT_||skeletonLawFN_,skeletonLawTable_,evU,phi0,phi0,phi0,networkPole(),networkPressureCoeff_,residualChi_,stU)){o44<<'
+            'skeletonLawKernel::uniaxialStretch(skeletonLawLT_||skeletonLawFN_,skeletonLawTable_,stU.sigE,stU.sigE<s43Sc?1.0:lcU,stU.sigE<s43Sc?lcU:stU.l[2]);}'
             'else{o44<<"none";}Info<<o44.str().c_str()<<endl;')
 RS_TABLE = 'constchar*consts43StateWords[]={"damageDriver"};'
 RS_STORE = 'd.set("damageDriver",word("tensileStressPackingOnly"));'
@@ -484,7 +484,7 @@ def y_path_cases(mod):
 ADMIT_S34 = "and wp_ok and dry_ok and result[\"s34\"][\"ok\"] is not False\n"
 A_MUTATIONS = (
     ("w_c tolerance widened to 30%", "abs(wc - want) > S34_PRINT_REL * abs(want)", "abs(wc - want) > 0.3 * abs(want)"),
-    ("LT w_c by the neo-Hookean formula", '    if law != "valanisLandelTrilinear":\n        return 0.5', "    if True:\n        return 0.5"),
+    ("LT w_c by the neo-Hookean formula", '    if law not in TABLED_LAWS:\n        return 0.5', "    if True:\n        return 0.5"),   # S46: TABLED_LAWS = (LT, fibreNetwork)
     ("the law echo not compared", 'if c.get("damageThresholdLaw") != d["law"]:', "if False:"),
     ("an S34 log without the config line read as a pass", 'why_wc = "an S34 log without PHASE_CLOT_S34_CONFIG"', "why_wc = None"),
     ("volumetric events gated", '        elif br == "volumetric":\n', "        elif False:\n"),

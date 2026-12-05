@@ -583,12 +583,22 @@ S32_FNS = {"skeletonElasticForceFlux", "skeletonElasticForceCell"}
 S27_FNS = {"solveElasticStrain", "beRelaxRateNow", "solveBlockCoupledStep"}
 
 
+# S46 rev. 4 K3/K5 (design 2026-12-04-S46 section 10.2; docket 20261204-1015 report 37): under fibreNetwork the fibre's
+# isotropic part P_f joins networkPartialPressure() after the damage mapping, and is the tension a torn face loses in
+# correctTornFaces(). Both are owned and pinned by scripts/check_s46_fibre_network.py (P7b, P8b); these exact texts are
+# removed on BOTH sides (absent in the backup), so every other law's text must still equal the pre-S27 backup.
+S46_STRIP = {"whole:networkPartialPressure": 'if(skeletonLawFN_){returnvolScalarField::New("networkPartialPressure",'
+                                             'networkPressureDamaged(networkPartialPressureUndamaged())'
+                                             '+fibrePartialPressure());}',
+             "sites:correctTornFaces": "skeletonLawFN_?fibrePartialPressure():"}
+
+
 def force_sites(c: Src) -> dict[str, str]:
     fns = member_functions(c)
     out: dict[str, str] = {}
     for name in WHOLE_FNS:
         a, b = one_fn(c, fns, name)
-        out["whole:" + name] = digest(c.ns(a, b))
+        out["whole:" + name] = digest(c.ns(a, b).replace(S46_STRIP.get("whole:" + name, ""), ""))
     pat = re.compile(r"(?<![\w.:>])(" + "|".join(FORCE_FNS) + r")\s*\(")
     for name, defs in sorted(fns.items()):
         if name in WHOLE_FNS or name in S32_FNS:
@@ -608,6 +618,11 @@ def force_sites(c: Src) -> dict[str, str]:
             # S32 2.6: PHASE_CLOT_S31's wallPiJump reads Pi (log only; scripts/s32_pressure_face_tests.py)
             txt = [t for t in txt
                    if (name, t) != ("solveBlockCoupledStep", "constvolScalarFieldPiS31(networkPartialPressure());")]
+            # S46 E11 (design 2026-12-04-S46 rev. 3 section 9 G10; rev. 4 section 10.4): the Gate 3 probe's applied edge
+            # pressure (log only, printed only when cellSetProbeFile is set; pinned by scripts/check_s46_fibre_network.py P13)
+            txt = [t for t in txt if (name, t) not in (
+                ("writeGate3Probe", "constvolScalarFieldpNetG3(networkPartialPressure());"),)]
+            txt = [t.replace(S46_STRIP.get("sites:" + name, ""), "") for t in txt]
             if txt:
                 out[f"sites:{name}#{i}"] = digest("\n".join(txt))
     return out

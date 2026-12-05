@@ -16,6 +16,7 @@
 #include <algorithm>  // S23: nth_element, the R quantiles
 #include <chrono>  // per-phase wall clock; see tSkeleton_ et al. in the header
 #include <sstream> // S18p: the %.17g cell dump
+#include <fstream> // S46 E11: the Gate 3 cell list (OpenFOAM's IFstream reads # as a directive)
 #include <sys/resource.h>  // S22: getrusage, the record's rssGB
 
 // The Eulerian elastic strain transport, SHARED UNCHANGED with the stage-1
@@ -167,13 +168,18 @@ namespace
         using namespace Foam;
         const word law =
             props.lookupOrDefault<word>("skeletonLaw", "shipped");
-        if (law != "shipped" && law != "valanisLandelTrilinear")
+        if
+        (
+            law != "shipped" && law != "valanisLandelTrilinear"
+         && law != "fibreNetwork"
+        )
         {
             FatalErrorInFunction
                 << "phaseClotProperties key `skeletonLaw` = " << law
                 << " is not one of shipped (G dev(be), the default) or "
                 << "valanisLandelTrilinear (design 2026-10-10-S25 section "
-                << "2A)." << exit(FatalError);
+                << "2A) or fibreNetwork (design 2026-12-04-S46 section 9)."
+                << exit(FatalError);
         }
         return law;
     }
@@ -199,7 +205,8 @@ namespace
         if (!props.isDict("skeletonLawCoeffs"))
         {
             FatalErrorInFunction
-                << "skeletonLaw valanisLandelTrilinear needs the subdictionary "
+                << "skeletonLaw " << props.lookup<word>("skeletonLaw")
+                << " needs the subdictionary "
                 << "`skeletonLawCoeffs {E1 E2 D1 D2 kappa;}` (design "
                 << "2026-10-10-S25 section 2A); it is missing."
                 << exit(FatalError);
@@ -213,7 +220,8 @@ namespace
             {
                 FatalErrorInFunction
                     << "skeletonLawCoeffs key `" << names[k] << "` is "
-                    << "missing; skeletonLaw valanisLandelTrilinear has no "
+                    << "missing; skeletonLaw "
+                    << props.lookup<word>("skeletonLaw") << " has no "
                     << "default for any of E1 E2 D1 D2 kappa (design "
                     << "2026-10-10-S25 section 5)." << exit(FatalError);
             }
@@ -375,6 +383,103 @@ namespace
                 << "valanisLandelTrilinear." << exit(FatalError);
         }
         return m;
+    }
+
+    // S46 E4 (design 2026-12-04-S46 sections 2.1, 2.4, 9): under
+    // fibreNetwork the t* table (fibreNetworkTable.H) is refused unless it
+    // is admissible and reproduces THIS case's undrained uniaxial curve
+    // su(l) = tauHat(l) - tauHat(l^-1/2) of skeletonLawCoeffs within 1e-4 on
+    // l in [1.02, 3]; then rule S20 (rev. 4 K8). Under every other law
+    // nothing is evaluated (an empty rule).
+    ::fibreNetworkKernel::Rule s46FibreRule
+    (
+        const bool fn,
+        const ::skeletonLawKernel::Law& L,
+        const double kappa
+    )
+    {
+        using namespace Foam;
+        if (!fn)
+        {
+            return ::fibreNetworkKernel::Rule();
+        }
+        const ::fibreNetworkKernel::Table T =
+            ::fibreNetworkKernel::defaultTable();
+        int kFail = -1;
+        double minConv = 0;
+        const int bad =
+            ::fibreNetworkKernel::admissibility(T, kFail, minConv);
+        if (bad != 0)
+        {
+            FatalErrorInFunction
+                << "skeletonLaw fibreNetwork: the t* table "
+                << "(fibreNetworkTable.H) is not admissible: test " << bad
+                << " (1 h, K, n, x0 or a node; 2 t*(1) != 0; 3 t*' <= 0; "
+                << "4 l t*' - t* <= 0) fails at segment " << kFail
+                << " (design 2026-12-04-S46 section 2.4)."
+                << exit(FatalError);
+        }
+        double worst = 0;
+        double lWorst = 0;
+        const bool fits = ::fibreNetworkKernel::validateAgainstUniaxial
+        (
+            T,
+            [&L](const double l)
+            {
+                return
+                    ::skeletonLawKernel::tauHat(L, l)
+                  - ::skeletonLawKernel::tauHat(L, 1.0/std::sqrt(l));
+            },
+            worst, lWorst, 1e-4
+        );
+        if (!fits)
+        {
+            FatalErrorInFunction
+                << "skeletonLaw fibreNetwork: the t* table "
+                << "(fibreNetworkTable.H, scripts/gen_s46_fibre_table.py) "
+                << "does not reproduce this case's undrained uniaxial curve "
+                << "su(l) = tauHat(l) - tauHat(l^-1/2) of skeletonLawCoeffs: "
+                << "|su*/su - 1| = " << worst << " at l = " << lWorst
+                << " > 1e-4 (design 2026-12-04-S46 sections 2.1, 2.4). A "
+                << "case with other coefficients needs its own table."
+                << exit(FatalError);
+        }
+        const ::fibreNetworkKernel::Rule R = ::fibreNetworkKernel::s20Rule();
+        // S46 G9 (design section 9): ONE config line, under fibreNetwork
+        // only (every other law prints nothing new). tableHash: FNV-1a 64
+        // over the IEEE-754 little-endian bytes of x0, h, K and t*[0..n-1]
+        // (n printed beside it), in decimal, so a reader can recompute it
+        // from fibreNetworkTable.H. Rev. 4 (design section 10.2): form =
+        // the Kirchhoff tau under the deviator's one weight (K1, K2);
+        // tangentSlack = a fibre at exactly l = 1 is taut for every tangent
+        // quantity (K7).
+        unsigned long long hash = 14695981039346656037ULL;
+        auto mix = [&hash](const double v)
+        {
+            unsigned char b[sizeof(double)];
+            std::memcpy(b, &v, sizeof(double));
+            for (std::size_t k = 0; k < sizeof(double); ++k)
+            {
+                hash = (hash ^ b[k])*1099511628211ULL;
+            }
+        };
+        mix(T.x0);
+        mix(T.h);
+        mix(T.K);
+        for (int k = 0; k < T.n; ++k)
+        {
+            mix(T.t[k]);
+        }
+        std::ostringstream os;
+        os.precision(17);
+        os << "PHASE_CLOT_S46_CONFIG skeletonLaw=fibreNetwork kappa=" << kappa
+           << " tableN=" << T.n << " tableK=" << T.K << " tableHash="
+           << hash << " rule=S20 directions=" << R.w.size()
+           << " validationResidual=" << worst << " validationAt=" << lWorst
+           << " validationTol=1e-4 pole=1 form=kirchhoffOneWeight"
+           << " tangentSlack=lBelow1";
+        Info<< os.str().c_str() << endl;
+        return R;
     }
 }
 
@@ -903,14 +1008,44 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     ),
     skeletonLaw_(s25SkeletonLaw(phaseClotProperties_)),
     skeletonLawLT_(skeletonLaw_ == "valanisLandelTrilinear"),
+    skeletonLawFN_(skeletonLaw_ == "fibreNetwork"),
     skeletonLawCoeffs_
     (
-        s25SkeletonLawCoeffs(phaseClotProperties_, skeletonLawLT_)
+        s25SkeletonLawCoeffs
+        (
+            phaseClotProperties_, skeletonLawLT_ || skeletonLawFN_
+        )
     ),
-    skeletonLawTable_(s25SkeletonLawTable(skeletonLawCoeffs_, skeletonLawLT_)),
+    skeletonLawTable_
+    (
+        s25SkeletonLawTable(skeletonLawCoeffs_, skeletonLawLT_ || skeletonLawFN_)
+    ),
+    fibreRule_
+    (
+        ::fibreNetworkKernel::defaultTable(),
+        s46FibreRule
+        (
+            skeletonLawFN_, skeletonLawTable_, skeletonLawCoeffs_.kappa
+        ),
+        skeletonLawFN_ ? std::size_t(mesh.nCells()) : std::size_t(0)
+    ),
+    cellSetProbeFile_
+    (
+        phaseClotProperties_.lookupOrDefault<fileName>
+        (
+            "cellSetProbeFile", fileName()
+        )
+    ),
+    gate3Set_(),
+    gate3W_(),
+    gate3QoutD_(0),
+    gate3QoutC_(0),
     elasticCourantModulus_
     (
-        s25ElasticCourantModulus(phaseClotProperties_, skeletonLawLT_)
+        s25ElasticCourantModulus
+        (
+            phaseClotProperties_, skeletonLawLT_ || skeletonLawFN_
+        )
     ),
     explicitDiffusionRate_(0),
     networkPressureWeight_
@@ -1741,12 +1876,12 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         // or networkPressureCoeff is refused, never overridden. coreShell
         // is refused: its G is a geometric blend of Gcore and G that one E1
         // cannot match (red team 04 change 10).
-        if (skeletonLawLT_)
+        if (skeletonLawLT_ || skeletonLawFN_)
         {
             if (coreShell_)
             {
                 FatalErrorInFunction
-                    << "skeletonLaw valanisLandelTrilinear with coreShell "
+                    << "skeletonLaw " << skeletonLaw_ << " with coreShell "
                     << "true is refused: GField is a geometric blend of "
                     << "Gcore and G there, which one E1 cannot match (design "
                     << "2026-10-10-S25 sections 2A, 5)." << exit(FatalError);
@@ -1758,7 +1893,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
             )
             {
                 FatalErrorInFunction
-                    << "skeletonLaw valanisLandelTrilinear: G must be "
+                    << "skeletonLaw " << skeletonLaw_ << ": G must be "
                     << "stated and equal E1/2 = " << 0.5*skeletonLawCoeffs_.E1
                     << " exactly (the solver holds ONE modulus, G0 = E1/2), "
                     << "but G = "
@@ -1777,7 +1912,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
             )
             {
                 FatalErrorInFunction
-                    << "skeletonLaw valanisLandelTrilinear: "
+                    << "skeletonLaw " << skeletonLaw_ << ": "
                     << "networkPressureCoeff must be stated and equal "
                     << "skeletonLawCoeffs kappa = " << skeletonLawCoeffs_.kappa
                     << " exactly (K0 = kappa E1/2 is the convexExcess law's "
@@ -1812,12 +1947,12 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         // pole is networkPole() = 1, so the check is phi0 < 1; phiSMax_
         // is not a pole there (it only defaults depositionContentCap).
         // Under the shipped law the check below is today's, unchanged.
-        if (skeletonLawLT_)
+        if (skeletonLawLT_ || skeletonLawFN_)
         {
             if (!(skeletonVolumeFraction_ < networkPole()))
             {
                 FatalErrorInFunction
-                    << "skeletonLaw valanisLandelTrilinear needs "
+                    << "skeletonLaw " << skeletonLaw_ << " needs "
                     << "skeletonVolumeFraction < the network pole "
                     << networkPole() << ", but skeletonVolumeFraction = "
                     << skeletonVolumeFraction_ << " (design 2026-10-10-S25 "
@@ -2617,6 +2752,8 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     s25NetDiffR3As_ = 0;
     s25NetDiffW_ = 0;
     s25NetDiffA_ = 0;
+    s46LambdaNonPos_ = -1;
+    s46NegInPlane_ = -1;
     // S28 R5: no previous a after a start or a restart (log-only).
     s28APrev_.clear();
     s28APrevIndex_ = -1;
@@ -3196,7 +3333,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         << endl;
     // S42 (design 2026-11-29-S42 section 10; read by assess_case G-S42-LT):
     // the built table at five stretches, %.17g, once, under LT only.
-    if (skeletonLawLT_)
+    if (skeletonLawLT_ || skeletonLawFN_)
     {
         const double ls[5] = {0.7, 1.0883, 1.3251, 1.55, 1.80};
         std::ostringstream os;
@@ -3215,6 +3352,8 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         }
         Info<< os.str().c_str() << endl;
     }
+    // S46 E11: the Gate 3 probe's set (nothing when the entry is absent).
+    setupGate3Probe();
     // S34 B (DECISIONS D5): the phase field's threshold per unit G, w_c, and
     // the uniaxial rupture stretch it stands for (lc, refused above unless
     // > 1); solveDamage drives Dg with max(H - chi G w_c, 0).
@@ -3225,7 +3364,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     // (residualChi phi0)) (networkPresence()'s) divides by.
     const scalar s43Sc = skeletonLawKernel::tensileCriticalStress
     (
-        skeletonLawLT_, skeletonLawTable_, networkCriticalStretch_
+        skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, networkCriticalStretch_
     );
     const scalar s43WT = damageThresholdEnergy();
     if (!(s43Sc > 0) || !(s43WT > 0))
@@ -3285,7 +3424,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
             (
                 skeletonLawKernel::tensileDriverRatio
                 (
-                    skeletonLawLT_, skeletonLawTable_, evS, phi0/JaS[k],
+                    skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, evS, phi0/JaS[k],
                     refS[k], phi0, networkPole(), networkPressureCoeff_,
                     residualChi_, s43Sc, ratioS, shareS, devS, ratioAS,
                     ratioDevS
@@ -3317,14 +3456,14 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         (
             skeletonLawKernel::tensileState
             (
-                skeletonLawLT_, skeletonLawTable_, evU, phi0, phi0, phi0,
+                skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, evU, phi0, phi0, phi0,
                 networkPole(), networkPressureCoeff_, residualChi_, stU
             )
         )
         {
             o44 << skeletonLawKernel::uniaxialStretch
             (
-                skeletonLawLT_, skeletonLawTable_, stU.sigE,
+                skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, stU.sigE,
                 stU.sigE < s43Sc ? 1.0 : lcU,
                 stU.sigE < s43Sc ? lcU : stU.l[2]
             );
@@ -4064,6 +4203,55 @@ Foam::solvers::phaseClotAxisymmetricFluid::networkPressure() const
     {
         checkNetworkArgument(phiS, "convexExcess network pressure");
 
+        // S46 E6, rev. 4 K4 (design 2026-12-04-S46 section 10.2): under
+        // fibreNetwork the tension branch below is NOT evaluated and this
+        // site returns the packing branch ALONE (a >= phi_s0, >= 0, at Dg =
+        // 0 as pnU below, undegraded; the callers apply their own weights),
+        // so the sign split of networkPressureDamaged() leaves it unchanged
+        // (S34 D1). The fibre's isotropic part P_f is added after the damage
+        // mapping, under the deviator's weight (networkPartialPressure(),
+        // fibrePartialPressure()).
+        if (skeletonLawFN_)
+        {
+            tmp<volScalarField> tPs
+            (
+                volScalarField::New("networkPressure", gD*GField_)
+            );
+            const scalar knS46 = networkPressureCoeff_*(1.0 + etaRes_);
+            const scalar p0S46 = phiS0.value();
+            const scalar pmS46 = phiSMax.value();
+            scalarField& psI = tPs.ref().primitiveFieldRef();
+            const scalarField& aSI = phiS.primitiveField();
+            const scalarField& gSI = GField_.primitiveField();
+            forAll(psI, celli)
+            {
+                psI[celli] =
+                    aSI[celli] >= p0S46
+                  ? networkPressureKernel::convexExcessPressure
+                    (
+                        knS46*gSI[celli], pmS46, p0S46, aSI[celli]
+                    )
+                  : 0.0;
+            }
+            volScalarField::Boundary& psB = tPs.ref().boundaryFieldRef();
+            forAll(psB, patchi)
+            {
+                const scalarField& aSP = phiS.boundaryField()[patchi];
+                const scalarField& gSP = GField_.boundaryField()[patchi];
+                forAll(psB[patchi], facei)
+                {
+                    psB[patchi][facei] =
+                        aSP[facei] >= p0S46
+                      ? networkPressureKernel::convexExcessPressure
+                        (
+                            knS46*gSP[facei], pmS46, p0S46, aSP[facei]
+                        )
+                      : 0.0;
+                }
+            }
+            return tPs;
+        }
+
         tmp<volScalarField> tPn
         (
             volScalarField::New
@@ -4508,11 +4696,11 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
         // so the tear test and the ramp's bracket [lf, lc] are exact.
         const scalar scR = skeletonLawKernel::tensileCriticalStress
         (
-            skeletonLawLT_, skeletonLawTable_, lc
+            skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, lc
         );
         const scalar sLfR = skeletonLawKernel::tensileCriticalStress
         (
-            skeletonLawLT_, skeletonLawTable_, lf
+            skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, lf
         );
         const scalar phi0R = skeletonVolumeFraction_;
         const scalar poleR = networkPole();
@@ -4522,7 +4710,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
         {
             return skeletonLawKernel::uniaxialStretch
             (
-                skeletonLawLT_, skeletonLawTable_, sig, lf, lc
+                skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, sig, lf, lc
             );
         };
         const scalar r =
@@ -4622,7 +4810,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                     stressCell
                  && !skeletonLawKernel::tensileState
                     (
-                        skeletonLawLT_, skeletonLawTable_, evRA, aRI[celli],
+                        skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, evRA, aRI[celli],
                         refI[celli], phi0R, poleR, networkPressureCoeff_,
                         residualChi_, stR
                     )
@@ -4688,7 +4876,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                 stressTear
               ? skeletonLawKernel::tearRayStretch
                 (
-                    skeletonLawLT_, skeletonLawTable_, stR.l, stR.XE, scR
+                    skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, stR.l, stR.XE, scR
                 )
               : -1.0;
             // S44 section 8 (log only): L, ratioE = sigE/sc and the kernel's
@@ -4707,7 +4895,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                          : tl.stretchTear
                          ? skeletonLawKernel::uniaxialStretch
                            (
-                               skeletonLawLT_, skeletonLawTable_, stR.sigE,
+                               skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, stR.sigE,
                                lc, stR.l[2]
                            )
                          : -1.0
@@ -5571,7 +5759,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::damageThresholdEnergy() const
     // psi+ = G wT <max sig'/sc>^2 stores when max sig' reaches sc.
     return skeletonLawKernel::tensileThresholdEnergy
     (
-        skeletonLawLT_, skeletonLawTable_, networkCriticalStretch_
+        skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, networkCriticalStretch_
     );
 }
 
@@ -5641,6 +5829,19 @@ Foam::solvers::phaseClotAxisymmetricFluid::networkPartialPressure() const
     // S16 D: the one place every force consumer of the partial pressure
     // (skeletonFaceStress, the face-gradient force and its cell twin,
     // elasticStress, the balance diagnostic) reads it from.
+    // S46 rev. 4 K3 (design section 10.2): under fibreNetwork the fibre's
+    // isotropic part P_f joins it AFTER the damage mapping (its weight is
+    // the deviator's, damage included), so it stays a phase pressure on the
+    // compact two-point flux.
+    if (skeletonLawFN_)
+    {
+        return volScalarField::New
+        (
+            "networkPartialPressure",
+            networkPressureDamaged(networkPartialPressureUndamaged())
+          + fibrePartialPressure()
+        );
+    }
     return networkPressureDamaged(networkPartialPressureUndamaged());
 }
 
@@ -6334,6 +6535,12 @@ Foam::solvers::phaseClotAxisymmetricFluid::splitDeviatoricStress() const
         // under the shipped law).
         tM.ref() = skeletonLawDeviatorField();
     }
+    if (skeletonLawFN_)
+    {
+        // S46 E5 (rev. 4 K1): M* = dev(tau_f) on the cells AND every patch
+        // face (the wall patches are re-set below as under the other laws).
+        tM.ref() = fibreDeviatorField();
+    }
     const scalarField& pI = thetaIntact_.primitiveField();
     const scalarField& pP = thetaPending_.primitiveField();
     // S17b A1: the fibre's carrier (theta_T under V1, P2 otherwise)
@@ -6422,6 +6629,11 @@ Foam::solvers::phaseClotAxisymmetricFluid::mixedTangentStiffness() const
     const scalarField& lI = pendingStretch_.primitiveField();
     const symmTensorField& beI = be_.primitiveField();
     scalarField& k = tK.ref().primitiveFieldRef();
+    // S46 E5: the network argument a (J = phi0/a), under fibreNetwork only.
+    const tmp<volScalarField> tAFN
+    (
+        skeletonLawFN_ ? networkPressureArgument() : tmp<volScalarField>()
+    );
     forAll(k, celli)
     {
         scalar stiff = 1.0;
@@ -6437,6 +6649,15 @@ Foam::solvers::phaseClotAxisymmetricFluid::mixedTangentStiffness() const
         {
             // S25 A: LT's tangent (design section 3A).
             stiff = intactTangentStiffness(beI[celli]);
+        }
+        if (skeletonLawFN_)
+        {
+            // S46 E5: stiff* = c.D.c/J from the fibre kernel.
+            stiff =
+                fibreResponse
+                (
+                    beI[celli], tAFN().primitiveField()[celli], -1, celli
+                ).stiff;
         }
         scalar aI, aP, omd;
         fibreReleaseKernel::sharesCarrier(pI[celli], pP[celli], pB[celli], pC[celli], aI, aP, omd);
@@ -6528,7 +6749,8 @@ Foam::scalar Foam::solvers::phaseClotAxisymmetricFluid::networkPole() const
     // S25 A (design 2026-10-10-S25 section 3A): ONE pole. Under LT the
     // constituents' incompressibility gives a <= 1 <=> J >= phi0, so the
     // pole is 1 and no fitted number ships with it.
-    return skeletonLawLT_ ? 1.0 : phiSMax_;
+    // S46 (design section 9): fibreNetwork takes the same pole 1.
+    return (skeletonLawLT_ || skeletonLawFN_) ? 1.0 : phiSMax_;
 }
 
 
@@ -6589,6 +6811,493 @@ Foam::solvers::phaseClotAxisymmetricFluid::skeletonLawDeviatorField() const
 }
 
 
+::fibreNetworkKernel::Response
+Foam::solvers::phaseClotAxisymmetricFluid::fibreResponse
+(
+    const symmTensor& be,
+    const scalar a,
+    const label patchi,
+    const label i
+) const
+{
+    // S46 E5/E10 (design 2026-12-04-S46 sections 2.4, 6, 9 G11): the fibre
+    // kernel at one cell (patchi < 0) or patch face, J = phi0/a, a the
+    // network argument at the SAME cell or face (no extrapolation). Every
+    // refusal is fatal and names the site and its values: a not finite and
+    // > 0 (tested before the division), a non-finite be component, a nonzero
+    // be_xz or be_yz (never projected), be not positive definite.
+    // S46 E6 (rev. 4 K1): q_f = -tr(tau_f)/3 <= 0 (design 2.4: K > 0, w > 0,
+    // t* >= 0) is refused here if it fails, for every consumer; no min() is
+    // what holds its sign.
+    // Rev. 4 K9 (design section 10.2): a cell goes through the exact memo
+    // (slot = the cell; a hit only on bit-equal be and J), a patch face is
+    // evaluated directly. Both run the same kernel on the same inputs.
+    ::fibreNetworkKernel::Response r = ::fibreNetworkKernel::Response();
+    const bool aOk = std::isfinite(a) && a > 0;
+    const double b[6] = {be.xx(), be.xy(), be.xz(), be.yy(), be.yz(), be.zz()};
+    const int code =
+        !aOk
+      ? int(::fibreNetworkKernel::nonFinite)
+      : patchi < 0
+      ? fibreRule_.evaluate(std::size_t(i), b, skeletonVolumeFraction_/a, r)
+      : ::fibreNetworkKernel::evaluate
+        (
+            ::fibreNetworkKernel::defaultTable(), fibreRule_.rule(), b,
+            skeletonVolumeFraction_/a, r
+        );
+    if (code != ::fibreNetworkKernel::ok)
+    {
+        FatalErrorInFunction << "skeletonLaw fibreNetwork at ";
+        if (patchi < 0)
+        {
+            FatalError << "cell " << i;
+        }
+        else
+        {
+            FatalError
+                << "patch " << mesh_.boundary()[patchi].name() << " face " << i;
+        }
+        FatalError
+            << ": be = " << be << ", network argument a = " << a
+            << " (J = phi0/a, phi0 = " << skeletonVolumeFraction_ << ") is "
+            << "refused: "
+            << (
+                   aOk
+                 ? ::fibreNetworkKernel::refusalName(code)
+                 : "a is not finite and > 0"
+               )
+            << ". The kernel never clamps or projects (design 2026-12-04-S46 "
+            << "sections 2.4, 6)." << exit(FatalError);
+    }
+    if (!(r.qf <= 0))
+    {
+        FatalErrorInFunction << "skeletonLaw fibreNetwork at ";
+        if (patchi < 0)
+        {
+            FatalError << "cell " << i;
+        }
+        else
+        {
+            FatalError
+                << "patch " << mesh_.boundary()[patchi].name() << " face " << i;
+        }
+        FatalError
+            << ": be = " << be << ", a = " << a << ": the fibre pressure q_f = "
+            << "-tr(tau_f)/3 = " << r.qf << " is not <= 0. Fibres carry tension "
+            << "only, so q_f <= 0 by construction (design 2026-12-04-S46 "
+            << "sections 2.4, 10.2 K1); this is a kernel defect, not a value to "
+            << "clip." << exit(FatalError);
+    }
+    return r;
+}
+
+
+Foam::tmp<Foam::volSymmTensorField>
+Foam::solvers::phaseClotAxisymmetricFluid::fibreDeviatorField() const
+{
+    // S46 E5 (design sections 2.4, 9 G11; rev. 4 K1, section 10.2): M* =
+    // dev(tau_f), Kirchhoff, NO division by J (the 1/J of the Cauchy stress
+    // is the weight's ind = theta/phi0), on every cell and every patch face
+    // of be_, J from networkPressureArgument()'s value at the same cell or
+    // face; skeletonLawDeviatorField's shape and types.
+    const volScalarField aF(networkPressureArgument());
+    tmp<volSymmTensorField> tF
+    (
+        volSymmTensorField::New("fibreNetworkDev", dev(be_))
+    );
+    symmTensorField& FI = tF.ref().primitiveFieldRef();
+    const symmTensorField& beFI = be_.primitiveField();
+    const scalarField& aFI = aF.primitiveField();
+    forAll(FI, celli)
+    {
+        const ::fibreNetworkKernel::Response r
+        (
+            fibreResponse(beFI[celli], aFI[celli], -1, celli)
+        );
+        FI[celli] =
+            symmTensor(r.dev[0], r.dev[1], r.dev[2], r.dev[3], r.dev[4], r.dev[5]);
+    }
+    volSymmTensorField::Boundary& FB = tF.ref().boundaryFieldRef();
+    forAll(FB, patchi)
+    {
+        const symmTensorField& beFP = be_.boundaryField()[patchi];
+        const scalarField& aFP = aF.boundaryField()[patchi];
+        forAll(FB[patchi], facei)
+        {
+            const ::fibreNetworkKernel::Response r
+            (
+                fibreResponse(beFP[facei], aFP[facei], patchi, facei)
+            );
+            FB[patchi][facei] =
+                symmTensor(r.dev[0], r.dev[1], r.dev[2], r.dev[3], r.dev[4], r.dev[5]);
+        }
+    }
+    return tF;
+}
+
+
+Foam::tmp<Foam::volScalarField>
+Foam::solvers::phaseClotAxisymmetricFluid::fibrePartialPressure() const
+{
+    // S46 rev. 4 K2/K3 (design 2026-12-04-S46 section 10.2): P_f = W_f q_f,
+    // q_f = -tr(tau_f)/3 <= 0 (Kirchhoff, per unit G; fibreResponse()
+    // refuses q_f > 0), on every cell and on every patch face from the
+    // patch values of the same fields (G11). W_f is the deviator's factor,
+    // formed by the functions its stress is formed by: the weight as
+    // consumed (skeletonStressWeight() then applyTornStressWeight(), as
+    // skeletonFaceStress() and elasticStress() build it), the intact share
+    // of splitDev (aI/omd, 0 where 1 - d = 0) and gD G (S = gD G M). The
+    // pending share is trace-free (dev(n n)) and adds nothing here.
+    volScalarField wF("elasticSolidWeight", skeletonStressWeight());
+    applyTornStressWeight(wF);
+    const volScalarField gD(sqr(1.0 - Dg_) + etaRes_);
+    const volScalarField aF(networkPressureArgument());
+    tmp<volScalarField> tP
+    (
+        volScalarField::New("fibrePartialPressure", gD*GField_)
+    );
+    // P_f at one cell or face: splitDev on q_f I with no pending share is
+    // the deviator's intact factor applied to q_f, by the same function.
+    auto pf = [this]
+    (
+        const scalar w, const scalar g, const scalar G,
+        const scalar P1, const scalar P2, const scalar P3, const scalar C,
+        const symmTensor& be, const scalar a, const label patchi, const label i
+    )
+    {
+        scalar aI, aP, omd;
+        fibreReleaseKernel::sharesCarrier(P1, P2, P3, C, aI, aP, omd);
+        const double q = fibreResponse(be, a, patchi, i).qf;
+        const double qI[6] = {q, 0.0, 0.0, q, 0.0, q};
+        const double n0[3] = {0.0, 0.0, 0.0};
+        double m[6];
+        fibreReleaseKernel::splitDev(aI, qI, 0.0, 1.0, n0, omd, m);
+        return w*(g*G*m[0]);
+    };
+    const volScalarField& pCF = fibreCarrier();
+    scalarField& PC = tP.ref().primitiveFieldRef();
+    forAll(PC, celli)
+    {
+        PC[celli] = pf
+        (
+            wF[celli], gD[celli], GField_[celli], thetaIntact_[celli],
+            thetaPending_[celli], thetaBroken_[celli], pCF[celli],
+            be_[celli], aF[celli], -1, celli
+        );
+    }
+    volScalarField::Boundary& PB = tP.ref().boundaryFieldRef();
+    forAll(PB, patchi)
+    {
+        const scalarField& wP = wF.boundaryField()[patchi];
+        const scalarField& gP = gD.boundaryField()[patchi];
+        const scalarField& GP = GField_.boundaryField()[patchi];
+        const scalarField& P1P = thetaIntact_.boundaryField()[patchi];
+        const scalarField& P2P = thetaPending_.boundaryField()[patchi];
+        const scalarField& P3P = thetaBroken_.boundaryField()[patchi];
+        const scalarField& CP = pCF.boundaryField()[patchi];
+        const symmTensorField& beP = be_.boundaryField()[patchi];
+        const scalarField& aP = aF.boundaryField()[patchi];
+        forAll(PB[patchi], facei)
+        {
+            PB[patchi][facei] = pf
+            (
+                wP[facei], gP[facei], GP[facei], P1P[facei], P2P[facei],
+                P3P[facei], CP[facei], beP[facei], aP[facei], patchi, facei
+            );
+        }
+    }
+    return tP;
+}
+
+
+void Foam::solvers::phaseClotAxisymmetricFluid::setupGate3Probe()
+{
+    // S46 E11 (design 2026-12-04-S46 section 9 G10; numerics 16 item 6):
+    // the frozen cell sets of Gate 3. The file: lines `<cell> <flag>` (flag
+    // 1 = set D, 0 = set C), `#` comments, and exactly one header line
+    // `# nCells <N>`, N the serial mesh's cell count. Refused: a parallel
+    // run (the indices are the serial mesh's), an unreadable file, no or a
+    // second header, N != this mesh's cell count, a malformed line, an index
+    // out of range or listed twice, an empty set or a set of zero weight
+    // (every mean below divides by its set's weight).
+    if (cellSetProbeFile_.empty())
+    {
+        return;
+    }
+    const word keyG3("phaseClotProperties key `cellSetProbeFile` = ");
+    if (Pstream::parRun())
+    {
+        FatalErrorInFunction
+            << keyG3 << cellSetProbeFile_ << " is refused in a parallel run: "
+            << "its cell indices are the serial mesh's (design 2026-12-04-S46 "
+            << "section 9 G10)." << exit(FatalError);
+    }
+    const fileName pathG3
+    (
+        cellSetProbeFile_.isAbsolute()
+      ? cellSetProbeFile_
+      : fileName(runTime.path()/cellSetProbeFile_)
+    );
+    std::ifstream inG3(pathG3.c_str());
+    if (!inG3.good())
+    {
+        FatalErrorInFunction
+            << keyG3 << cellSetProbeFile_ << ": " << pathG3
+            << " cannot be read." << exit(FatalError);
+    }
+    const label nCellsG3 = mesh.nCells();
+    gate3Set_ = labelList(nCellsG3, -1);
+    label headerG3 = -1;
+    label lineG3 = 0;
+    std::string textG3;
+    while (std::getline(inG3, textG3))
+    {
+        ++lineG3;
+        std::istringstream ls(textG3);
+        std::string first, rest;
+        if (!(ls >> first))
+        {
+            continue;
+        }
+        if (first[0] == '#')
+        {
+            std::string tag;
+            const bool isHeader =
+                (first == "#" ? bool(ls >> tag) && tag == "nCells"
+                              : first == "#nCells");
+            if (!isHeader)
+            {
+                continue;
+            }
+            label n = -1;
+            if (!(ls >> n) || (ls >> rest) || headerG3 >= 0)
+            {
+                FatalErrorInFunction
+                    << keyG3 << pathG3 << " line " << lineG3 << ": a "
+                    << "malformed or second `# nCells <N>` header."
+                    << exit(FatalError);
+            }
+            headerG3 = n;
+            continue;
+        }
+        std::istringstream ds(textG3);
+        label id = -1, flag = -1;
+        if (!(ds >> id >> flag) || (ds >> rest) || (flag != 0 && flag != 1))
+        {
+            FatalErrorInFunction
+                << keyG3 << pathG3 << " line " << lineG3 << " `" << textG3
+                << "` is not `<cell> <flag 0|1>`." << exit(FatalError);
+        }
+        if (id < 0 || id >= nCellsG3)
+        {
+            FatalErrorInFunction
+                << keyG3 << pathG3 << " line " << lineG3 << ": cell " << id
+                << " is out of range [0, " << nCellsG3 << ")."
+                << exit(FatalError);
+        }
+        if (gate3Set_[id] >= 0)
+        {
+            FatalErrorInFunction
+                << keyG3 << pathG3 << " line " << lineG3 << ": cell " << id
+                << " is listed twice." << exit(FatalError);
+        }
+        gate3Set_[id] = flag;
+    }
+    if (headerG3 != nCellsG3)
+    {
+        FatalErrorInFunction
+            << keyG3 << pathG3 << ": the header `# nCells <N>` gives "
+            << headerG3 << " (-1: absent) and this mesh has " << nCellsG3
+            << " cells; the list's indices belong to another mesh."
+            << exit(FatalError);
+    }
+
+    gate3W_ = scalarField(nCellsG3, 0.0);
+    const scalarField& vG3 = mesh.V();
+    label nD = 0, nC = 0;
+    long long idSumD = 0, idSumC = 0;
+    scalar wD = 0, wC = 0;
+    forAll(gate3Set_, celli)
+    {
+        if (gate3Set_[celli] < 0)
+        {
+            continue;
+        }
+        gate3W_[celli] = (thetaC_[celli] + thetaH_[celli])*vG3[celli];
+        if (gate3Set_[celli] == 1)
+        {
+            ++nD;
+            idSumD += celli;
+            wD += gate3W_[celli];
+        }
+        else
+        {
+            ++nC;
+            idSumC += celli;
+            wC += gate3W_[celli];
+        }
+    }
+    if (!(nD > 0 && nC > 0 && wD > 0 && wC > 0))
+    {
+        FatalErrorInFunction
+            << keyG3 << pathG3 << ": set D has " << nD << " cells of weight "
+            << wD << " and set C " << nC << " of weight " << wC
+            << " (theta V); each must be non-empty with a positive weight, "
+            << "the denominator of its means." << exit(FatalError);
+    }
+    // The area of the faces bounding each set: a face with exactly one side
+    // in the set, and every boundary face of a set cell.
+    scalar aD = 0, aC = 0;
+    const scalarField& magSfG3 = mesh.magSf().primitiveField();
+    const labelUList& ownG3 = mesh.owner();
+    const labelUList& neiG3 = mesh.neighbour();
+    forAll(neiG3, facei)
+    {
+        const label so = gate3Set_[ownG3[facei]];
+        const label sn = gate3Set_[neiG3[facei]];
+        aD += ((so == 1) != (sn == 1)) ? magSfG3[facei] : 0.0;
+        aC += ((so == 0) != (sn == 0)) ? magSfG3[facei] : 0.0;
+    }
+    forAll(mesh.boundary(), patchi)
+    {
+        const labelUList& fc = mesh.boundary()[patchi].faceCells();
+        const scalarField& magSfP = mesh.magSf().boundaryField()[patchi];
+        forAll(fc, facei)
+        {
+            aD += gate3Set_[fc[facei]] == 1 ? magSfP[facei] : 0.0;
+            aC += gate3Set_[fc[facei]] == 0 ? magSfP[facei] : 0.0;
+        }
+    }
+    std::ostringstream os;
+    os << std::scientific;
+    os.precision(10);
+    os << "PHASE_CLOT_GATE3_SET file=" << pathG3.c_str() << " nCells="
+       << nCellsG3 << " nD=" << nD << " nC=" << nC << " idSumD=" << idSumD
+       << " idSumC=" << idSumC << " wD=" << wD << " wC=" << wC << " AD=" << aD
+       << " AC=" << aC;
+    Info<< os.str().c_str() << endl;
+}
+
+
+void Foam::solvers::phaseClotAxisymmetricFluid::writeGate3Probe()
+{
+    // S46 E11 (design section 9 G10; numerics 16 item 6): every step, %.10e.
+    // J_a = phi0/a (a = networkPressureArgument(), the kernel's), means and
+    // quantiles weighted by the frozen theta V; quantile q = the smallest J_a
+    // whose cumulative weight (J_a ascending) reaches q times the set's.
+    // QoutX += deltaT sum over the faces bounding X of (1 - theta)_f
+    // (phiFluidOwn_ - phiSkelOwn_), outward of X: (1 - theta)_f is the
+    // solver's own fvc::interpolate(phiFluid_) (phiFluid_ = 1 - phiSkel_),
+    // the fluxes its own u_i & Sf. Rev. 4 (design section 10.4): pD_mean =
+    // the applied network partial pressure networkPartialPressure()
+    // (packing + P_f); pD_fib = P_f alone (fibrePartialPressure(); 0 under
+    // any other law, which has no fibre part).
+    if (cellSetProbeFile_.empty())
+    {
+        return;
+    }
+    const volScalarField aG3(networkPressureArgument());
+    const volScalarField pNetG3(networkPartialPressure());
+    const tmp<volScalarField> tPfibG3
+    (
+        skeletonLawFN_ ? fibrePartialPressure() : tmp<volScalarField>()
+    );
+    const scalar phi0G3 = skeletonVolumeFraction_;
+    std::vector<std::pair<double, double>> jD;
+    scalar wD = 0, wC = 0, jSumD = 0, jSumC = 0, pSumD = 0, pFibSumD = 0;
+    forAll(gate3Set_, celli)
+    {
+        const label s = gate3Set_[celli];
+        if (s < 0)
+        {
+            continue;
+        }
+        const scalar a = aG3[celli];
+        if (!(a > 0))
+        {
+            FatalErrorInFunction
+                << "Gate 3 probe: network argument a = " << a << " at cell "
+                << celli << " is not > 0, so J_a = phi0/a is undefined."
+                << exit(FatalError);
+        }
+        const scalar ja = phi0G3/a;
+        const scalar w = gate3W_[celli];
+        if (s == 1)
+        {
+            jD.push_back(std::make_pair(double(ja), double(w)));
+            wD += w;
+            jSumD += w*ja;
+            pSumD += w*pNetG3[celli];
+            pFibSumD += skeletonLawFN_ ? w*tPfibG3()[celli] : 0.0;
+        }
+        else
+        {
+            wC += w;
+            jSumC += w*ja;
+        }
+    }
+    std::sort(jD.begin(), jD.end());
+    const double qs[3] = {0.1, 0.5, 0.9};
+    double jq[3] = {jD.back().first, jD.back().first, jD.back().first};
+    for (int k = 0; k < 3; ++k)
+    {
+        double cum = 0;
+        for (std::size_t i = 0; i < jD.size(); ++i)
+        {
+            cum += jD[i].second;
+            if (cum >= qs[k]*wD)
+            {
+                jq[k] = jD[i].first;
+                break;
+            }
+        }
+    }
+
+    const surfaceScalarField phiFfG3(fvc::interpolate(phiFluid_));
+    scalar qD = 0, qC = 0;
+    {
+        const labelUList& ownG3 = mesh.owner();
+        const labelUList& neiG3 = mesh.neighbour();
+        forAll(neiG3, facei)
+        {
+            const scalar rel =
+                phiFfG3[facei]*(phiFluidOwn_[facei] - phiSkelOwn_[facei]);
+            const label so = gate3Set_[ownG3[facei]];
+            const label sn = gate3Set_[neiG3[facei]];
+            qD += (so == 1 && sn != 1) ? rel : ((sn == 1 && so != 1) ? -rel : 0.0);
+            qC += (so == 0 && sn != 0) ? rel : ((sn == 0 && so != 0) ? -rel : 0.0);
+        }
+        forAll(mesh.boundary(), patchi)
+        {
+            const labelUList& fc = mesh.boundary()[patchi].faceCells();
+            const scalarField& phiFfP = phiFfG3.boundaryField()[patchi];
+            const scalarField& phiFP = phiFluidOwn_.boundaryField()[patchi];
+            const scalarField& phiSP = phiSkelOwn_.boundaryField()[patchi];
+            forAll(phiFfP, facei)
+            {
+                const scalar rel = phiFfP[facei]*(phiFP[facei] - phiSP[facei]);
+                qD += gate3Set_[fc[facei]] == 1 ? rel : 0.0;
+                qC += gate3Set_[fc[facei]] == 0 ? rel : 0.0;
+            }
+        }
+    }
+    const scalar dtG3 = runTime.deltaTValue();
+    gate3QoutD_ += dtG3*qD;
+    gate3QoutC_ += dtG3*qC;
+
+    std::ostringstream os;
+    os << std::scientific;
+    os.precision(10);
+    os << "PHASE_CLOT_GATE3_EDGE step=" << runTime.timeIndex() << " time="
+       << runTime.value() << " deltaT=" << dtG3 << " JaD_mean=" << jSumD/wD
+       << " JaD_p10=" << jq[0] << " JaD_p50=" << jq[1] << " JaD_p90=" << jq[2]
+       << " JaC_mean=" << jSumC/wC << " QoutD=" << gate3QoutD_ << " QoutC="
+       << gate3QoutC_ << " pD_mean=" << pSumD/wD << " pD_fib="
+       << pFibSumD/wD;
+    Info<< os.str().c_str() << endl;
+}
+
+
 void Foam::solvers::phaseClotAxisymmetricFluid::recordStressSplit(
     const symmTensorField& Mused,
     const label site
@@ -6608,6 +7317,11 @@ void Foam::solvers::phaseClotAxisymmetricFluid::recordStressSplit(
     const vectorField& nI = pendingAxis_.primitiveField();
     const scalarField& lI = pendingStretch_.primitiveField();
     const symmTensorField& beI = be_.primitiveField();
+    // S46 E5: under fibreNetwork the reference is rebuilt on M*.
+    const tmp<volSymmTensorField> tFN
+    (
+        skeletonLawFN_ ? fibreDeviatorField() : tmp<volSymmTensorField>()
+    );
     scalar devMax = 0;
     forAll(Mused, celli)
     {
@@ -6617,7 +7331,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::recordStressSplit(
         // S25 A: under LT the reference is rebuilt on LT's deviator.
         const symmTensor dLaw
         (
-            skeletonLawLT_ ? skeletonLawDeviator(beI[celli]) : d
+            skeletonLawFN_ ? tFN().primitiveField()[celli]
+          : skeletonLawLT_ ? skeletonLawDeviator(beI[celli]) : d
         );
         const double devBe[6] =
             {dLaw.xx(), dLaw.xy(), dLaw.xz(), dLaw.yy(), dLaw.yz(), dLaw.zz()};
@@ -7126,10 +7841,15 @@ Foam::label Foam::solvers::phaseClotAxisymmetricFluid::correctTornFaces
     const volScalarField Pn(networkPartialPressure());
     const surfaceScalarField gPn(fvc::snGrad(Pn));
     const volScalarField pnU(networkPartialPressureUndamaged());
+    // S46 rev. 4 K5 (design section 10.2): under fibreNetwork the tension
+    // a torn face loses is the fibre's P_f (networkPressure() is packing
+    // alone, so aI min(pnU, 0) = 0 there).
     const volScalarField Pt
     (
         "tensionBranch",
-        intactShare()*min(pnU, dimensionedScalar(pnU.dimensions(), 0))
+        skeletonLawFN_
+      ? fibrePartialPressure()
+      : intactShare()*min(pnU, dimensionedScalar(pnU.dimensions(), 0))
     );
     const scalarField& PtI = Pt.primitiveField();
     // S23 rev. 4.1 F1': the Pt this correction consumes, as PHASE_CLOT_S23
@@ -9305,7 +10025,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
         // axes) and the volumetric half 0.5 K <ln J>+^2 (0: J_be = 1).
         const scalar sc = skeletonLawKernel::tensileCriticalStress
         (
-            skeletonLawLT_, skeletonLawTable_, networkCriticalStretch_
+            skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, networkCriticalStretch_
         );
         const scalar wT = damageThresholdEnergy();
         const scalar phi0 = skeletonVolumeFraction_;
@@ -9327,7 +10047,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
                 (
                     !skeletonLawKernel::tensileDriverRatio
                     (
-                        skeletonLawLT_, skeletonLawTable_, evA, aI[celli],
+                        skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, evA, aI[celli],
                         refI[celli], phi0, pole, networkPressureCoeff_,
                         residualChi_, sc, ratio, shI[celli], devAbove,
                         ratioA, ratioDev
@@ -9347,6 +10067,15 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
                 s43DevAbove[celli] = devAbove;
                 s43Ja[celli] = phi0/aI[celli];
                 s43RatioA[celli] = ratioA;
+                if (skeletonLawFN_)
+                {
+                    // S46 (design section 9): fibreNetwork has no tension
+                    // branch, so driver A adds nothing to E: rA = rE, and
+                    // the watch's A-minus-E outputs (maxDilationRatio,
+                    // HcDilationExcess, damageDilationExcess, the
+                    // dilation-only onsets) are exactly 0.
+                    s43RatioA[celli] = ratio;
+                }
             }
             volScalarField::Boundary& shB = shareS43.boundaryFieldRef();
             forAll(shB, patchi)
@@ -9364,7 +10093,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveDamage()
                     (
                         !skeletonLawKernel::tensileDriverRatio
                         (
-                            skeletonLawLT_, skeletonLawTable_, evA, aP[facei],
+                            skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, evA, aP[facei],
                             refP[facei], phi0, pole, networkPressureCoeff_,
                             residualChi_, sc, ratio, shB[patchi][facei],
                             devAbove, ratioA, ratioDev
@@ -14191,6 +14920,27 @@ Foam::scalar Foam::solvers::phaseClotAxisymmetricFluid::maxDeltaT() const
                                *intactTangentStiffness(beTan[celli])
                             );
                     }
+                    if (skeletonLawFN_)
+                    {
+                        // S46 E5: under fibreNetwork the tangent is stiff*
+                        // (J = phi0/a); the loop above read the shipped form.
+                        gTangentMax = 0;
+                        const volScalarField aTan(networkPressureArgument());
+                        forAll(GTan, celli)
+                        {
+                            gTangentMax =
+                                max
+                                (
+                                    gTangentMax,
+                                    GTan[celli]*0.75
+                                   *fibreResponse
+                                    (
+                                        beTan[celli],
+                                        aTan.primitiveField()[celli], -1, celli
+                                    ).stiff
+                                );
+                        }
+                    }
                     reduce(gTangentMax, maxOp<scalar>());
                 }
                 const bool waveOnTangent = elasticCourantModulus_ == "tangent";
@@ -15451,6 +16201,11 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
         scalar netRateS25 = 0;
         label netCellS25 = -1;
         scalar netIASS25 = 0;
+        // S46 rev. 4 K6 (log-only): taut (lT >= 1) clot cells of the bound's
+        // population whose fibre slope Lambda is <= 0, and with Lambda > 0
+        // but one negative in-plane principal value.
+        label lamNonPosS46 = 0;
+        label negInPlaneS46 = 0;
         forAll(aS25, celli)
         {
             const scalar phiSc = phiSB[celli];
@@ -15476,10 +16231,18 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
                     aC, phi0S25, gDS25, 1.0 + etaRes_
                 )
                *GS25[celli];
-            const scalar dpdaS25 =
+            scalar dpdaS25 =
                 KnS25*(pmS25 - phi0S25)
                *(sqr(aC - phi0S25) + phi0S25*(pmS25 - phi0S25))
                /sqr(aC*(pmS25 - aC));
+            if (skeletonLawFN_)
+            {
+                // S46 rev. 4 K4/K6 (design section 10.2): networkPressure()
+                // is packing alone, so the pressure's slope is the packing
+                // slope (a >= phi0); the fibre slope is added below under
+                // the deviator's weight.
+                dpdaS25 = (aC >= phi0S25 ? dpdaS25 : 0.0);
+            }
             scalar slopeS25 = dtBoundKernel::appliedNetworkSlope
             (
                 wPiS25, dpdaS25, aC, phi0S25, iSS27I[celli]
@@ -15498,6 +16261,33 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
                     (
                         thS25, refS25[celli], dpdaS25, paS25
                     );
+            }
+            if (skeletonLawFN_)
+            {
+                // S46 rev. 4 K6 (design section 10.2; numerics 34): the
+                // fibre's a-slope along n is A_nn, A = max(ind, floor)
+                // dtau/dlnJ/a - [ind > floor] tau/phi0 (slopeTensor); the
+                // bound takes iS gD G max(Lambda, 0), Lambda the larger
+                // in-plane principal value, after any weight's slope (it
+                // is not under wPi). indBI is this step's phaseIndicator(),
+                // the one the force's weight read (no theta writer since).
+                // fibreResponse refuses a <= 0 before slopeTensor divides.
+                const ::fibreNetworkKernel::Response rS46
+                (
+                    fibreResponse(be_.primitiveField()[celli], aC, -1, celli)
+                );
+                double AS46[3];
+                const scalar LamS46 = ::fibreNetworkKernel::slopeTensor
+                (
+                    rS46, aC, indBI[celli], skeletonSolidFloor_, phi0S25, AS46
+                );
+                if (rS46.lT >= 1.0)
+                {
+                    lamNonPosS46 += (LamS46 <= 0) ? 1 : 0;
+                    negInPlaneS46 +=
+                        (LamS46 > 0 && (AS46[0] < 0 || AS46[1] < 0)) ? 1 : 0;
+                }
+                slopeS25 += iSS27I[celli]*gDS25*GS25[celli]*max(LamS46, 0.0);
             }
             if (!(slopeS25 > 0))
             {
@@ -15558,6 +16348,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
         s25NetDiffR3As_ = netCellS25 >= 0 ? r3AsB[netCellS25] : 0;
         s25NetDiffW_ = netCellS25 >= 0 ? wS25I[netCellS25] : 0;
         s25NetDiffA_ = netCellS25 >= 0 ? aS25[netCellS25] : 0;
+        s46LambdaNonPos_ = lamNonPosS46;
+        s46NegInPlane_ = negInPlaneS46;
 
         // S28 amendment 2.3 (LOG-ONLY; design 2026-10-21-S28-torn-bound.md,
         // numerics 21 Q4): the bound at the previous step priced T(n - 1)
@@ -17433,6 +18225,13 @@ void Foam::solvers::phaseClotAxisymmetricFluid::momentumPredictor()
                             scalar rMaxF3 = -1, kTrueF3 = 0, kUsedCellF3 = 0;
                             // S26: r per cell for the elastic stability
                             // bound (0 where Gamma_t or k_used is not > 0).
+                            // S46 E8: a (J = phi0/a), under fibreNetwork only.
+                            const tmp<volScalarField> tAF3
+                            (
+                                skeletonLawFN_
+                              ? networkPressureArgument()
+                              : tmp<volScalarField>()
+                            );
                             s26F3Ratio_ = 0;
                             forAll(gamF3, celli)
                             {
@@ -17453,12 +18252,35 @@ void Foam::solvers::phaseClotAxisymmetricFluid::momentumPredictor()
                                     pIF3[celli], pPF3[celli], pBF3[celli],
                                     pCF3[celli], aIF3, aPF3, omdF3
                                 );
-                                const scalar kT =
+                                scalar kT =
                                     fibreReleaseKernel::mixedStiffness
                                     (
                                         aIF3, intactWaveTangent(beF3[celli]),
                                         aPF3, lIF3[celli], omdF3
                                     );
+                                if (skeletonLawFN_)
+                                {
+                                    // S46 E8 (design section 9 G5): k_c from
+                                    // the fibre kernel's direction sum, no
+                                    // division by a stretch gap; 0 in a slack
+                                    // cell, so r = 0 there and S26 skips it.
+                                    // Rev. 4 K9: fibreResponse fills (or
+                                    // hits) the cell's memo slot, refusals
+                                    // included; the wave tangent is that
+                                    // slot's, at J = phi0/aFN.
+                                    const scalar aFN = tAF3().primitiveField()[celli];
+                                    fibreResponse(beF3[celli], aFN, -1, celli);
+                                    double kPairFN[3];
+                                    const scalar kcFN =
+                                        fibreRule_.waveTangent
+                                        (
+                                            std::size_t(celli), kPairFN
+                                        );
+                                    kT = fibreReleaseKernel::mixedStiffness
+                                    (
+                                        aIF3, kcFN, aPF3, lIF3[celli], omdF3
+                                    );
+                                }
                                 s26F3Ratio_[celli] = kT/kU;
                                 if (kT/kU > rMaxF3)
                                 {
@@ -19646,6 +20468,36 @@ void Foam::solvers::phaseClotAxisymmetricFluid::writeBalanceDiagnostic()
         << " diagnostic=" << (phaseClotWallNow() - tDiagnosticStart)
         << nl;
 
+    // S46 rev. 4 K6/K9 (design section 10.2; under fibreNetwork only, so an
+    // existing child prints nothing new): this step's memo hits and misses
+    // (responses and wave tangents; the counts restart each step) and the
+    // last netDiff bound's taut cells with Lambda <= 0 / one negative
+    // in-plane value.
+    if (skeletonLawFN_)
+    {
+        label memoHits = label(fibreRule_.hits);
+        label memoMisses = label(fibreRule_.misses);
+        label waveHits = label(fibreRule_.waveHits);
+        label waveMisses = label(fibreRule_.waveMisses);
+        reduce(memoHits, sumOp<label>());
+        reduce(memoMisses, sumOp<label>());
+        reduce(waveHits, sumOp<label>());
+        reduce(waveMisses, sumOp<label>());
+        Info<< "PHASE_CLOT_S46_STEP"
+            << " time=" << runTime.name()
+            << " memoHits=" << memoHits
+            << " memoMisses=" << memoMisses
+            << " waveHits=" << waveHits
+            << " waveMisses=" << waveMisses
+            << " lambdaNonPos=" << s46LambdaNonPos_
+            << " negInPlane=" << s46NegInPlane_
+            << nl;
+        fibreRule_.hits = 0;
+        fibreRule_.misses = 0;
+        fibreRule_.waveHits = 0;
+        fibreRule_.waveMisses = 0;
+    }
+
     previousInventory_ = inventory;
 }
 
@@ -20699,6 +21551,9 @@ void Foam::solvers::phaseClotAxisymmetricFluid::postSolve()
 
     // S25 E: the load ratio, after the pressure solve.
     reportLoadRatio();
+
+    // S46 E11: the Gate 3 edge line (nothing when the entry is absent).
+    writeGate3Probe();
 
     // S26.1 F1: the transient rate of this step (read by the next step's
     // maxDeltaT() and persisted below); F5: the content moments per write.

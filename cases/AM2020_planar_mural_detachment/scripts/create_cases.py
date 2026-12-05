@@ -774,7 +774,12 @@ def s25_time_scale_refusal(child: dict) -> None:
 # value exactly (a second copy of one number); the written value is the derived one either way. Halving is exact in binary, and
 # repr() of a float round-trips, so the solver's `!=` sees the same double.
 S25_LT = "valanisLandelTrilinear"
-S25_SKELETON_LAWS = ("shipped", S25_LT)
+# S46 (design 2026-12-04-S46-fibre-network-volume-law.md section 9 G1, G2): the fibre-network law. It reads the SAME skeletonLawCoeffs block as LT (E1 E2 D1 D2 kappa, and the
+# S42 tension three), and skeletonLawCoeffs.kappa IS its packing stiffness (no new key). Every site that gates on "the law is tabled" therefore takes either name (s25_is_lt),
+# and an unknown name is refused below by S25_SKELETON_LAWS.
+S25_FN = "fibreNetwork"
+S25_TABLED_LAWS = (S25_LT, S25_FN)
+S25_SKELETON_LAWS = ("shipped", S25_LT, S25_FN)
 S25_LT_COEFFS = (("E1_pa", "E1"), ("E2_pa", "E2"), ("D1", "D1"), ("D2", "D2"), ("kappa", "kappa"))
 S42_LT_TENSION = (("E2t_pa", "E2t"), ("D1t", "D1t"), ("D2t", "D2t"))
 S25_COURANT_MODULI = ("constant", "tangent")
@@ -784,7 +789,8 @@ S25_LT_UNREAD_LIBRARIES = ("s22", "p2prime", "baseline")
 
 
 def s25_is_lt(child: dict) -> bool:
-    return child.get("skeleton_law", "shipped") == S25_LT
+    """A tabled law: LT or (S46) fibreNetwork. The name kept: ~20 sites test it."""
+    return child.get("skeleton_law", "shipped") in S25_TABLED_LAWS
 
 
 def s25_lt_pairs(c: dict) -> tuple:
@@ -869,7 +875,7 @@ def s25_skeleton_law_refusal(child: dict, spec: dict) -> None:
             f"never reads them, so the key would be silently inert (S25 section 5).")
     if "skeleton_law_coeffs" in child and not lt:
         raise ValueError(
-            f"{cid}: skeleton_law_coeffs is read only under skeleton_law {S25_LT}; under the shipped law the solver does not "
+            f"{cid}: skeleton_law_coeffs is read only under skeleton_law {S25_LT} or {S25_FN}; under the shipped law the solver does not "
             f"read skeletonLawCoeffs, so the block would be silently inert (S25 section 5).")
     if "elastic_courant_modulus" in child:
         _m = child["elastic_courant_modulus"]
@@ -879,15 +885,15 @@ def s25_skeleton_law_refusal(child: dict, spec: dict) -> None:
         if _m == "tangent" and not lt:
             raise ValueError(
                 f"{cid}: elastic_courant_modulus tangent is refused under the shipped law: the shipped wave CFL reads G0 and "
-                f"moving it would break F1 (S25 section 5). Use constant, or skeleton_law {S25_LT}.")
+                f"moving it would break F1 (S25 section 5). Use constant, or skeleton_law {S25_LT} or {S25_FN}.")
     if not lt:
         return
     if spec.get("core_shell"):
         raise ValueError(
-            f"{cid}: skeleton_law {S25_LT} with coreShell is refused: GField is a geometric blend of Gcore and G there, which "
+            f"{cid}: skeleton_law {child['skeleton_law']} with coreShell is refused: GField is a geometric blend of Gcore and G there, which "
             f"one E1 cannot match (S25 sections 2A, 5; red team 04 change 10). Series {child['series']!r} has core_shell true.")
     if "skeleton_law_coeffs" not in child:
-        raise ValueError(f"{cid}: skeleton_law {S25_LT} needs skeleton_law_coeffs {{E1_pa E2_pa D1 D2 kappa}}; it is missing "
+        raise ValueError(f"{cid}: skeleton_law {child['skeleton_law']} needs skeleton_law_coeffs {{E1_pa E2_pa D1 D2 kappa}}; it is missing "
                          f"(S25 section 5: no default for any of them).")
     c = child["skeleton_law_coeffs"]
     want = [ck for ck, _dk in S25_LT_COEFFS]
@@ -923,13 +929,13 @@ def s25_skeleton_law_refusal(child: dict, spec: dict) -> None:
                              f"{bad} (S42 section 9 item 3; the solver refuses it too).")
     phi0 = child.get("skeleton_volume_fraction", 0.01)
     if isinstance(phi0, bool) or not isinstance(phi0, (int, float)) or not math.isfinite(phi0) or not phi0 < 1:
-        raise ValueError(f"{cid}: skeleton_volume_fraction {phi0!r} must be < 1 under {S25_LT}: the network pole is 1 there and "
+        raise ValueError(f"{cid}: skeleton_volume_fraction {phi0!r} must be < 1 under {child['skeleton_law']}: the network pole is 1 there and "
                          f"phi0 >= 1 is refused (S25 section 5).")
     for key, derived, what in (("G_pa", s25_g_pa(child), "0.5*E1_pa"),
                                ("network_pressure_coeff", s25_network_pressure_coeff(child), "kappa")):
         if key in child and child[key] != derived:
             raise ValueError(
-                f"{cid}: {key} {child[key]!r} disagrees with {what} = {derived!r}: under {S25_LT} the value is derived from ONE "
+                f"{cid}: {key} {child[key]!r} disagrees with {what} = {derived!r}: under {child['skeleton_law']} the value is derived from ONE "
                 f"float and the solver refuses any other (S25 sections 2A, 5). Omit {key}, or state exactly {derived!r}.")
 
 
@@ -1154,7 +1160,7 @@ def s25_skeleton_law_readback(props: Path, child: dict) -> None:
     for key, value, what in (("G", 0.5 * k["E1"], "E1/2"), ("networkPressureCoeff", k["kappa"], "kappa")):
         w = entries(key)
         if len(w) != 1 or float(w[0]) != value:
-            raise ValueError(f"{cid}: {key} written as {w!r}; under {S25_LT} it must be exactly {what} = {value!r}, once "
+            raise ValueError(f"{cid}: {key} written as {w!r}; under {child['skeleton_law']} it must be exactly {what} = {value!r}, once "
                              f"(the solver refuses any other; S25 sections 2A, 5).")
 
 
@@ -2033,8 +2039,25 @@ RESTART_KINDS = {"step_halved": {"keys": ("max_co", "max_delta_t_s", "be_accurac
                  # probe_arm (BATCH 96, design research/designs/2026-11-24-probe-late-slide.md rev. 1 + rev. 1a section 1-2, 7, 8): a tarball restart of the production child MCA_TT_S36_R18's write 1370 (D, run 20261120-205849) that differs from it in AT MOST ONE
                  # arm key (tau_v_s x2.00, tear_indicator_min 0.5, solver_library s36) and in the extra movie fields it writes (movie_extra_fields); restart_state_release "s34" is REQUIRED (D's log carries the S34 markers). One measuring child at a time: the keys are read by
                  # y_wide_function_objects (movie_extra_fields), by the phaseClotProperties writer (tear_indicator_min -> tearIndicatorMin; tau_v_s -> networkViscosityTau) and by restart_driver.py (the declared differences); probe_arm_refusal holds every rule.
-                 "probe_arm": {"keys": ("tau_v_s", "tear_indicator_min", "solver_library", "movie_extra_fields", STATE_RELEASE_KEY), "wall_budget_max_h": 3.5}}
+                 "probe_arm": {"keys": ("tau_v_s", "tear_indicator_min", "solver_library", "movie_extra_fields", STATE_RELEASE_KEY), "wall_budget_max_h": 3.5},
+                 "s46_arm": {"keys": (FIXED_DT_KEY, "skeleton_law", "skeleton_law_coeffs", "cell_set_probe_file", "s46_arm", STATE_RELEASE_KEY), "wall_budget_max_h": 2.0}}
 PROBE_ARM_KIND = "probe_arm"
+# s46_arm (S46 stage 1, Gate 3; design research/designs/2026-12-04-S46-fibre-network-volume-law.md sections 5 and 9, build report research/investigations/20261204-1015-np-tension-volume-loss/25-case-engineer-gate-children.md):
+# a tarball restart of the production child W86_M22's write at uniform/time index 1034 (t 0.0242 s, run 20261202-215401: uniform/time `index 1034`, `deltaT 4.80277e-05`) that differs from it in AT MOST the declared keys below: the
+# law (skeleton_law fibreNetwork or LT), the packing stiffness (skeleton_law_coeffs.kappa, 0.33), the fixed step (fixed_delta_t_s 4.8e-05) and the Gate 3 cell-set file (cell_set_probe_file). Only the six (law, kappa, steps) rows of S46_ARM_ROWS exist.
+S46_ARM_KIND = "s46_arm"
+S46_ARM_SOURCE = ("W86_M22", 1034)
+S46_ARM_RELEASE = "s34"                       # M22's log carries the S34 markers (release cc191c2c); restart_driver.py requires them
+S46_PROBE_KEY = "cell_set_probe_file"         # -> phaseClotProperties cellSetProbeFile (the solver's E11 entry); a relative path is resolved against the case directory
+S46_PROBE_FILE = "constant/s46Gate3Cells.txt"
+S46_PROBE_SOURCE = "s46Gate3Cells.txt"       # in the main case's constant/, copied into every arm's constant/ (the list of research/investigations/20261204-1015-np-tension-volume-loss/probes/na16_edge_cells.txt plus the `# nCells 140250` header the solver demands)
+S46_FIXED_DT_S = 4.8e-05                      # design section 5 Gate 3: 48 us, 75 fixed steps
+S46_KAPPA_ARM = 0.33
+# (law, kappa, restart_probe_steps, fixed_delta_t_s or None): B0 today's law, the ORIGINAL controlDict, 10 adaptive steps; B / B2 today's law at 48 us, 75 steps; A fibreNetwork at kappa 0.33; C today's law at kappa 0.33
+S46_ARM_ROWS = {"B0": (S25_LT, 0.98, 10, None), "B": (S25_LT, 0.98, 75, S46_FIXED_DT_S), "B2": (S25_LT, 0.98, 75, S46_FIXED_DT_S),
+                "A": (S25_FN, S46_KAPPA_ARM, 75, S46_FIXED_DT_S), "C": (S25_LT, S46_KAPPA_ARM, 75, S46_FIXED_DT_S)}
+S46_ARM_KEY = "s46_arm"                       # the arm's name (B0 B B2 A C), read by assess_case's Gate 3 reader and by the refusal below
+S46_ARM_WALL_MAX_H = 2.0                      # = RESTART_KINDS["s46_arm"]; design section 10.4 (rev. 4): arm A's wall budget is 2.0 h (about 30 to 37 s a step, the memo hit rate SUSPECTED)
 PROBE_ARM_SOURCE = ("MCA_TT_S36_R18", 1370)          # the child and the uniform/time index of its write at t 0.0242 s (D's log; design section 1)
 PROBE_ARM_RELEASE = STATE_RELEASE_VALUES[0]           # "s34": rev. 1a item 1 requires exactly this
 PROBE_ARM_TEAR_VALUE = 0.5                            # the solver's own fringe/bulk split (.C L4455); the one admissible value (design section 2)
@@ -2075,6 +2098,8 @@ def restart_kind_refusal(child: dict, series: dict, src: dict) -> None:
         return          # its key and its roles are fixed_dt_refusal's / adaptive_dt_refusal's (rt1_refusal calls it first, on every child); the diff against the source is restart_probe_refusal's, with only the kind's key freed
     if kind == PROBE_ARM_KIND:
         return probe_arm_refusal(child, series, src)      # the diff against the source is restart_probe_refusal's, with only the kind's keys freed
+    if kind == S46_ARM_KIND:
+        return s46_arm_refusal(child, series, src)        # likewise
     lower = []
     for key in RESTART_KINDS[kind]["keys"]:
         mine, theirs = _effective_step_key(child, series, key), _effective_step_key(src, series, key)
@@ -2090,6 +2115,85 @@ def restart_kind_refusal(child: dict, series: dict, src: dict) -> None:
             lower.append(key)
     if not lower:
         raise ValueError(f"{cid}: restart_kind {kind} names no step key below its source's (max_co, max_delta_t_s, be_accuracy_epsilon): the kind would be silently inert")
+
+
+def s46_arm_refusal(child: dict, series: dict, src: dict) -> None:
+    """The s46_arm kind (S46 stage 1 Gate 3, design section 5 and section 9 G10): a restart of W86_M22's write 1034 that names its arm (s46_arm B0 B B2 A C) and carries exactly that arm's row of S46_ARM_ROWS:
+    the law, the packing stiffness kappa (the ONLY coefficient that may differ from the source's: E1 E2 D1 D2 and the tension three are equal, so G and every other coefficient is the same state's), the
+    number of steps and the fixed step (B0 keeps the ORIGINAL adaptive controlDict: no fixed_delta_t_s). Every arm carries the Gate 3 cell-set file. The diff against the source in every other key is restart_probe_refusal's."""
+    cid = child["child_id"]
+    if (child["restart_source_child"], child["restart_source_index"]) != S46_ARM_SOURCE:
+        raise ValueError(f"{cid}: an s46_arm child restarts {S46_ARM_SOURCE[0]}'s write at uniform/time index {S46_ARM_SOURCE[1]} (t 0.0242 s, run 20261202-215401); got {child['restart_source_child']!r} / {child['restart_source_index']!r}")
+    if child.get(STATE_RELEASE_KEY) != S46_ARM_RELEASE:
+        raise ValueError(f"{cid}: an s46_arm child must declare {STATE_RELEASE_KEY} {S46_ARM_RELEASE!r} (the source's log carries the S34 markers; restart_driver.py then requires them), got {child.get(STATE_RELEASE_KEY)!r}")
+    arm = child.get(S46_ARM_KEY)
+    if arm not in S46_ARM_ROWS:
+        raise ValueError(f"{cid}: {S46_ARM_KEY} {arm!r} must be one of {sorted(S46_ARM_ROWS)} (the arms of Gate 3)")
+    law, kappa, steps, dt = S46_ARM_ROWS[arm]
+    if child.get("skeleton_law") != law:
+        raise ValueError(f"{cid}: arm {arm} runs skeleton_law {law!r} (design section 5 Gate 3); got {child.get('skeleton_law')!r}")
+    c, cs = child.get("skeleton_law_coeffs"), src.get("skeleton_law_coeffs")
+    if not isinstance(c, dict) or not isinstance(cs, dict) or sorted(c) != sorted(cs):
+        raise ValueError(f"{cid}: skeleton_law_coeffs must hold the source's keys {sorted(cs or {})}; got {sorted(c) if isinstance(c, dict) else c!r}")
+    other = sorted(k for k in c if k != "kappa" and c[k] != cs[k])
+    if other:
+        raise ValueError(f"{cid}: skeleton_law_coeffs differs from {src['child_id']}'s in {other}: only kappa (the packing stiffness) may differ in Gate 3; G = E1/2 and every other coefficient are the state's")
+    if c.get("kappa") != kappa:
+        raise ValueError(f"{cid}: arm {arm} has skeleton_law_coeffs.kappa {kappa!r} (the source's 0.98 for B0 B B2; {S46_KAPPA_ARM} for A and C); got {c.get('kappa')!r}")
+    if child.get("restart_probe_steps") != steps:
+        raise ValueError(f"{cid}: arm {arm} runs restart_probe_steps {steps} (design section 5 Gate 3); got {child.get('restart_probe_steps')!r}")
+    if dt is None:
+        if FIXED_DT_KEY in child:
+            raise ValueError(f"{cid}: arm {arm} keeps the ORIGINAL adaptive controlDict (information only, design section 5 Gate 3 arm B0): {FIXED_DT_KEY} would fix its step")
+    elif child.get(FIXED_DT_KEY) != dt:
+        raise ValueError(f"{cid}: arm {arm} runs a fixed step {dt!r} s (48 us, design section 5 Gate 3); got {FIXED_DT_KEY} {child.get(FIXED_DT_KEY)!r}")
+    if child.get(S46_PROBE_KEY) != S46_PROBE_FILE:
+        raise ValueError(f"{cid}: every Gate 3 arm carries {S46_PROBE_KEY} {S46_PROBE_FILE!r} (the frozen 161-cell list, shipped as a case file); got {child.get(S46_PROBE_KEY)!r}")
+    if child.get("movie_extra_fields") != src.get("movie_extra_fields"):
+        raise ValueError(f"{cid}: movie_extra_fields {child.get('movie_extra_fields')!r} must equal its source's {src.get('movie_extra_fields')!r}: a restart's movie set is its source's (restart_driver.py declares no movie difference for s46_arm)")
+    if "end_time_s" not in child or child.get("stop_after_step") is None:
+        raise ValueError(f"{cid}: an s46_arm child names its own end_time_s and stop_after_step (the run control of its launch)")
+
+
+def s46_write_probe(case: Path, props: Path, child: dict, series: dict) -> None:
+    """The Gate 3 cell-set list as a case file, only for a child that names cell_set_probe_file: the main case's constant/s46Gate3Cells.txt (its header `# nCells N` must be THIS series' mesh count, which the solver
+    refuses otherwise) is copied into the child's constant/, and phaseClotProperties gets `cellSetProbeFile "constant/s46Gate3Cells.txt";` (quoted: a bare word may not hold a slash), resolved by the solver against the case directory."""
+    if S46_PROBE_KEY not in child:
+        return
+    src = CASE / "constant" / S46_PROBE_SOURCE
+    if not src.is_file():
+        raise ValueError(f"{child['child_id']}: {S46_PROBE_KEY} needs {src} (the frozen Gate 3 list); it is absent")
+    want = series["y_gate"]["mesh"]["counts"]["nCells"]
+    heads = re.findall(r"(?m)^#\s*nCells\s+(\d+)\s*$", src.read_text())
+    if heads != [str(want)]:
+        raise ValueError(f"{child['child_id']}: {src.name} holds the header(s) `# nCells` {heads!r}, the series' mesh has {want} cells: the solver refuses a list for another mesh")
+    bad = [ln for ln in src.read_text().splitlines() if ln.strip() and not ln.lstrip().startswith("#") and not (ln.split()[0].isdigit() and int(ln.split()[0]) < want)]
+    if bad:
+        raise ValueError(f"{child['child_id']}: {src.name} lists {len(bad)} cell(s) out of range [0, {want}) (first: {bad[0].strip()!r}): the solver refuses an index outside the mesh")
+    shutil.copyfile(src, case / "constant" / S46_PROBE_SOURCE)
+    add_or_replace_entry(props, "cellSetProbeFile", f'"{child[S46_PROBE_KEY]}"')
+
+
+def s46_probe_readback(case: Path, props: Path, child: dict) -> None:
+    """On the WRITTEN dictionary and tree: cellSetProbeFile appears exactly once with the child's path when it names the key, and not at all otherwise; the file is in the case, byte-equal to the source list."""
+    text = re.sub(r"//[^\n]*", "", props.read_text())
+    got = re.findall(r'(?m)^\s*cellSetProbeFile\s+"([^";]*)"\s*;', text)
+    want = [child[S46_PROBE_KEY]] if S46_PROBE_KEY in child else []
+    if got != want or len(re.findall(r"\bcellSetProbeFile\b", text)) != len(want):
+        raise ValueError(f"{child['child_id']}: cellSetProbeFile written as {got!r}, expected {want!r} (S46 design section 9 G10)")
+    if want:
+        f = case / want[0]
+        if not f.is_file() or f.read_bytes() != (CASE / "constant" / S46_PROBE_SOURCE).read_bytes():
+            raise ValueError(f"{child['child_id']}: {want[0]} is absent from the case or differs from the main case's {S46_PROBE_SOURCE}")
+
+
+def s46_arm_stray_refusal(child: dict) -> None:
+    """The s46_arm keys are read only by an s46_arm child (the solver entry cellSetProbeFile, restart_driver.py's declared differences, assess_case's Gate 3 reader): anywhere else they would be silently inert."""
+    if child.get(RESTART_KIND_KEY) == S46_ARM_KIND:
+        return
+    stray = [k for k in (S46_PROBE_KEY, S46_ARM_KEY) if k in child]
+    if stray:
+        raise ValueError(f"{child['child_id']}: {', '.join(stray)} is read only by a restart_kind {S46_ARM_KIND} child (the Gate 3 arms of S46); here it would be silently inert")
 
 
 def probe_arm_refusal(child: dict, series: dict, src: dict) -> None:
@@ -2133,7 +2237,7 @@ def movie_extra_list_refusal(child: dict, series: dict) -> None:
 def movie_extra_refusal(child: dict, series: dict) -> None:
     """S44 (BATCH 103, W86_FS: thetaNetRef in every movie frame, OI-158): movie_extra_fields on a child that is not a probe_arm child (that kind's own rules are probe_arm_refusal's). It is read by y_wide_function_objects
     for a COLD-START child of a wide series only: a restart child's movie set is its source's (restart_driver.py declares the probe_arm difference and no other), so a restart or continuation naming it is refused."""
-    if "movie_extra_fields" not in child or child.get(RESTART_KIND_KEY) == PROBE_ARM_KIND or CLOCK_STOP_KEY in child:      # a clock-stop continuation names it EQUAL to its source's: continuation_refusal holds that
+    if "movie_extra_fields" not in child or child.get(RESTART_KIND_KEY) in (PROBE_ARM_KIND, S46_ARM_KIND) or CLOCK_STOP_KEY in child:      # a clock-stop continuation names it EQUAL to its source's: continuation_refusal holds that
         return
     cid = child["child_id"]
     if child["series"] not in Y_WIDE_SERIES:
@@ -2181,9 +2285,10 @@ def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
     if CLOCK_STOP_KEY in child and child.get(RESTART_KIND_KEY) != CONTINUATION_KIND:
         raise ValueError(f"{child['child_id']}: {CLOCK_STOP_KEY} is read only by a restart_kind {CONTINUATION_KIND} child (restart_driver.py: it restarts the source's clock-stop write); here it would be silently inert")
     movie_extra_refusal(child, series)
+    s46_arm_stray_refusal(child)
     if REPEATS_KEY in child and not is_fixed_dt_reader(child):
         raise ValueError(f"{child['child_id']}: {REPEATS_KEY} is read only by a fixed_dt reading child (fixed_dt_refusal's twin rule and the scorer's pinned reference); here it would be silently inert")
-    if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) not in ("fixed_dt", "adaptive_dt", PROBE_ARM_KIND):
+    if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) not in ("fixed_dt", "adaptive_dt", PROBE_ARM_KIND, S46_ARM_KIND):
         raise ValueError(f"{child['child_id']}: {STATE_RELEASE_KEY} is read only by a fixed_dt or adaptive_dt child that restarts from a fixed_dt warm-up's write, or by a probe_arm child (restart_driver.py s34_state_refusal); here it would be silently inert")
     if child.get(RESTART_KIND_KEY) == CONTINUATION_KIND:
         return continuation_refusal(child, series, by_id)
@@ -2201,7 +2306,7 @@ def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
     src_id, idx, steps, stop = child["restart_source_child"], child["restart_source_index"], child["restart_probe_steps"], child.get("stop_after_step")
     if not all(_plain_int(v) and v >= 1 for v in (idx, steps)) or not _plain_int(stop):
         raise ValueError(f"{cid}: restart_source_index {idx!r}, restart_probe_steps {steps!r} and stop_after_step {stop!r} must be integers >= 1")
-    if steps < RESTART_PROBE_MIN_STEPS:
+    if steps < RESTART_PROBE_MIN_STEPS and child.get(RESTART_KIND_KEY) != S46_ARM_KIND:      # s46_arm: B0's 10 steps (s46_arm_refusal holds the row)
         raise ValueError(f"{cid}: restart_probe_steps {steps} is below {RESTART_PROBE_MIN_STEPS}: the pass rule (R5') compares steps 2-10 with steps 41-50")
     if stop != idx + steps:
         raise ValueError(f"{cid}: stop_after_step {stop} is not restart_source_index {idx} + restart_probe_steps {steps} = {idx + steps}: the watcher counts the ABSOLUTE step index "
@@ -2502,7 +2607,7 @@ def fixed_dt_controldict_apply(control: Path, child_id: str, child: dict) -> Non
     """restart_kind fixed_dt: `adjustTimeStep no; deltaT <fixed_delta_t_s>;` in system/controlDict (no solver change: foamRun reads adjustTimeStep once and, with it off, never calls setDeltaT), written AFTER the
     series' adaptive-dt block and READ BACK from the file: exactly one top-level adjustTimeStep, and it is `no`; exactly one top-level deltaT, equal to the key's own string (str(float)). Anything else is
     refused (`adjustTimeStep yes` would silently run the free step and the probe would test nothing). A child without the kind: untouched."""
-    if child.get(RESTART_KIND_KEY) != "fixed_dt":
+    if child.get(RESTART_KIND_KEY) != "fixed_dt" and not (child.get(RESTART_KIND_KEY) == S46_ARM_KIND and FIXED_DT_KEY in child):      # s46_arm B B2 A C: the fixed 48 us step; B0 keeps the adaptive one (adaptive_dt_controldict_check does not apply to it: its dictionary IS the source's)
         return
     want = str(float(child[FIXED_DT_KEY]))
     replace_entry(control, "adjustTimeStep", "no")
@@ -4585,7 +4690,8 @@ def y_mm_child_refusal(child: dict, series: dict) -> None:
     d = y_mm_derived(series)
     dm = y_mm_child_material(child, series, d)      # the child's own stiffness: the series' unless it names G0_phys_pa (refused first on a gate)
     own = "the child's own G0_phys_pa" if "G0_phys_pa" in child else "the series' derivation (a child that wants another stiffness names G0_phys_pa)"
-    if child.get("skeleton_law") != S25_LT:
+    arm46 = child.get(RESTART_KIND_KEY) == S46_ARM_KIND      # a Gate 3 arm names its own law and kappa (s46_arm_refusal holds the row against the source's)
+    if child.get("skeleton_law") != S25_LT and not (arm46 and child.get("skeleton_law") == S25_FN):
         raise ValueError(f"{cid}: skeleton_law {child.get('skeleton_law')!r} must be {S25_LT} (the LT law of source 128, design section 2)")
     for ck, dk in Y_MM_MATERIAL_MAP:
         _y_mm_close(child.get(ck), d[dk], f"{cid}: {ck}")
@@ -4596,7 +4702,7 @@ def y_mm_child_refusal(child: dict, series: dict) -> None:
     _y_mm_close(c.get("E1_pa"), dm["E1_sim_pa"], f"{cid}: skeleton_law_coeffs.E1_pa ({own})")
     _y_mm_close(c.get("E2_pa"), dm["E2_sim_pa"], f"{cid}: skeleton_law_coeffs.E2_pa ({own})")
     _y_mm_close(0.5 * c["E1_pa"], dm["G0_sim_pa"], f"{cid}: G = E1/2 (the solver refuses any other G; {own})")
-    for k in ("D1", "D2", "kappa"):
+    for k in ("D1", "D2") if arm46 else ("D1", "D2", "kappa"):      # an s46_arm child's kappa is its arm's (0.98 or 0.33: s46_arm_refusal)
         _y_mm_close(c.get(k), Y_MM_DIMENSIONLESS[k], f"{cid}: skeleton_law_coeffs.{k}")
     if all(ck in c for ck, _dk in S42_LT_TENSION):
         _y_mm_close(c["E2t_pa"], Y_MM_TENSION["e2t"] * dm["G0_sim_pa"], f"{cid}: skeleton_law_coeffs.E2t_pa (S42: {Y_MM_TENSION['e2t']} x G0_sim; {own})")
@@ -6634,6 +6740,9 @@ def main() -> int:
         # BATCH 96 (probe_arm): tearIndicatorMin 0.5, only for a child that names tear_indicator_min, then read back.
         probe_arm_write_tear(props, child)
         probe_arm_tear_readback(props, child)
+        # S46 Gate 3: cellSetProbeFile and its list, only for a child that names cell_set_probe_file, then read back.
+        s46_write_probe(case, props, child, series)
+        s46_probe_readback(case, props, child)
         s25_5a_write(case, props, child, series)
         s25_5a_readback(case, props, child, series)
         # OI-76 (S25 section 12.8): the series' plasma into physicalProperties as well, then both files read back.
@@ -7417,11 +7526,13 @@ def main() -> int:
                 json.dumps(_sd, indent=1) + "\n")
             spec["seed_theta_peak"] = _sd
         # S25 B76-RT: what Allrun, restart_driver.py and step_stop_watcher.py read from child.json (only a child that names them).
-        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY, CLOCK_STOP_KEY) + PROBE_ARM_ONLY_KEYS + ("movie_extra_fields",):       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
+        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY, CLOCK_STOP_KEY) + PROBE_ARM_ONLY_KEYS + (S46_PROBE_KEY, S46_ARM_KEY) + ("movie_extra_fields",):       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
             if _k in child:
                 spec[_k] = child[_k]
         if child.get(RESTART_KIND_KEY) == PROBE_ARM_KIND and child.get("tau_v_s") != spec_by_id[child["restart_source_child"]].get("tau_v_s"):
             spec["tau_v_s"] = child["tau_v_s"]      # probe_arm: the declaration that restart_driver.py reads to let networkViscosityTau differ (only the arm whose tau_v_s differs from the source's)
+        if child.get(RESTART_KIND_KEY) == S46_ARM_KIND:
+            spec["skeleton_law"], spec["skeleton_law_coeffs"] = child["skeleton_law"], json.loads(json.dumps(child["skeleton_law_coeffs"]))      # s46_arm: the declarations restart_driver.py's _mask_s46_arm ties the dictionary differences to
         s26_check_json(spec, child)
         if ext is not None:
             spec["y_gate"] = json.loads(json.dumps(ext))
