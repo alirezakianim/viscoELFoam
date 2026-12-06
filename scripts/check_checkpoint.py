@@ -643,7 +643,7 @@ def notebook_refusals():
     plan = fn["launch_plan"]
     args = (names["BATCHES"], names["LAUNCHES"], names["REFERENCE_LIBRARY_BY_BATCH"], names["REFERENCE_LIBRARY_BY_LAUNCH"], 1)
     one_core = {"batches": names["ONE_CORE_BATCHES"], "threads": names["ONE_CORE_MKL_THREADS"]}
-    seeded = [(b, l[0]) for b, l in fn["SEED_LAUNCHES"].items() if l]      # none live since BATCH 105 was retired (2026-12-05)
+    seeded = [(b, l) for b, ls in fn["SEED_LAUNCHES"].items() for l in ls if l in names["LAUNCHES"].get(b, ())]      # every live seeded launch, not the first of each batch
     probes = [(b, l) for b, ls in fn["PROBE_LAUNCHES"].items() for l in ls]
     res = "/content/drive/MyDrive/OpenFOAM_Blood/runs/20261203-080956-am2020-main-case/checkpoint"
     kw = dict(say=lambda _l: None, one_core=one_core)
@@ -652,9 +652,8 @@ def notebook_refusals():
     assert live <= set(probes) | set(seeded) | {(93, 1)}, f"live launches with no RESUME_FROM case here: {sorted(live - set(probes) - set(seeded) - {(93, 1)})}"
     rows = [(f"probe launch {b}/{l}", (lambda b=b, l=l: plan(b, l, *args, resume_from=res, **kw)), "PROBE") for b, l in probes if (b, l) in live]
     rows.append(("BATCH 93", lambda: plan(93, 1, *args, resume_from=res, **kw), "RESUME_FROM must be empty"))
-    if seeded:
-        seeded_batch, seeded_launch = seeded[0]
-        rows.append(("RESTART_FROM", lambda: plan(seeded_batch, seeded_launch, *args, restart_from="/x/case-after-run-a.tar.gz", resume_from=res, **kw), "RESUME_FROM and RESTART_FROM"))
+    for seeded_batch, seeded_launch in seeded:
+        rows.append((f"RESTART_FROM {seeded_batch}/{seeded_launch}", lambda b=seeded_batch, l=seeded_launch: plan(b, l, *args, restart_from="/x/case-after-run-a.tar.gz", resume_from=res, **kw), "RESUME_FROM and RESTART_FROM"))
     refusals = {}
     for label, call, word in rows:
         try:
@@ -664,10 +663,10 @@ def notebook_refusals():
             refusals[label] = True
         else:
             raise AssertionError(f"RESUME_FROM was accepted with {label}")
-    if seeded:
+    for seeded_batch, seeded_launch in seeded:
         got = plan(seeded_batch, seeded_launch, *args, resume_from=res, seed_from="", **kw)
         got2 = plan(seeded_batch, seeded_launch, *args, resume_from=res, seed_from="/c/20261112-121136-am2020-main-case/case-after-run-G.tar.gz", **kw)
-        assert got["only"] == got2["only"]
+        assert got["only"] == got2["only"], (seeded_batch, seeded_launch)
     lines = [ln for ln in cell.splitlines() if ln.startswith("runner_args = runner_args + _plan") or ln.startswith("SEED_FROM = '' if RESUME_FROM")]
     assert len(lines) == 2, lines
     ns = {"_plan": {"runner_args": ["--mkl-threads", "1"]}, "RESTART_FROM": "", "RESUME_FROM": res, "SEED_FROM": "/seed.tar.gz", "CHECKPOINT_MINUTES": 30, "runner_args": []}
@@ -678,7 +677,7 @@ def notebook_refusals():
     for ln in lines if lines[0].startswith("SEED_FROM") else lines[::-1]:
         exec(ln, ns)
     assert ns["runner_args"][-4:] == ["--seed-from", "/seed.tar.gz", "--checkpoint-minutes", "30"] and "--restart-from" not in ns["runner_args"], ns["runner_args"]
-    acc = f"accepted on seeded {seeded_batch}/{seeded_launch} with and without SEED_FROM" if seeded else "no seeded launch is live, so no live launch accepts it"
+    acc = f"accepted on every live seeded launch {sorted(seeded)} with and without SEED_FROM" if seeded else "no seeded launch is live, so no live launch accepts it"
     return f"refused on {', '.join(sorted(refusals))}; {acc}; argv has --restart-from <RESUME_FROM> and no --seed-from"
 
 
@@ -715,10 +714,12 @@ def build_key():
 
 @case("--checkpoint-minutes: parsed (30 default, 0 off), negative refused; run_children_and_archive starts the threads only when given a store, and ends them")
 def runner_wiring():
+    # the unfiltered selection runs every active child, so it must pass each reference library those children name (S48_A0, S48_B0P: s47)
+    libs = NS["reference_libraries_needed"]("", nbsel.CONTROLS)
+    lib_flags = [x for n in sorted(libs) for x in ("--" + NS["REFERENCE_LIBRARIES"][n][4].replace("_", "-"), "/content/openfoam-blood-ref/user-applications/phaseClotAxisymmetricFluid")]
     for argv, ok in (([], True), (["--checkpoint-minutes", "0"], True), (["--checkpoint-minutes", "30"], True), (["--checkpoint-minutes", "-1"], False), (["--checkpoint-minutes", "x"], False)):
         try:
-            # no --only: no active child names a reference library (BATCH 107's S47_G0, GA, GC are retired), so the unfiltered selection needs no library flag
-            got = nbsel.runner_accepts(["python3", "run_main_case_colab.py"] + argv)
+            got = nbsel.runner_accepts(["python3", "run_main_case_colab.py"] + lib_flags + argv)
             assert ok and got.checkpoint_minutes == (float(argv[1]) if argv else 30.0), argv
         except nbsel.LaunchError:
             assert not ok, argv

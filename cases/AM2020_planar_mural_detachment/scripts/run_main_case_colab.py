@@ -1301,6 +1301,9 @@ REFERENCE_LIBRARIES = {
             "S46REF_COMPILE_FAILED", "s46_solver"),
     "s45": ("PHASE_CLOT_S45_LIBBIN", "s45_libbin", "S45 reference (release-e8ed9d27)",
             "S45REF_COMPILE_FAILED", "s45_solver"),
+    # S46 stage 2 cost gate (BATCH 109 launch 1; design 2026-12-06-S46-stage2-fibre-network-production.md section 10.1): the S47 release 34e5121e (tag digest-798b49327095) runs beside the stage-2 build in ONE session (arms S48_A0 and S48_B0P).
+    "s47": ("PHASE_CLOT_S47_LIBBIN", "s47_libbin", "S47 reference (release-34e5121e)",
+            "S47REF_COMPILE_FAILED", "s47_solver"),
 }
 P2PRIME_LIB = "libphaseClotAxisymmetricFluid.so"   # the library file, the same for every reference
 
@@ -1627,6 +1630,13 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--s47-solver", default="",
+        help=(
+            "S46 stage 2 cost gate (BATCH 109 launch 1) only: the clone of release 34e5121e's (tag digest-798b49327095) user-applications/phaseClotAxisymmetricFluid directory, built into a separate FOAM_USER_LIBBIN "
+            "(s47_libbin) for the children that name solver_library s47 (S48_A0, S48_B0P). Empty (the default) builds nothing."
+        ),
+    )
+    parser.add_argument(
         "--min-physical-cores", type=_non_negative_int, default=0,
         help=(
             "S47 cores test (BATCH 108): refuse the launch, before any build, when the runtime reports fewer physical cores than this (a cores arm on one core measures nothing). "
@@ -1815,7 +1825,7 @@ def main() -> int:
         # Reference libraries (S22 arm A0: p2prime; S23 arm (1'): s22), only when the notebook
         # passes the clone. Each selected child's solver_library must have been passed, and no
         # library is built for nothing; both are refused here, before the first build.
-        reference_args = {"p2prime": args.p2prime_solver, "s22": args.s22_solver, "baseline": args.baseline_solver, "s26": args.s26_solver, "s36": args.s36_solver, "s37": args.s37_solver, "s46": args.s46_solver, "s45": args.s45_solver}
+        reference_args = {"p2prime": args.p2prime_solver, "s22": args.s22_solver, "baseline": args.baseline_solver, "s26": args.s26_solver, "s36": args.s36_solver, "s37": args.s37_solver, "s46": args.s46_solver, "s45": args.s45_solver, "s47": args.s47_solver}
         check_reference_libraries(
             reference_libraries_needed(
                 series_filter, PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment"
@@ -1832,7 +1842,7 @@ def main() -> int:
             except RuntimeError:
                 result["verdict"] = REFERENCE_LIBRARIES[_name][3]
                 raise
-            result[{"p2prime": "p2prime", "s22": "s22_reference", "baseline": "baseline_reference", "s26": "s26_reference", "s36": "s36_reference", "s37": "s37_reference", "s46": "s46_reference", "s45": "s45_reference"}[_name]] = references[_name]
+            result[{"p2prime": "p2prime", "s22": "s22_reference", "baseline": "baseline_reference", "s26": "s26_reference", "s36": "s36_reference", "s37": "s37_reference", "s46": "s46_reference", "s45": "s45_reference", "s47": "s47_reference"}[_name]] = references[_name]
         p2prime = references.get("p2prime")
 
         ignore = shutil.ignore_patterns(
@@ -1874,6 +1884,7 @@ def main() -> int:
             "s37_reference": references.get("s37"),
             "s46_reference": references.get("s46"),
             "s45_reference": references.get("s45"),
+            "s47_reference": references.get("s47"),
         }
         (artifact / "environment.json").write_text(
             json.dumps(environment, indent=2) + "\n"

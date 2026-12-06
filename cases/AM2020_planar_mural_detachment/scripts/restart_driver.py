@@ -353,7 +353,10 @@ RESTART_KINDS = {"step_halved": {"system/controlDict": ("maxCo", "maxDeltaT"), "
                  "s46_arm": {"system/controlDict": ("adjustTimeStep", "deltaT")},
                  # s47_arm (S47 digit gate and cores test, design research/designs/2026-12-05-S47-step-cost-savings-and-benchmark.md sections 5 and 6): a sibling of s46_arm for the ten S47 arms. Every arm runs the fixed 48 us step
                  # (adjustTimeStep, deltaT), and differs further only in the DECLARED entries of _mask_s47_arm (S47_ARM_DECLARED), each tied to a key of child.json.
-                 "s47_arm": {"system/controlDict": ("adjustTimeStep", "deltaT")}}
+                 "s47_arm": {"system/controlDict": ("adjustTimeStep", "deltaT")},
+                 # s48_arm (S46 stage 2 cost gate, BATCH 109 launch 1, design research/designs/2026-12-06-S46-stage2-fibre-network-production.md section 10.1): a sibling of s47_arm for the five arms B1 AP B2 A0 B0P. Every arm runs the fixed 48 us step
+                 # (adjustTimeStep, deltaT) and differs further only in the DECLARED entries of _mask_s47_arm (which includes _mask_s46_arm's law and kappa): the phase passes, the law, kappa and networkPressureCoeff; none carries a cell-set file.
+                 "s48_arm": {"system/controlDict": ("adjustTimeStep", "deltaT")}}
 S46_ARM_DECLARED = ("cellSetProbeFile", "skeletonLaw", "networkPressureCoeff", "skeletonLawCoeffs/kappa")
 S47_ARM_DECLARED = ("cellSetProbeFile", "nPhaseCorrectors", "blockSolverThreads")
 PROBE_ARM_DECLARED = ("functions/movieSet0/objects", "networkViscosityTau", "tearIndicatorMin")
@@ -633,6 +636,13 @@ def _mask_s47_arm(rel: str, ta: str, tb: str, probe: dict) -> tuple[str, str, di
         if float(ea[2]) != float(eb[2]):
             seen["nPhaseCorrectors"] = (ea[2], eb[2])
             ta, tb = _free_value(ta, ea[0], ea[1]), _free_value(tb, eb[0], eb[1])
+    want_tear = probe.get("tear_stretch_measure")      # S48_AT (S46 stage 2 design 4.3): the case alone holds `tearStretchMeasure total;`, the source none
+    ma, mb = _top_level_entry(ta, "tearStretchMeasure"), _top_level_entry(tb, "tearStretchMeasure")
+    if want_tear is not None:
+        if ma is None or mb is not None or ma[2] != want_tear:
+            raise RestartError(3, f"{rel}: child.json tear_stretch_measure {want_tear!r} needs exactly one `tearStretchMeasure {want_tear};` in the restarted case and none in the source's (case {None if ma is None else ma[2]}, source {None if mb is None else mb[2]})")
+        seen["tearStretchMeasure"] = (ma[2], "<absent>")
+        ta = _drop_line(ta, ma)
     threads = (probe.get("s22") or {}).get("block_solver_threads")
     ca, cb = _top_level_entry(ta, "blockSolverThreads"), _top_level_entry(tb, "blockSolverThreads")
     if threads is not None:
@@ -714,7 +724,7 @@ def mask_declared(rel: str, ta: str, tb: str, kind: str, reading: bool = False, 
     if kind == "s46_arm":
         ta, tb, more = _mask_s46_arm(rel, ta, tb, probe or {})
         seen.update(more)
-    if kind == "s47_arm":
+    if kind in ("s47_arm", "s48_arm"):
         ta, tb, more = _mask_s47_arm(rel, ta, tb, probe or {})
         seen.update(more)
     if kind == "continuation" and rel == "system/controlDict":
@@ -940,7 +950,7 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
             fixed_dt = _spec.get("fixed_delta_t_s")
             reading_child = _spec.get("write_every_step") is True
             declared_release = _spec.get(STATE_RELEASE_KEY)
-            probe = _spec if kind in ("probe_arm", "s46_arm", "s47_arm") else None      # the declarations _mask_probe_arm ties the dictionary differences to
+            probe = _spec if kind in ("probe_arm", "s46_arm", "s47_arm", "s48_arm") else None      # the declarations _mask_probe_arm ties the dictionary differences to
             clock_stop = _spec.get(CLOCK_STOP_KEY)
             start_time = (_spec.get("write_plan") or {}).get("start_time_s")
         except (OSError, ValueError, AttributeError) as error:
@@ -955,8 +965,8 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     if kind is not None and (kind not in RESTART_KINDS or src == case or (type(want_index) is not int and kind != "continuation")):
         raise RestartError(4, f"{spec_path} restart_kind {kind!r}: it must be one of {sorted(RESTART_KINDS)} and names a restart probe of ANOTHER session's write (restart_source_index); "
                               f"in place, or without the index, the kind would be silently inert")
-    if kind == "fixed_dt" or (kind in ("s46_arm", "s47_arm") and fixed_dt is not None):
-        fixed_dt_declaration(control, fixed_dt)      # s46_arm B B2 A C and every s47_arm: the fixed 48 us step
+    if kind == "fixed_dt" or (kind in ("s46_arm", "s47_arm", "s48_arm") and fixed_dt is not None):
+        fixed_dt_declaration(control, fixed_dt)      # s46_arm B B2 A C and every s47_arm and s48_arm: the fixed 48 us step
     if kind == "s46_arm" and fixed_dt is None:
         adaptive_dt_declaration(control)             # s46_arm B0: the ORIGINAL adaptive controlDict (the case must say adjustTimeStep yes)
     if kind == "adaptive_dt":
@@ -1000,7 +1010,7 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
         # "the kind would be silently inert": at least one masked key must differ. A fixed_dt READER at the warm-up's own dt (FD_8, 5e-8 = FD_W's) differs from it in the WRITE keys only (writeControl,
         # writeInterval, purgeWrite), not in deltaT: the check is passed by the schedule keys, and it still fails for a reader whose child.json lost write_every_step (then nothing is masked, exit 3).
         if kind is not None and not clock_stop and not any(any(a != b for a, b in v.values()) for v in declared.values()):      # a clock-stop continuation finishes its source's own horizon: it declares no run-control difference, its declaration is the chosen write (clock_stop_refusal)
-            raise RestartError(3, f"restart_kind {kind}: none of {sorted([k for v in RESTART_KINDS[kind].values() for k in v] + (list(PROBE_ARM_DECLARED) if kind == 'probe_arm' else list(S46_ARM_DECLARED) if kind == 's46_arm' else list(S47_ARM_DECLARED) if kind == 's47_arm' else []))} differs from the source's: the kind would be silently inert")
+            raise RestartError(3, f"restart_kind {kind}: none of {sorted([k for v in RESTART_KINDS[kind].values() for k in v] + (list(PROBE_ARM_DECLARED) if kind == 'probe_arm' else list(S46_ARM_DECLARED) if kind == 's46_arm' else list(S47_ARM_DECLARED) if kind in ('s47_arm', 's48_arm') else []))} differs from the source's: the kind would be silently inert")
         if differing and not accept_differences:
             raise RestartError(3, f"the regenerated case differs from the session that wrote {chosen.name} in "
                                   f"{', '.join(differing)}; a restart under other dictionaries is another experiment")

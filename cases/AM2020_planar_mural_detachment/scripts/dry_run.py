@@ -431,15 +431,40 @@ def s23_generator_negatives(only: str | None = None) -> None:
     series_generator_negatives(S23_REFUSALS, "S23", only)
 
 
-def s47_arm_children_checks(only: str | None = None) -> None:
-    """S47 (design research/designs/2026-12-05-S47-step-cost-savings-and-benchmark.md sections 5 and 6): the four arms of BATCH 108 construct in a temp copy (no new build_case site: scripts/check_s47_arm_children.py generates
-    through create_cases.py), restart_driver accepts exactly their declared differences, and each refusal of the rows is seen to fire (AB1 at 2 passes, a thread count that is not its arm's, a dump key off AB0, ...), each
-    run on its own. The six digit-gate arms of BATCH 107 (S47_G0 .. GX) and their negatives retired with them; the S46 arms' negatives retired with the six S46 children."""
-    script = Path(__file__).resolve().parents[3] / "scripts" / "check_s47_arm_children.py"
-    done = subprocess.run([sys.executable, "-I", "-B", str(script)], capture_output=True, text=True)
-    lines = [l for l in done.stdout.splitlines() if l.startswith(("PASS", "FAIL"))]
-    assert done.returncode == 0 and lines and not any(l.startswith("FAIL") for l in lines), f"check_s47_arm_children.py exit {done.returncode}: " + "\n".join(l for l in done.stdout.splitlines() if l.startswith("FAIL")) + done.stderr[-600:]
-    print(f"   {len(lines)} S47 arm checks passed (constructed, restarted, {sum('NEGATIVE' in l for l in lines)} negatives refused)")
+def s48_tear_total_refusals(only: str | None = None) -> None:
+    """S46 stage 2 (design 2026-12-06-S46-stage2-fibre-network-production.md 4.3, decision D6): every refusal of the `tear_stretch_measure` key, each seen on its own child (a mutated copy of the live controls, the generator run on that child) and refused with its own words:
+    an unknown word, `total` missing on AT and on G4S and G4P, `total` present on A' (AP) and on a today's-law arm (B1: the solver's own refusal, repeated here) and on G4C, and `total` on an older release's library. The pristine AT and G4S must generate (a negative that always
+    fails proves nothing). Run alone:  python3 -B -c "import dry_run; dry_run.s48_tear_total_refusals('missing')". The whole set of cards, the be write times of rule 4.10 and the restarts are scripts/check_s48_arm_children.py's (the build runs it)."""
+    sc = _Scratch("s48tear")
+    try:
+        key = "tear_stretch_measure"
+        gate = "a cold-start child of skeleton_law fibreNetwork is the Gate 4 card (design 10.2)"
+        rows = (
+            ("an unknown word on AT", lambda c: _child(c, "S48_AT").__setitem__(key, "Total"), ["S48_AT"], "must be one of isochoric, total"),
+            ("total missing on AT", lambda c: _child(c, "S48_AT").pop(key), ["S48_AT"], "is carried by arm AT alone"),
+            ("total missing on G4S", lambda c: _child(c, "S48_G4S").pop(key), ["S48_G4S"], gate),
+            ("total missing on G4P", lambda c: _child(c, "S48_G4P").pop(key), ["S48_G4P"], gate),
+            ("an unknown word on G4S", lambda c: _child(c, "S48_G4S").__setitem__(key, "both"), ["S48_G4S"], gate),
+            ("total present on A' (AP)", lambda c: _child(c, "S48_AP").__setitem__(key, "total"), ["S48_AP"], "is carried by arm AT alone"),
+            ("total under today's law (B1)", lambda c: _child(c, "S48_B1").__setitem__(key, "total"), ["S48_B1"], "tearStretchMeasure total requires skeletonLaw fibreNetwork"),
+            ("total on G4C (today's-law control)", lambda c: _child(c, "S48_G4C").__setitem__(key, "total"), ["S48_G4C"], "differs from its gate"),
+            ("total on an older release's library (AT, solver_library s47)", lambda c: _child(c, "S48_AT").__setitem__("solver_library", "s47"), ["S48_AT"], "that release predates the key"),
+        )
+        for label, mutate, filt, want in rows:
+            if only is None or only in label:
+                sc.refuse(label, mutate, filt, want, "s48 tear")
+        assert sc.refused > 0, f"no row matches {only!r}"
+        for cid in ("S48_AT", "S48_G4S"):
+            runs = sc.generate([cid])
+            text = (runs / cid / "constant" / "phaseClotProperties").read_text()
+            assert re.search(r"(?m)^tearStretchMeasure\s+total;", text), f"{cid}: the pristine child's phaseClotProperties carries no `tearStretchMeasure total;`"
+        print(f"   {sc.refused} tear_stretch_measure refusals seen on their own child; the pristine AT and G4S generate with `tearStretchMeasure total;`")
+    finally:
+        sc.close()
+
+
+def _child(controls: dict, cid: str) -> dict:
+    return next(c for c in controls["children"] if c["child_id"] == cid)
 
 
 def s19_generator_negatives(only: str | None = None) -> None:
@@ -1233,7 +1258,7 @@ def _s34tt_patched_section() -> None:
     rc, built, last = _s33_generate([D], patch_generator=[series_g, s25_rb, y_rb], inspect=keep)
     assert rc == 0 and built == [D] and re.search(r"(?m)^G 24\.958481611681997;", written["props"]) and "G 31.09" not in written["props"], (rc, last[:300])
     print("   s34tt patched: can fail: with both read-backs removed the same writer ACCEPTS and the written phaseClotProperties holds G 24.958481611681997 (the defect the two layers catch)")
-    keys = 'Y_MM_LT_CLOT_KEYS = frozenset({"network_critical_stretch", "network_damage_onset_stretch", "Gc_phys_j_m2", "Gc_j_m2", "G0_phys_pa", "skeleton_law_coeffs"})'
+    keys = 'Y_MM_LT_CLOT_KEYS = frozenset({"network_critical_stretch", "network_damage_onset_stretch", "Gc_phys_j_m2", "Gc_j_m2", "G0_phys_pa", "skeleton_law_coeffs", "k_phys_m2", "k0p_m2"})'
     for label, new, frag in (
             ("skeleton_law_coeffs out of the exempt keys", keys.replace(', "skeleton_law_coeffs"', ""), f"{D} differs from its gate {gate} in ['skeleton_law_coeffs']"),
             ("G0_phys_pa out of the exempt keys", keys.replace(', "G0_phys_pa"', ""), f"{D} differs from its gate {gate} in ['G0_phys_pa']"),
@@ -2468,6 +2493,15 @@ def reference_library_wiring() -> None:
     one_core = tuple(names["ONE_CORE_BATCHES"])
     defects = launch_wiring_defects(kids, records, libs, one_core)
     assert defects == [], defects
+    import copy
+    if not any(r["batch"] not in one_core for r in records):      # no multi-core batch is pending (BATCH 108 dropped 2026-12-06): the multi-core side of the rule runs on a synthetic record
+        syn = copy.deepcopy(next(r for r in records if r["batch"] in one_core))
+        syn["batch"] = max(r["batch"] for r in records) + 1
+        k = syn["argv"].index("--mkl-threads")
+        del syn["argv"][k:k + 2]
+        syn["argv"].extend(["--min-physical-cores", "2"])
+        assert launch_wiring_defects(kids, [syn], libs, one_core) == [], launch_wiring_defects(kids, [syn], libs, one_core)
+        records = records + [syn]
     assert any(r["batch"] not in one_core for r in records) and any(r["batch"] in one_core for r in records), "the pending set has no multi-core and 1-core batch both: the thread rule is held on one side only"
     for r in records:
         assert not [k for k, f in enumerate(r["argv"]) if f.endswith("-solver") and not r["argv"][k + 1].startswith("/")], r["argv"]
@@ -2905,7 +2939,7 @@ def main() -> int:
     run_direct("s19_generator_refuses_bad_keys_on_the_active_series", s19_generator_negatives)
     run_direct("s22_generator_refuses_bad_solver_keys", s22_generator_negatives)
     run_direct("s23_generator_refuses_bad_tear_ratio", s23_generator_negatives)
-    run_direct("s47_arm_children_construct_restart_and_refuse", s47_arm_children_checks)
+    run_direct("s48_tear_stretch_measure_total_refusals", s48_tear_total_refusals)      # S47 arm children (BATCH 108) retired; the S48 cards, rule 4.10 and the restarts are scripts/check_s48_arm_children.py
     run_direct("clot_override_refusals_and_the_three_gate_children", clot_override_checks)
     run_direct("ymca_series_refusals_restart_source_rule_and_stray_arm_keys", ymca_series_refusal_checks)
     run_direct("r5_interval_pin_map_is_empty_and_closed", r5_pin_checks)
@@ -3703,21 +3737,26 @@ def main() -> int:
         _sp.loader.exec_module(_cc)
         _kids = {c["child_id"]: c for c in controls_children()}
         _multi = multi_core_batches(_batches, _kids, _cc.S47_ARM_ROWS)
-        assert _multi and _multi < set(_pending) and set(one_core) & _multi == set(), (sorted(_multi), one_core, _pending)
+        assert _multi < set(_pending) and set(one_core) & _multi == set(), (sorted(_multi), one_core, _pending)
         _defects = one_core_set_defects(one_core, _pending, _multi)
         assert _defects == [], _defects
+        _real_multi = bool(_multi)
+        if not _multi:      # no multi-core batch is pending (BATCH 108 dropped 2026-12-06): the plants run on a synthetic one, so the rule can still fail both ways
+            _multi = {max(_pending) + 1}
+        _pend_t = tuple(_pending) + tuple(sorted(_multi - set(_pending)))
         for _label, _oc, _pend, _mc, _why in (
-                ("a 1-core batch (BATCH 93, held) dropped from ONE_CORE_BATCHES", tuple(b for b in one_core if b != one_core[0]), _pending, _multi, "lacks"),
-                ("the multi-core batch added to ONE_CORE_BATCHES", one_core + tuple(sorted(_multi)), _pending, _multi, "holds"),
-                ("a batch listed twice", one_core + one_core[:1], _pending, _multi, "repeats"),
-                ("the multi-core batch not recognised (its children declare no explicit 1)", one_core, _pending, set(), "lacks")):
+                ("a 1-core batch (BATCH 93, held) dropped from ONE_CORE_BATCHES", tuple(b for b in one_core if b != one_core[0]), _pend_t, _multi, "lacks"),
+                ("the multi-core batch added to ONE_CORE_BATCHES", one_core + tuple(sorted(_multi)), _pend_t, _multi, "holds"),
+                ("a batch listed twice", one_core + one_core[:1], _pend_t, _multi, "repeats"),
+                ("the multi-core batch not recognised (its children declare no explicit 1)", one_core, _pend_t, set(), "lacks")):
             _got = one_core_set_defects(_oc, _pend, _mc)
             assert any(_why in d for d in _got), f"the ONE_CORE_BATCHES rule MISSED: {_label}: {_got}"
-        _no_one = {c: dict(v) for c, v in _kids.items()}
-        for _cid in _batches[next(iter(_multi))].split():
-            _no_one[_cid].pop("block_solver_threads", None)
-            _no_one[_cid].pop("restart_kind", None)
-        assert multi_core_batches(_batches, _no_one, _cc.S47_ARM_ROWS) == set(), "a batch whose children omit block_solver_threads everywhere must not read as multi-core"
+        if _real_multi:     # needs a real multi-core batch's children
+            _no_one = {c: dict(v) for c, v in _kids.items()}
+            for _cid in _batches[next(iter(_multi))].split():
+                _no_one[_cid].pop("block_solver_threads", None)
+                _no_one[_cid].pop("restart_kind", None)
+            assert multi_core_batches(_batches, _no_one, _cc.S47_ARM_ROWS) == set(), "a batch whose children omit block_solver_threads everywhere must not read as multi-core"
         argvs = nbsel.check_one_core(cell, nbsel.CONTROLS)
         assert set(one_core) <= set(_pending) and sorted(argvs) == sorted(b for b in _pending if b in one_core), (sorted(argvs), one_core, _pending)
         filt = [lt_cold]

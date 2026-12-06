@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""S47 cores report (BATCH 108): reads the four arms of a returned run against the pre-registration (design research/designs/2026-12-05-S47-step-cost-savings-and-benchmark.md section 5).
+"""RETIRED 2026-12-06 (BATCH 108 returned and retired): left on disk for the record, NOT run by the build (its arm ids are retired controls children; check_active_set clause (c) scans only what the build runs). A revive of S47_AB0..3 brings it back: re-add its build call and dry_run call then.
+
+S47 cores report (BATCH 108): reads the four arms of a returned run against the pre-registration (design research/designs/2026-12-05-S47-step-cost-savings-and-benchmark.md section 5).
 
 Arms (each a restart of W86_M22's write at 24.2 ms, fixed 48 us step): AB0 1 thread, 6 steps, writes the matrix at solves 2 and 6; AB1 1 thread, 31 steps; AB2 the physical cores, 31; AB3 1 thread, 31 (the in-session floor).
 

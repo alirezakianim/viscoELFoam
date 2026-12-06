@@ -184,6 +184,39 @@ namespace
         return law;
     }
 
+    // S46 stage 2 (design 2026-12-06-S46-stage2 rev. 2 section 4.3; D6):
+    // tearStretchMeasure, default "isochoric" (today's tear law, unchanged);
+    // "total" (the tear on lT = cbrt(phi0/a) sqrt(b1)) under fibreNetwork
+    // only. True = total. Each refusal names the key and its reason.
+    bool s46TearStretchMeasure
+    (
+        const Foam::dictionary& props,
+        const Foam::word& law
+    )
+    {
+        using namespace Foam;
+        const word m =
+            props.lookupOrDefault<word>("tearStretchMeasure", "isochoric");
+        if (m != "isochoric" && m != "total")
+        {
+            FatalErrorInFunction
+                << "phaseClotProperties key `tearStretchMeasure` = " << m
+                << " is not one of isochoric (the default, today's tear "
+                << "law) or total (design 2026-12-06-S46-stage2 section 4.3)."
+                << exit(FatalError);
+        }
+        if (m == "total" && law != "fibreNetwork")
+        {
+            FatalErrorInFunction
+                << "phaseClotProperties key `tearStretchMeasure`: "
+                << "tearStretchMeasure total requires skeletonLaw "
+                << "fibreNetwork (design S46 stage 2 4.3; D6); skeletonLaw "
+                << "is " << law << "."
+                << exit(FatalError);
+        }
+        return m == "total";
+    }
+
     // skeletonLawCoeffs {E1 E2 D1 D2 kappa}: read ONLY under LT (under the
     // shipped law nothing new is evaluated, F1). Each value present and
     // finite; E1, E2 > 0; 0 <= D1 < D2 (the segment table's breaks 1 -+ D2,
@@ -385,6 +418,23 @@ namespace
         return m;
     }
 
+    // S46 stage 2 C2 (design 2026-12-06-S46-stage2 rev. 1 section 4.1): the
+    // size of every patch (an empty patch has 0 faces), the fibre memo's
+    // face slots after its cells; all 0 under every other law.
+    std::vector<std::size_t> s46PatchSizes
+    (
+        const Foam::fvMesh& mesh,
+        const bool fn
+    )
+    {
+        std::vector<std::size_t> s(mesh.boundary().size(), 0);
+        for (std::size_t p = 0; fn && p < s.size(); ++p)
+        {
+            s[p] = std::size_t(mesh.boundary()[Foam::label(p)].size());
+        }
+        return s;
+    }
+
     // S46 E4 (design 2026-12-04-S46 sections 2.1, 2.4, 9): under
     // fibreNetwork the t* table (fibreNetworkTable.H) is refused unless it
     // is admissible and reproduces THIS case's undrained uniaxial curve
@@ -395,7 +445,9 @@ namespace
     (
         const bool fn,
         const ::skeletonLawKernel::Law& L,
-        const double kappa
+        const double kappa,
+        const bool tearTotal,
+        const double phi0
     )
     {
         using namespace Foam;
@@ -478,6 +530,12 @@ namespace
            << " validationResidual=" << worst << " validationAt=" << lWorst
            << " validationTol=1e-4 pole=1 form=kirchhoffOneWeight"
            << " tangentSlack=lBelow1";
+        // S46 stage 2 4.3: the tear measure and phi0 (a reader rebuilds lT
+        // from them), printed under `total` only (isochoric: today's bytes).
+        if (tearTotal)
+        {
+            os << " tearStretchMeasure=total phi0=" << phi0;
+        }
         Info<< os.str().c_str() << endl;
         return R;
     }
@@ -519,6 +577,37 @@ namespace
 
         phaseClotScopeTimer(const phaseClotScopeTimer&) = delete;
         void operator=(const phaseClotScopeTimer&) = delete;
+    };
+
+    // S46 stage 2 (design 2026-12-06-S46-stage2 rev. 1 section 4.2): the
+    // fibre counters one timer window accumulates (snapshot at entry, the
+    // difference added at exit); a scope guard for the same reason as above.
+    class phaseClotCountScope
+    {
+        const ::fibreNetworkKernel::Memo& memo_;
+        ::fibreNetworkKernel::Counts& acc_;
+        const ::fibreNetworkKernel::Counts c0_;
+
+    public:
+
+        phaseClotCountScope
+        (
+            const ::fibreNetworkKernel::Memo& memo,
+            ::fibreNetworkKernel::Counts& acc
+        )
+        :
+            memo_(memo),
+            acc_(acc),
+            c0_(memo.snapshot())
+        {}
+
+        ~phaseClotCountScope()
+        {
+            acc_ += memo_.snapshot() - c0_;
+        }
+
+        phaseClotCountScope(const phaseClotCountScope&) = delete;
+        void operator=(const phaseClotCountScope&) = delete;
     };
 }
 
@@ -1009,6 +1098,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     skeletonLaw_(s25SkeletonLaw(phaseClotProperties_)),
     skeletonLawLT_(skeletonLaw_ == "valanisLandelTrilinear"),
     skeletonLawFN_(skeletonLaw_ == "fibreNetwork"),
+    tearTotal_(s46TearStretchMeasure(phaseClotProperties_, skeletonLaw_)),
     skeletonLawCoeffs_
     (
         s25SkeletonLawCoeffs
@@ -1025,9 +1115,11 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
         ::fibreNetworkKernel::defaultTable(),
         s46FibreRule
         (
-            skeletonLawFN_, skeletonLawTable_, skeletonLawCoeffs_.kappa
+            skeletonLawFN_, skeletonLawTable_, skeletonLawCoeffs_.kappa,
+            tearTotal_, skeletonVolumeFraction_
         ),
-        skeletonLawFN_ ? std::size_t(mesh.nCells()) : std::size_t(0)
+        skeletonLawFN_ ? std::size_t(mesh.nCells()) : std::size_t(0),
+        s46PatchSizes(mesh, skeletonLawFN_)
     ),
     cellSetProbeFile_
     (
@@ -4827,12 +4919,27 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                         << exit(FatalError);
                 }
             }
+            // S46 stage 2 4.3, tearStretchMeasure total: cJ = cbrt(J_a), J_a
+            // = phi0/a (the kernel's), and lT = cJ sqrt(b1), only where
+            // tensileState has proven a in (0, pole) (stressCell); -1
+            // elsewhere and under isochoric (no division there).
+            const scalar cJ =
+                tearTotal_ && stressCell ? std::cbrt(phi0R/aRI[celli]) : -1.0;
+            const scalar lT =
+                tearTotal_ && stressCell ? cJ*std::sqrt(b1) : -1.0;
             // S33 2.1 / S44: ONE tearLaw call gives the damage target AND
             // the stretch-tear test: the override first, the fibre stress in
             // skeleton cells (R1, the ramp on L, R2), the isochoric stretch
-            // in a present non-skeleton cell (R4).
+            // in a present non-skeleton cell (R4). Under total, tearLawTotal:
+            // the same R3 and R4, lT in place of the fibre stress.
             const networkPressureKernel::TearLaw tl =
-                networkPressureKernel::tearLaw
+                tearTotal_
+              ? networkPressureKernel::tearLawTotal
+                (
+                    present, isSkelC, refI[celli], theta, b1, lT, lc, lf, dlf,
+                    Rc
+                )
+              : networkPressureKernel::tearLaw
                 (
                     present, isSkelC, refI[celli], theta, b1, stR.sigE, scR,
                     sLfR, rampStretch, lc, lf, dlf, Rc
@@ -4872,16 +4979,25 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
             // the event line read the same lE).
             const bool stressTear = stretchTear && isSkelC;
             const bool stressRamp = stressCell && !tl.stretchTear && dsNew > ds;
+            // S46 stage 2 4.3: under total lTearR = lc/cJ, the isochoric
+            // stretch whose total stretch is lc (cJ > 0: a stress tear is in
+            // a stress cell).
             const scalar lTearR =
                 stressTear
-              ? skeletonLawKernel::tearRayStretch
-                (
-                    skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, stR.l, stR.XE, scR
+              ? (
+                    tearTotal_
+                  ? lc/cJ
+                  : skeletonLawKernel::tearRayStretch
+                    (
+                        skeletonLawLT_ || skeletonLawFN_, skeletonLawTable_, stR.l, stR.XE, scR
+                    )
                 )
               : -1.0;
             // S44 section 8 (log only): L, ratioE = sigE/sc and the kernel's
             // lbar1 where the stress was read; L is the ramp's own, or at a
             // tear the root on [lc, lbar1] (L <= lbar1); none elsewhere.
+            // S46 stage 2 4.3: under total L = lT where the ramp ran or the
+            // cell tore (no S44 root: its bracket is not valid there).
             const auto s44EventKeys = [&]()
             {
                 if (!stressCell)
@@ -4891,7 +5007,9 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                 }
                 Info<< " L="
                     << (
-                           tl.L >= 0 ? tl.L
+                           tearTotal_
+                         ? (tl.L >= 0 || tl.stretchTear ? lT : -1.0)
+                         : tl.L >= 0 ? tl.L
                          : tl.stretchTear
                          ? skeletonLawKernel::uniaxialStretch
                            (
@@ -5263,6 +5381,18 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                                  ? s34RStencilD_[celli] : -1.0
                                );
                         s44EventKeys();
+                        // S46 stage 2 4.3, under total only: lT's inputs and
+                        // lT at precision 17 whatever writePrecision is, so a
+                        // reader rebuilds lT and lambdaF = lc/cJ (4e-15).
+                        if (tearTotal_)
+                        {
+                            std::ostringstream osT;
+                            osT.precision(17);
+                            osT << " thetaT=" << theta << " refT="
+                                << refI[celli] << " b1T=" << b1 << " lT="
+                                << lT;
+                            Info<< osT.str().c_str();
+                        }
                         Info<< endl;
                         // S44 section 8: the per-event counters, on the
                         // same population as these lines.
@@ -5412,6 +5542,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                 reduce(lfMax, maxOp<scalar>());
                 s17bMaxLfLaw_ = max(s17bMaxLfLaw_, lfMax);
             }
+            // S46 stage 2 (design 4.2): resetCells, this processor's.
+            fibreRule_.n.resets += nReset;
             reduce(transferB1, maxOp<scalar>());
             reduce(nTransfer, sumOp<label>());
             reduce(nReset, sumOp<label>());
@@ -6830,20 +6962,21 @@ Foam::solvers::phaseClotAxisymmetricFluid::fibreResponse
     // t* >= 0) is refused here if it fails, for every consumer; no min() is
     // what holds its sign.
     // Rev. 4 K9 (design section 10.2): a cell goes through the exact memo
-    // (slot = the cell; a hit only on bit-equal be and J), a patch face is
-    // evaluated directly. Both run the same kernel on the same inputs.
+    // (slot = the cell; a hit only on bit-equal be and J). Stage 2 C2
+    // (design 2026-12-06-S46-stage2 section 4.1): so does a patch face, in
+    // its own slot (nCells + its offset in the patch list).
     ::fibreNetworkKernel::Response r = ::fibreNetworkKernel::Response();
     const bool aOk = std::isfinite(a) && a > 0;
     const double b[6] = {be.xx(), be.xy(), be.xz(), be.yy(), be.yz(), be.zz()};
     const int code =
         !aOk
       ? int(::fibreNetworkKernel::nonFinite)
-      : patchi < 0
-      ? fibreRule_.evaluate(std::size_t(i), b, skeletonVolumeFraction_/a, r)
-      : ::fibreNetworkKernel::evaluate
+      : fibreRule_.evaluate
         (
-            ::fibreNetworkKernel::defaultTable(), fibreRule_.rule(), b,
-            skeletonVolumeFraction_/a, r
+            patchi < 0
+          ? std::size_t(i)
+          : fibreRule_.faceSlot(std::size_t(patchi), std::size_t(i)),
+            b, skeletonVolumeFraction_/a, r
         );
     if (code != ::fibreNetworkKernel::ok)
     {
@@ -6901,6 +7034,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::fibreDeviatorField() const
     // of be_, J from networkPressureArgument()'s value at the same cell or
     // face; skeletonLawDeviatorField's shape and types.
     const volScalarField aF(networkPressureArgument());
+    ++fibreRule_.n.fieldDev;    // stage 2 (design 4.2): fieldCallsDev
     tmp<volSymmTensorField> tF
     (
         volSymmTensorField::New("fibreNetworkDev", dev(be_))
@@ -6952,6 +7086,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::fibrePartialPressure() const
     applyTornStressWeight(wF);
     const volScalarField gD(sqr(1.0 - Dg_) + etaRes_);
     const volScalarField aF(networkPressureArgument());
+    ++fibreRule_.n.fieldPf;     // stage 2 (design 4.2): fieldCallsPf
     tmp<volScalarField> tP
     (
         volScalarField::New("fibrePartialPressure", gD*GField_)
@@ -15357,6 +15492,9 @@ Foam::scalar Foam::solvers::phaseClotAxisymmetricFluid::maxDeltaT() const
 
 void Foam::solvers::phaseClotAxisymmetricFluid::prePredictor()
 {
+    // S46 stage 2 (design 4.2): the prePredictor window of the fibre counts.
+    const phaseClotCountScope prePredictorCounts(fibreRule_, s46CostWin_[0]);
+
     // foamRun calls this inside the outer PIMPLE loop. Solve the coupled
     // phase/platelet split only once per physical time step.
     if (pimple.firstIter())
@@ -15811,6 +15949,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
     // fields themselves (section 5 (a); G7 kMatch = 0).
     // S30 section 2.7: block= is all of this function.
     const phaseClotScopeTimer blockTimer(tBlock_);
+    const phaseClotCountScope blockCounts(fibreRule_, s46CostWin_[1]);
     volScalarField& p(p_);
     volVectorField& U(U_);
     surfaceScalarField& phi(phi_);
@@ -17891,6 +18030,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::momentumPredictor()
 {
     // S30 section 2.7: predictor= is all of this function.
     const phaseClotScopeTimer predictorTimer(tPredictor_);
+    const phaseClotCountScope predictorCounts(fibreRule_, s46CostWin_[2]);
 
     // SAME CONTRACT AS elasticForce_. correctPressure() reads the validity of
     // tVsEqn as "this step built a skeleton momentum equation, use the coupled
@@ -18443,13 +18583,19 @@ void Foam::solvers::phaseClotAxisymmetricFluid::momentumPredictor()
                                     // hits) the cell's memo slot, refusals
                                     // included; the wave tangent is that
                                     // slot's, at J = phi0/aFN.
+                                    // Stage 2 C1 (design 2026-12-06-S46-
+                                    // stage2 section 4.1): kc_up >= k_c
+                                    // where kc_up (1 + 1e-9) <= 4 stiff*
+                                    // (then r <= 4 and S26, which skips r
+                                    // <= 4, reads nothing here); the exact
+                                    // pass otherwise. Slack test lT < 1.
                                     const scalar aFN = tAF3().primitiveField()[celli];
                                     fibreResponse(beF3[celli], aFN, -1, celli);
                                     double kPairFN[3];
                                     const scalar kcFN =
-                                        fibreRule_.waveTangent
+                                        fibreRule_.gatedWaveTangent
                                         (
-                                            std::size_t(celli), kPairFN
+                                            std::size_t(celli), 4.0, kPairFN
                                         );
                                     kT = fibreReleaseKernel::mixedStiffness
                                     (
@@ -18812,6 +18958,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::writeBalanceDiagnostic()
 {
     // S30 section 2.7: diagnostic= is this function up to PHASE_CLOT_COST.
     const scalar tDiagnosticStart = phaseClotWallNow();
+    const ::fibreNetworkKernel::Counts s46DiagStart(fibreRule_.snapshot());
     const scalar inventory = fvc::domainIntegrate(q_*w_).value();
     const scalar clotVolume =
         fvc::domainIntegrate(scalar(1) - q_).value();
@@ -20648,12 +20795,21 @@ void Foam::solvers::phaseClotAxisymmetricFluid::writeBalanceDiagnostic()
     // (responses and wave tangents; the counts restart each step) and the
     // last netDiff bound's taut cells with Lambda <= 0 / one negative
     // in-plane value.
+    // Stage 2 (design 2026-12-06-S46-stage2 sections 4.1, 4.2): memoHits and
+    // memoMisses count cell AND patch-face slots (C2); waveHits/waveMisses
+    // are the exact passes (C1 gates the rest). PHASE_CLOT_S46_COST: per
+    // window (prePredictor, block, predictor, diagnostic, other = the
+    // step's rest) the cell and face misses/hits, faceDirect (evaluations
+    // outside the memo), waveExact, waveGated, resetCells, the deviator and
+    // P_f field builds and the kernel wall time over misses and exact
+    // passes, summed over processors.
     if (skeletonLawFN_)
     {
-        label memoHits = label(fibreRule_.hits);
-        label memoMisses = label(fibreRule_.misses);
-        label waveHits = label(fibreRule_.waveHits);
-        label waveMisses = label(fibreRule_.waveMisses);
+        const ::fibreNetworkKernel::Counts s46Tot(fibreRule_.snapshot());
+        label memoHits = label(s46Tot.cellHits + s46Tot.faceHits);
+        label memoMisses = label(s46Tot.cellMisses + s46Tot.faceMisses);
+        label waveHits = label(s46Tot.waveHits);
+        label waveMisses = label(s46Tot.waveMisses);
         reduce(memoHits, sumOp<label>());
         reduce(memoMisses, sumOp<label>());
         reduce(waveHits, sumOp<label>());
@@ -20667,10 +20823,49 @@ void Foam::solvers::phaseClotAxisymmetricFluid::writeBalanceDiagnostic()
             << " lambdaNonPos=" << s46LambdaNonPos_
             << " negInPlane=" << s46NegInPlane_
             << nl;
-        fibreRule_.hits = 0;
-        fibreRule_.misses = 0;
-        fibreRule_.waveHits = 0;
-        fibreRule_.waveMisses = 0;
+        ::fibreNetworkKernel::Counts s46Win[5] =
+        {
+            s46CostWin_[0], s46CostWin_[1], s46CostWin_[2],
+            s46Tot - s46DiagStart, s46Tot
+        };
+        for (label k = 0; k < 4; ++k)
+        {
+            s46Win[4] = s46Win[4] - s46Win[k];
+        }
+        const char* const s46WinName[5] =
+            {"prePredictor", "block", "predictor", "diagnostic", "other"};
+        Info<< "PHASE_CLOT_S46_COST time=" << runTime.name();
+        for (label k = 0; k < 5; ++k)
+        {
+            const ::fibreNetworkKernel::Counts& c = s46Win[k];
+            label v[10] =
+            {
+                label(c.cellMisses), label(c.cellHits), label(c.faceMisses),
+                label(c.faceHits), label(c.direct),
+                label(c.waveHits + c.waveMisses), label(c.waveGated),
+                label(c.resets), label(c.fieldDev), label(c.fieldPf)
+            };
+            const char* const key[10] =
+            {
+                "cellMisses", "cellHits", "faceMisses", "faceHits",
+                "faceDirect", "waveExact", "waveGated", "resetCells",
+                "fieldCallsDev", "fieldCallsPf"
+            };
+            for (label j = 0; j < 10; ++j)
+            {
+                reduce(v[j], sumOp<label>());
+                Info<< " " << s46WinName[k] << "_" << key[j] << "=" << v[j];
+            }
+            scalar kt = c.kernelTime;
+            reduce(kt, sumOp<scalar>());
+            Info<< " " << s46WinName[k] << "_kernelTime=" << kt;
+        }
+        Info<< nl;
+        fibreRule_.resetCounts();
+        for (label k = 0; k < 3; ++k)
+        {
+            s46CostWin_[k] = ::fibreNetworkKernel::Counts();
+        }
     }
 
     previousInventory_ = inventory;

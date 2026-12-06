@@ -1339,7 +1339,7 @@ def s46_check(text: str, d: dict) -> str | None:
     skeletonLawCoeffs kappa (%.17g, rel. 1e-12). Under every other law: no such line (Gate 2b: an existing child prints nothing new). None = pass."""
     lines = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S46_CONFIG (.*)$", text, re.M)]
     if d["law"] != "fibreNetwork":
-        return (f"{len(lines)} PHASE_CLOT_S46_CONFIG line(s) under skeletonLaw {d['law']} (printed under fibreNetwork only)" if lines else None) or s46_step_check(text, d)
+        return (f"{len(lines)} PHASE_CLOT_S46_CONFIG line(s) under skeletonLaw {d['law']} (printed under fibreNetwork only)" if lines else None) or s46_step_check(text, d) or s46_total_check(text, d, lines)
     n25 = len(re.findall(r"^PHASE_CLOT_S25_CONFIG ", text, re.M))
     if not lines or len(lines) != max(n25, 1):
         return f"{len(lines)} PHASE_CLOT_S46_CONFIG line(s) for {n25} PHASE_CLOT_S25_CONFIG line(s) under fibreNetwork (one each)"
@@ -1356,7 +1356,7 @@ def s46_check(text: str, d: dict) -> str | None:
             return f"PHASE_CLOT_S46_CONFIG validationResidual={res!r} > {S46_RESIDUAL_TOL}"
         if kd is None or not abs(kap - kd) <= 1e-12 * abs(kd):
             return f"PHASE_CLOT_S46_CONFIG kappa={kap!r}, the dictionary's skeletonLawCoeffs kappa is {kd!r}"
-    return s46_step_check(text, d)
+    return s46_step_check(text, d) or s46_total_check(text, d, lines)
 
 
 S46_STEP_KEYS = ("memoHits", "memoMisses", "waveHits", "waveMisses", "lambdaNonPos", "negInPlane")
@@ -1369,7 +1369,7 @@ def s46_step_check(text: str, d: dict) -> str | None:
     sizes are information. None = pass."""
     lines = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S46_STEP (.*)$", text, re.M)]
     if d["law"] != "fibreNetwork":
-        return f"{len(lines)} PHASE_CLOT_S46_STEP line(s) under skeletonLaw {d['law']} (printed under fibreNetwork only)" if lines else None
+        return (f"{len(lines)} PHASE_CLOT_S46_STEP line(s) under skeletonLaw {d['law']} (printed under fibreNetwork only)" if lines else None) or s46_cost_check(text, d, [])
     ncost = len(re.findall(r"^PHASE_CLOT_COST ", text, re.M))
     if len(lines) != ncost:
         return f"{len(lines)} PHASE_CLOT_S46_STEP line(s) for {ncost} PHASE_CLOT_COST line(s) under fibreNetwork (one each)"
@@ -1382,6 +1382,101 @@ def s46_step_check(text: str, d: dict) -> str | None:
             return f"PHASE_CLOT_S46_STEP time={ln.get('time')}: a negative count {v}"
         if v["waveHits"] + v["waveMisses"] > v["memoHits"] + v["memoMisses"]:
             return f"PHASE_CLOT_S46_STEP time={ln.get('time')}: {v['waveHits'] + v['waveMisses']} wave-tangent calls > {v['memoHits'] + v['memoMisses']} cell responses"
+    return s46_cost_check(text, d, lines)
+
+
+S46_COST_WINDOWS = ("prePredictor", "block", "predictor", "diagnostic", "other")
+S46_COST_KEYS = ("cellMisses", "cellHits", "faceMisses", "faceHits", "faceDirect", "waveExact", "waveGated", "resetCells", "fieldCallsDev",
+                 "fieldCallsPf")
+
+
+def s46_cost_check(text: str, d: dict, steps: list) -> str | None:
+    """G-S46 cost line (design 2026-12-06-S46-stage2 rev. 1 section 4.2, solver .C PHASE_CLOT_S46_COST): printed under fibreNetwork only, once per
+    PHASE_CLOT_S46_STEP (right after it, same time). Per window (S46_COST_WINDOWS) each key of S46_COST_KEYS an integer >= 0 (other = the step's rest:
+    a negative value is an overlap of windows) and kernelTime finite; faceDirect = 0 in every window (C2: every patch face goes through the memo; G5);
+    the windows close against the step line: sum of cell + face misses = memoMisses, of cell + face hits = memoHits, of waveExact = waveHits +
+    waveMisses. steps: the parsed PHASE_CLOT_S46_STEP lines. None = pass."""
+    lines = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S46_COST (.*)$", text, re.M)]
+    if d["law"] != "fibreNetwork":
+        return f"{len(lines)} PHASE_CLOT_S46_COST line(s) under skeletonLaw {d['law']} (printed under fibreNetwork only)" if lines else None
+    if len(lines) != len(steps):
+        return f"{len(lines)} PHASE_CLOT_S46_COST line(s) for {len(steps)} PHASE_CLOT_S46_STEP line(s) under fibreNetwork (one each)"
+    for ln, st in zip(lines, steps):
+        t = ln.get("time")
+        if t != st.get("time"):
+            return f"PHASE_CLOT_S46_COST time={t} follows PHASE_CLOT_S46_STEP time={st.get('time')}"
+        try:
+            v = {(w, k): int(ln[f"{w}_{k}"]) for w in S46_COST_WINDOWS for k in S46_COST_KEYS}
+            kt = [float(ln[f"{w}_kernelTime"]) for w in S46_COST_WINDOWS]
+        except (KeyError, ValueError):
+            return f"PHASE_CLOT_S46_COST time={t}: a window key missing or not a number"
+        bad = [f"{w}_{k}={x}" for (w, k), x in v.items() if x < 0 or (k == "faceDirect" and x != 0)]
+        if bad or not all(math.isfinite(x) for x in kt):
+            return f"PHASE_CLOT_S46_COST time={t}: {', '.join(bad) or 'a kernelTime not finite'} (counts >= 0, faceDirect = 0)"
+        tot = {k: sum(v[(w, k)] for w in S46_COST_WINDOWS) for k in S46_COST_KEYS}
+        for name, got, want in (("cell + face misses", tot["cellMisses"] + tot["faceMisses"], int(st["memoMisses"])),
+                                ("cell + face hits", tot["cellHits"] + tot["faceHits"], int(st["memoHits"])),
+                                ("waveExact", tot["waveExact"], int(st["waveHits"]) + int(st["waveMisses"]))):
+            if got != want:
+                return f"PHASE_CLOT_S46_COST time={t}: {name} over the windows {got} != {want} on PHASE_CLOT_S46_STEP"
+    return None
+
+
+S46_TOTAL_TOL = 4e-15     # design 2026-12-06-S46-stage2 rev. 2 section 4.3 reader clause (S46 9 G6/G8 tolerance; lT ~ 2, 1 ulp 4.4e-16: about 9 ulp)
+S46_TOTAL_KEYS = ("thetaT", "refT", "b1T", "lT")
+
+
+def s46_total_check(text: str, d: dict, cfg: list) -> str | None:
+    """G-S46 tear measure (design 2026-12-06-S46-stage2 rev. 2 section 4.3; re-check 11): the dictionary's tearStretchMeasure (absent = isochoric, the solver's
+    default) decides. isochoric: no PHASE_CLOT_S46_CONFIG token tearStretchMeasure/phi0 and no S23_EVENT key of S46_TOTAL_KEYS (printed under total only).
+    total: skeletonLaw fibreNetwork (the solver refuses it elsewhere); every S46 config line carries tearStretchMeasure=total and phi0 = the dictionary's
+    skeletonVolumeFraction; every S23_EVENT carries S46_TOTAL_KEYS; outside a stress cell (L=none: the override, R4) lT = -1; in a stress cell
+    lTr = cbrt(phi0/((phi0 + thetaT) - refT)) sqrt(b1T) must equal lT and lTr >= lc, and lambdaF = lc/cbrt(phi0/a), each within S46_TOTAL_TOL. cfg: the
+    parsed S46 config lines. None = pass."""
+    total = d.get("tearStretchMeasure", "isochoric") == "total"
+    ev = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S23_EVENT (.*)$", text, re.M)]
+    if not total:
+        if any("tearStretchMeasure" in c or "phi0" in c for c in cfg):
+            return "PHASE_CLOT_S46_CONFIG carries tearStretchMeasure/phi0 under tearStretchMeasure isochoric (printed under total only)"
+        n = sum(1 for e in ev if any(k in e for k in S46_TOTAL_KEYS))
+        return f"{n} PHASE_CLOT_S23_EVENT line(s) carry {'/'.join(S46_TOTAL_KEYS)} under tearStretchMeasure isochoric (printed under total only)" if n else None
+    if d["law"] != "fibreNetwork":
+        return f"tearStretchMeasure total under skeletonLaw {d['law']} (the solver refuses it: fibreNetwork only, design S46 stage 2 4.3; D6)"
+    phi0, lc = d.get("phi0"), d.get("lc")
+    if phi0 is None or lc is None:
+        return "tearStretchMeasure total: the dictionary lacks skeletonVolumeFraction or networkCriticalStretch (not measured)"
+    for c in cfg:
+        if c.get("tearStretchMeasure") != "total":
+            return f"PHASE_CLOT_S46_CONFIG tearStretchMeasure={c.get('tearStretchMeasure')!r}, the dictionary's is 'total'"
+        try:
+            p0 = float(c["phi0"])
+        except (KeyError, ValueError):
+            return "PHASE_CLOT_S46_CONFIG phi0 missing or unreadable under tearStretchMeasure total"
+        if p0 != phi0:
+            return f"PHASE_CLOT_S46_CONFIG phi0={p0!r}, the dictionary's skeletonVolumeFraction is {phi0!r}"
+    cbrt = getattr(math, "cbrt", lambda x: x ** (1.0 / 3.0))
+    for e in ev:
+        t = e.get("time")
+        try:
+            th, rf, b1, lt = (float(e[k]) for k in S46_TOTAL_KEYS)
+        except (KeyError, ValueError):
+            return f"PHASE_CLOT_S23_EVENT time={t}: a key of {S46_TOTAL_KEYS} missing or unreadable under tearStretchMeasure total"
+        if e.get("L") == "none":
+            if lt != -1.0:
+                return f"PHASE_CLOT_S23_EVENT time={t} cell={e.get('cell')}: lT={lt!r} outside a stress cell (L=none; -1 there)"
+            continue
+        a = (phi0 + th) - rf
+        if not (a > 0 and b1 >= 0):
+            return f"PHASE_CLOT_S23_EVENT time={t} cell={e.get('cell')}: a = {a!r}, b1T = {b1!r} (a stress cell has a > 0)"
+        cj = cbrt(phi0 / a)
+        ltr = cj * math.sqrt(b1)
+        try:
+            lam = float(e["lambdaF"])
+        except (KeyError, ValueError):
+            return f"PHASE_CLOT_S23_EVENT time={t}: lambdaF missing or unreadable"
+        if not (abs(ltr - lt) <= S46_TOTAL_TOL and ltr >= lc - S46_TOTAL_TOL and abs(lam - lc / cj) <= S46_TOTAL_TOL):
+            return (f"PHASE_CLOT_S23_EVENT time={t} cell={e.get('cell')}: rebuilt lT {ltr!r} vs lT {lt!r}, lc {lc!r}, lambdaF {lam!r} vs lc/cJ {lc / cj!r} "
+                    f"(each within {S46_TOTAL_TOL})")
     return None
 
 
@@ -1546,12 +1641,15 @@ def s34_dictionary(case: Path) -> dict:
     t = p.read_text(errors="replace") if p.is_file() else ""
     lc = re.search(r"^\s*networkCriticalStretch\s+([-\d.eE+]+)\s*;", t, re.M)
     law = re.search(r"^\s*skeletonLaw\s+(\w+)\s*;", t, re.M)
+    tsm = re.search(r"^\s*tearStretchMeasure\s+(\w+)\s*;", t, re.M)
     blk = re.search(r"^\s*skeletonLawCoeffs\s*\{([^}]*)\}", t, re.M)
     top = lambda k: (lambda m: float(m.group(1)) if m else None)(re.search(r"^" + k + r"\s+([-\d.eE+]+)\s*;", t, re.M))
     return {"lc": float(lc.group(1)) if lc else None, "law": law.group(1) if law else "shipped",
             "coeffs": {k: float(v) for k, v in re.findall(r"(\w+)\s+([-\d.eE+]+)\s*;", blk.group(1))} if blk else None,
             # S43: the tensile driver's arguments, as the solver reads them (top-level keys; None when absent: not measured)
-            "phi0": top("skeletonVolumeFraction"), "kappa": top("networkPressureCoeff"), "phiSMax": top("phiSMax"), "residualChi": top("residualChi")}
+            "phi0": top("skeletonVolumeFraction"), "kappa": top("networkPressureCoeff"), "phiSMax": top("phiSMax"), "residualChi": top("residualChi"),
+            # S46 stage 2 4.3: the tear measure (the solver's default isochoric when absent)
+            "tearStretchMeasure": tsm.group(1) if tsm else "isochoric"}
 
 
 # ---- S43 (design 2026-11-30-S43 rev. 3 sections 4, 10, 12 G2/G3c) and S44 (design 2026-12-01-S44 rev. 1 sections 3, 8, 9 G2): the tensile damage driver ----
@@ -1856,6 +1954,9 @@ def s34_report(text: str, case: Path) -> dict:
         lb = num(e.get("lbar1")) if s44_log else None      # `lbar1=none` at a volumetric or non-skeleton event: those keep the old reading
         if lb is not None:
             m = lb
+        lte = num(e.get("lT"))      # S46 stage 2 4.3, tearStretchMeasure total only (s46_total_check): a stress cell tears on lT >= lc, and lbar1 < lc is legal there
+        if lte is not None and lte > 0:
+            m = lte
         if br not in ("stretch", "both", "volumetric") or m is None:
             unread += 1
         elif br == "volumetric":

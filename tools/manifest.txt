@@ -178,6 +178,7 @@ scripts/check_s45_hook.py
 scripts/check_s46_gate2b.py
 scripts/check_s47_arm_children.py
 scripts/check_s47_linear_system.py
+scripts/check_s48_arm_children.py
 scripts/check_saddle_mesh.py
 scripts/check_scheme_coverage.py
 scripts/check_stage2_case_generation.py

@@ -3,6 +3,31 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 42405285 (2026-12-06): the fibre-network law made production-ready (S46 stage 2), a tear measure on the total stretch, a fibrin-rich clot type; BATCH 109 and 110
+
+### Solver
+
+- **Faster fibre-network law, same digits.** The exact wave-tangent pass is
+  skipped where a cheap bound proves it cannot act (slack test `lT < 1`);
+  patch faces get memo slots; the kernel loop is tuned. The dynamics stay
+  bit-identical to the stage 1 law. Per-step counters and a
+  `PHASE_CLOT_S46_COST` line make the cost readable part by part.
+- **`tearStretchMeasure isochoric|total`** (default `isochoric`, the present
+  behaviour). `total` judges the tear on the total fibre stretch,
+  cbrt(phi0/a) times the isochoric stretch, and is accepted only with
+  `skeletonLaw fibreNetwork`. Its event lines carry the values that rebuild
+  the stretch.
+
+### Cases
+
+- **BATCH 109:** a one-session cost check of the fibre-network law against
+  the present law (old-new-old order), then the gate run from rest to
+  24.2 ms, a present-law control at the new permeability, a repeat, and a
+  one-step check from rest.
+- **BATCH 110:** a fibrin-rich clot type (6.33 kPa, tear stretch 2.27) to
+  24.2 ms, with one planned resume.
+- BATCH 108 retired. New guard `check_s48_arm_children.py`.
+
 ## Release 34e5121e (2026-12-05): conditional refinement removed; BATCH 107 retired, BATCH 108 is the default
 
 ### Solver

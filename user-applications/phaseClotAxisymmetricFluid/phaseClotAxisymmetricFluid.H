@@ -967,13 +967,18 @@ class phaseClotAxisymmetricFluid
         //  It reads skeletonLawCoeffs and takes pole 1 and LT's tear sites
         //  ("tabled" = LT or FN); its deviator and tangent are its own.
         bool skeletonLawFN_;
+        //- S46 stage 2 (design 2026-12-06-S46-stage2 section 4.3; D6):
+        //  tearStretchMeasure total (the tear on lT = cbrt(phi0/a)
+        //  sqrt(b1), networkPressureKernel::tearLawTotal), fibreNetwork
+        //  only; false = isochoric, the default (today's tear law).
+        const bool tearTotal_;
         skeletonLawKernel::Coeffs skeletonLawCoeffs_;
         skeletonLawKernel::Law skeletonLawTable_;
         //- S46: rule S20 under fibreNetwork (built after its t* table
         //  is validated against this case's law), empty otherwise, inside
-        //  the rev. 4 K9 exact memo: one slot per cell (patch faces are
-        //  evaluated directly), none under any other law. Mutable: the
-        //  const fibreResponse() fills it; no result depends on it.
+        //  the rev. 4 K9 exact memo: one slot per cell and (stage 2 C2) per
+        //  patch face, none under any other law. Mutable: the const
+        //  fibreResponse() fills it; no result depends on it.
         mutable fibreNetworkKernel::Memo fibreRule_;
         //- S46 E11 (design 2026-12-04-S46 section 9 G10): the Gate 3 probe.
         //  Entry cellSetProbeFile (absent: nothing is read, computed or
@@ -1769,6 +1774,11 @@ class phaseClotAxisymmetricFluid
     //  > 0 and one negative in-plane principal value. -1: not evaluated.
     label s46LambdaNonPos_;
     label s46NegInPlane_;
+    //- S46 stage 2 (design 2026-12-06-S46-stage2 section 4.2, log-only,
+    //  PHASE_CLOT_S46_COST): the fibre counts of this step's prePredictor,
+    //  block and predictor windows (phaseClotCountScope); zeroed after the
+    //  line prints. Default-constructed to 0.
+    fibreNetworkKernel::Counts s46CostWin_[3];
     //  S28 R5 (design 2026-10-21-S28-torn-bound.md amendment 2.1; the
     //  in-vivo restart probes): LOG-ONLY. The network argument a the S25
     //  bound evaluated (networkPressureArgument(), the netDiffA source) at

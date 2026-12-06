@@ -51,6 +51,22 @@
       node by the last segment's line (np.interp's constant end is not
       convex, report 07). admissibility() and validateAgainstUniaxial() are
       the startup refusals.
+    - Stage 2 (design 2026-12-06-S46-stage2 rev. 1 sections 4.1-4.2; docket
+      20261205-0618-094134-b106-s46-gate3 report 05), three cost forms that
+      keep every dynamic digit:
+      C1 waveTangentBound(), kc_up >= k_c (report 05 #2), and
+         Memo::gatedWaveTangent(): kc_up where kc_up (1 + 1e-9) <= rLim
+         stiff* (rLim the S26 ratio limit; the margin routes, it does not
+         clamp), the exact pass otherwise. Its slack test is K7's, lT < 1
+         (lT == 1 is taut; report 36's lT <= 1 violates the bound there).
+      C2 Memo slots for patch faces: slot = nCells + the face's offset in
+         the patch list (faceSlot()).
+      C3 principal()'s loop reads a slope table holding the same IEEE
+         expression (T.t[i+1] - T.t[i])/T.h, and skips a direction with
+         lN^2 < 1 (sqrt(lN^2) < 1 for every such double: slack in tstar();
+         a slack direction adds +0.0 to accumulators that start at +0.0).
+      Counts: the per-step counters (hits and misses per slot kind, exact
+      and gated wave passes, kernel wall time over misses and exact passes).
 
     Every refusal is a nonzero code with nothing meaningful written: the
     caller refuses (FatalError), never clamps. Non-finite input is refused
@@ -63,6 +79,7 @@
 
 #include "fibreNetworkTable.H"
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -104,6 +121,18 @@ inline void tstar(const Table& T, const double x, double& t, double& dt)
     const int i = u < last ? int(u) : last - 1;
     dt = (T.t[i + 1] - T.t[i])/T.h;
     t = T.t[i] + dt*(x - (T.x0 + i*T.h));
+}
+
+//- Stage 2 C3: the segment slopes, each the same IEEE expression tstar()
+//  evaluates, (T.t[i+1] - T.t[i])/T.h (n - 1 of them).
+inline std::vector<double> slopes(const Table& T)
+{
+    std::vector<double> s(T.n > 1 ? T.n - 1 : 0);
+    for (std::size_t i = 0; i < s.size(); ++i)
+    {
+        s[i] = (T.t[i + 1] - T.t[i])/T.h;
+    }
+    return s;
 }
 
 //- Table admissibility (design 2.4; report 07 section 1). On a piecewise
@@ -280,11 +309,11 @@ inline const char* refusalName(const int code)
 }
 
 //- The fibre stress and its derived quantities in the principal frame, l
-//  finite and > 0 (evaluate() refused anything else).
+//  finite and > 0 (evaluate() refused anything else). sl: slopes(T).
 inline void principal
 (
     const Table& T, const Rule& R, const double l[3], const double J,
-    Response& r
+    Response& r, const double* sl
 )
 {
     const double lmax =
@@ -307,15 +336,24 @@ inline void principal
     double accK = 0.0;      // sum w (t' lN - 3 t)
     double accL[3] = {0.0, 0.0, 0.0};   // K6: sum w t'/lN (a m)_i
     const int nq = int(R.w.size());
+    const int last = T.n - 1;
     for (int q = 0; q < nq; ++q)
     {
         const double am0 = a[0]*R.m[0][q];
         const double am1 = a[1]*R.m[1][q];
         const double am2 = a[2]*R.m[2][q];
         const double lN2 = am0 + am1 + am2;
+        // C3: lN^2 < 1 <=> sqrt(lN^2) < x0 = 1, tstar()'s slack test; a
+        // slack direction adds +0.0 to every accumulator.
+        if (lN2 < 1.0)
+        {
+            continue;
+        }
         const double lN = std::sqrt(lN2);
-        double t, dt;
-        tstar(T, lN, t, dt);
+        const double u = (lN - T.x0)/T.h;
+        const int i = u < last ? int(u) : last - 1;
+        const double dt = sl[i];
+        const double t = T.t[i] + dt*(lN - (T.x0 + i*T.h));
         const double g = R.w[q]*t/lN2;
         acc[0] += g*am0;
         acc[1] += g*am1;
@@ -339,12 +377,24 @@ inline void principal
     r.Kf = T.K*accK/(9.0*J);
 }
 
+//- principal() with the slope table built here (host tests).
+inline void principal
+(
+    const Table& T, const Rule& R, const double l[3], const double J,
+    Response& r
+)
+{
+    const std::vector<double> sl = slopes(T);
+    principal(T, R, l, J, r, sl.data());
+}
+
 //- THE per-cell entry: be (xx xy xz yy yz zz, isochoric) and J = phi0/a.
 //  Returns a Refusal code; Response is meaningful only when 0 is returned.
+//  sl: slopes(T) (the Memo holds them).
 inline int evaluate
 (
     const Table& T, const Rule& R, const double be[6], const double J,
-    Response& r
+    Response& r, const double* sl
 )
 {
     for (int k = 0; k < 6; ++k)
@@ -382,7 +432,7 @@ inline int evaluate
     r.l[0] = j13*std::sqrt(e1);
     r.l[1] = j13*std::sqrt(e2);
     r.l[2] = j13*std::sqrt(bzz);
-    principal(T, R, r.l, J, r);
+    principal(T, R, r.l, J, r, sl);
 
     const double c = r.c;
     const double s = r.s;
@@ -401,6 +451,26 @@ inline int evaluate
     }
     r.qf = -tr3;
     return ok;
+}
+
+//- Stage 2 (design 4.2, faceDirect): evaluations made outside a Memo (the
+//  evaluate() below); the solver makes none since C2.
+inline long& directEvaluations()
+{
+    static long n = 0;
+    return n;
+}
+
+//- evaluate() with the slope table built here, counted as direct.
+inline int evaluate
+(
+    const Table& T, const Rule& R, const double be[6], const double J,
+    Response& r
+)
+{
+    ++directEvaluations();
+    const std::vector<double> sl = slopes(T);
+    return evaluate(T, R, be, J, r, sl.data());
 }
 
 //- Table segment of a fibre stretch x, as tstar() picks it; -1 when slack.
@@ -530,6 +600,73 @@ inline double waveTangent
     return best;
 }
 
+//- Stage 2 C1: the constants of waveTangentBound(). Lm = max over the
+//  segments k of s_k/x_k^3 (x_k the left node), the bound phi[N, N'] <=
+//  Lm/2 rests on (t* >= 0, t*' <= s_k on segment k; report 05 #2);
+//  M2[p] = sum w (M_i^2 - M_j^2)^2 for the pairs (0 1), (0 2), (1 2).
+struct BoundConstants
+{
+    double Lm;
+    double M2[3];
+};
+
+inline BoundConstants boundConstants(const Table& T, const Rule& R)
+{
+    BoundConstants c = {0.0, {0.0, 0.0, 0.0}};
+    for (int k = 0; k < T.n - 1; ++k)
+    {
+        const double x = T.x0 + k*T.h;
+        const double s = (T.t[k + 1] - T.t[k])/T.h;
+        c.Lm = s/(x*x*x) > c.Lm ? s/(x*x*x) : c.Lm;
+    }
+    const int pi[3] = {0, 0, 1};
+    const int pj[3] = {1, 2, 2};
+    for (int p = 0; p < 3; ++p)
+    {
+        for (std::size_t q = 0; q < R.w.size(); ++q)
+        {
+            const double d = R.m[pi[p]][q] - R.m[pj[p]][q];
+            c.M2[p] += R.w[q]*d*d;
+        }
+    }
+    return c;
+}
+
+//- Stage 2 C1: kc_up >= waveTangent() (report 05 #2, the O(1) form of
+//  probe na05_gate.cpp kcUp): per pair max(u, v)(0.5 (tau_i/u + tau_j/v)
+//  + K (u + v) M2_p Lm/8)/J; kPair the three pair bounds. Slack test K7,
+//  lT < 1, as waveTangent(): at lT == 1 k_c > 0 (rest 1.658) and the bound
+//  is evaluated there.
+inline double waveTangentBound
+(
+    const Table& T, const BoundConstants& B, const Response& r,
+    const double J, double kPair[3]
+)
+{
+    kPair[0] = kPair[1] = kPair[2] = 0.0;
+    if (r.lT < 1.0)     // K7: l == 1 is taut
+    {
+        return 0.0;
+    }
+    const double sq[3] = {r.l[0]*r.l[0], r.l[1]*r.l[1], r.l[2]*r.l[2]};
+    const int pi[3] = {0, 0, 1};
+    const int pj[3] = {1, 2, 2};
+    double best = 0.0;
+    for (int p = 0; p < 3; ++p)
+    {
+        const double u = sq[pi[p]];
+        const double v = sq[pj[p]];
+        kPair[p] =
+            (u > v ? u : v)
+           *(
+                0.5*(r.tauP[pi[p]]/u + r.tauP[pj[p]]/v)
+              + T.K*(u + v)*B.M2[p]*B.Lm/8.0
+            )/J;
+        best = kPair[p] > best ? kPair[p] : best;
+    }
+    return best;
+}
+
 //- rev. 4 K6: the a-slope tensor of the applied fibre stress per unit G and
 //  per unit k (k = the share factor of the one weight, iS in an untorn
 //  cell), principal frame of r (A is coaxial with b at fixed be):
@@ -552,38 +689,129 @@ inline double slopeTensor
     return A[0] > A[1] ? A[0] : A[1];
 }
 
+//- Stage 2 (design 2026-12-06-S46-stage2 section 4.2): the per-step
+//  counters. hits/misses per slot kind (cell: slot < nCells; face: C2),
+//  wave passes exact (memo hit or miss) and gated (C1), direct: evaluations
+//  outside a Memo (directEvaluations()); resets, fieldDev, fieldPf: counted
+//  by the solver (cells set to be = I by the rupture loop; builds of the
+//  deviator and P_f fields); kernelTime: wall seconds over misses and
+//  exact wave misses only.
+struct Counts
+{
+    long cellHits = 0, cellMisses = 0, faceHits = 0, faceMisses = 0;
+    long waveHits = 0, waveMisses = 0, waveGated = 0, direct = 0;
+    long resets = 0, fieldDev = 0, fieldPf = 0;
+    double kernelTime = 0.0;
+    Counts& operator+=(const Counts& b)
+    {
+        cellHits += b.cellHits; cellMisses += b.cellMisses;
+        faceHits += b.faceHits; faceMisses += b.faceMisses;
+        waveHits += b.waveHits; waveMisses += b.waveMisses;
+        waveGated += b.waveGated; direct += b.direct;
+        resets += b.resets; fieldDev += b.fieldDev; fieldPf += b.fieldPf;
+        kernelTime += b.kernelTime;
+        return *this;
+    }
+    Counts operator-(const Counts& b) const
+    {
+        Counts c = *this;
+        c.cellHits -= b.cellHits; c.cellMisses -= b.cellMisses;
+        c.faceHits -= b.faceHits; c.faceMisses -= b.faceMisses;
+        c.waveHits -= b.waveHits; c.waveMisses -= b.waveMisses;
+        c.waveGated -= b.waveGated; c.direct -= b.direct;
+        c.resets -= b.resets; c.fieldDev -= b.fieldDev; c.fieldPf -= b.fieldPf;
+        c.kernelTime -= b.kernelTime;
+        return c;
+    }
+};
+
 //- rev. 4 K9: the exact per-slot memo. Key = every input evaluate() reads
 //  that can change at run time: be[0..5] and J, compared BIT FOR BIT
 //  (memcmp; == would merge -0.0 and +0.0, which give different tau_xy bits).
 //  T and R are bound at construction and never change. waveTangent reads
 //  (T, R, r, J) and r is a function of the key, so the same key covers it.
-//  A refused evaluation is never stored.
+//  A refused evaluation is never stored. Stage 2 C2: slots 0..nCells-1 are
+//  the cells, then each patch's faces in patch order (faceSlot()), so every
+//  cell and patch face has its own slot (empty patches have size 0).
 class Memo
 {
     Table T_;
     Rule R_;
+    std::vector<double> slope_;         // C3: slopes(T)
+    BoundConstants B_;                  // C1
+    std::size_t nCells_;
+    std::vector<std::size_t> patchStart_;   // C2: first slot of each patch
     std::vector<double> key_;           // 7 per slot
     std::vector<Response> resp_;
     std::vector<double> wave_;          // k_c, kPair[3] per slot
     std::vector<unsigned char> state_;  // 0 empty, 1 response, 2 response + wave
+    static double now()
+    {
+        return std::chrono::duration<double>
+        (
+            std::chrono::steady_clock::now().time_since_epoch()
+        ).count();
+    }
+    static std::vector<std::size_t> starts
+    (
+        const std::size_t nCells, const std::vector<std::size_t>& sizes
+    )
+    {
+        std::vector<std::size_t> s(sizes.size() + 1, nCells);
+        for (std::size_t p = 0; p < sizes.size(); ++p)
+        {
+            s[p + 1] = s[p] + sizes[p];
+        }
+        return s;
+    }
 public:
-    long hits = 0, misses = 0, waveHits = 0, waveMisses = 0;
-    Memo(const Table& T, const Rule& R, const std::size_t nSlots)
-    : T_(T), R_(R), key_(7*nSlots), resp_(nSlots), wave_(4*nSlots), state_(nSlots, 0) {}
+    Counts n;
+    Memo
+    (
+        const Table& T, const Rule& R, const std::size_t nCells,
+        const std::vector<std::size_t>& patchSizes = std::vector<std::size_t>()
+    )
+    :
+        T_(T), R_(R), slope_(slopes(T)), B_(boundConstants(T, R)),
+        nCells_(nCells), patchStart_(starts(nCells, patchSizes)),
+        key_(7*patchStart_.back()), resp_(patchStart_.back()),
+        wave_(4*patchStart_.back()), state_(patchStart_.back(), 0)
+    {}
     const Rule& rule() const { return R_; }
+    std::size_t nSlots() const { return patchStart_.back(); }
+    //- C2: the slot of face i of patch p.
+    std::size_t faceSlot(const std::size_t p, const std::size_t i) const
+    {
+        return patchStart_[p] + i;
+    }
+    //- the counters with the direct evaluations made so far.
+    Counts snapshot() const
+    {
+        Counts c = n;
+        c.direct = directEvaluations();
+        return c;
+    }
+    void resetCounts()
+    {
+        n = Counts();
+        directEvaluations() = 0;
+    }
     int evaluate(const std::size_t slot, const double be[6], const double J, Response& r)
     {
         double k[7];
         std::memcpy(k, be, 6*sizeof(double));
         k[6] = J;
+        const bool face = slot >= nCells_;
         if (state_[slot] && std::memcmp(k, &key_[7*slot], sizeof k) == 0)
         {
-            ++hits;
+            ++(face ? n.faceHits : n.cellHits);
             r = resp_[slot];
             return ok;
         }
-        ++misses;
-        const int code = fibreNetworkKernel::evaluate(T_, R_, be, J, r);
+        ++(face ? n.faceMisses : n.cellMisses);
+        const double t0 = now();
+        const int code = fibreNetworkKernel::evaluate(T_, R_, be, J, r, slope_.data());
+        n.kernelTime += now() - t0;
         if (code != ok)
         {
             state_[slot] = 0;
@@ -601,16 +829,32 @@ public:
         double* w = &wave_[4*slot];
         if (state_[slot] == 2)
         {
-            ++waveHits;
+            ++n.waveHits;
         }
         else
         {
-            ++waveMisses;
+            ++n.waveMisses;
+            const double t0 = now();
             w[0] = fibreNetworkKernel::waveTangent(T_, R_, resp_[slot], key_[7*slot + 6], w + 1);
+            n.kernelTime += now() - t0;
             state_[slot] = 2;
         }
         kPair[0] = w[1]; kPair[1] = w[2]; kPair[2] = w[3];
         return w[0];
+    }
+    //- C1 (same precondition): kc_up, with kPair its pair bounds, where
+    //  kc_up (1 + 1e-9) <= rLim stiff* (rLim: the caller's ratio limit,
+    //  S26's 4), else the exact waveTangent(). A NaN takes the exact pass.
+    double gatedWaveTangent(const std::size_t slot, const double rLim, double kPair[3])
+    {
+        const Response& r = resp_[slot];
+        const double up = waveTangentBound(T_, B_, r, key_[7*slot + 6], kPair);
+        if (up*(1.0 + 1e-9) <= rLim*r.stiff)
+        {
+            ++n.waveGated;
+            return up;
+        }
+        return waveTangent(slot, kPair);
     }
 };
 

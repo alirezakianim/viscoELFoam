@@ -102,7 +102,9 @@ def damage_is_kliuchnikov_eq6(src: str) -> bool:
     # S44 (design 2026-12-01-S44 rev. 1 R2): in skeleton cells Eq. 6's form on L = f^-1(sigE), the stress-equivalent stretch.
     k = flat(NPK.read_text())
     return (
-        "constnetworkPressureKernel::TearLawtl=networkPressureKernel::tearLaw(present,isSkelC,refI[celli],theta,b1,stR.sigE,scR,sLfR,rampStretch,lc,lf,dlf,Rc);constscalardsLaw=tl.dsLaw;" in b
+        # S46 stage 2 4.3 (design 2026-12-06-S46-stage2 rev. 2; re-check 11 D1): the one call is the two-way dispatch; its isochoric branch is today's call
+        "constnetworkPressureKernel::TearLawtl=tearTotal_?networkPressureKernel::tearLawTotal(present,isSkelC,refI[celli],theta,b1,lT,lc,lf,dlf,Rc)"
+        ":networkPressureKernel::tearLaw(present,isSkelC,refI[celli],theta,b1,stR.sigE,scR,sLfR,rampStretch,lc,lf,dlf,Rc);constscalardsLaw=tl.dsLaw;" in b
         and "constdoublel1=std::sqrt(b1);if(l1>=lc){t.stretchTear=true;}"
         "elseif(l1>lf){t.dsLaw=1.0-std::exp(-(l1-lf)/(2.0*dlf));}" in k
         and "t.L=stretchOf(sigE);t.dsLaw=1.0-std::exp(-(t.L-lf)/(2.0*dlf));" in k

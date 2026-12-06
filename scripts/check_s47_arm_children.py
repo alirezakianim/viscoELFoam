@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""S47: the four arms of BATCH 108 (cores test and benchmark) construct, and restart_driver.py accepts exactly the declared differences. (BATCH 107's six digit-gate arms G0 GA GB GC GD GX returned and are retired; their checks went with them: the
+"""RETIRED 2026-12-06 (BATCH 108 returned and retired): left on disk for the record, NOT run by the build (its arm ids are retired controls children; check_active_set clause (c) scans only what the build runs). A revive of S47_AB0..3 brings it back: re-add its build call and dry_run call then.
+
+S47: the four arms of BATCH 108 (cores test and benchmark) construct, and restart_driver.py accepts exactly the declared differences. (BATCH 107's six digit-gate arms G0 GA GB GC GD GX returned and are retired; their checks went with them: the
 generator's S47_ARM_ROWS still carries their rows, so a revive generates them again, but nothing here reads them.)
 
 Offline, no OpenFOAM. In a TEMP COPY of the three case directories (the real tree is never written) it

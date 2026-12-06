@@ -204,6 +204,45 @@ inline TearLaw tearLaw
 }
 
 
+//- S46 stage 2 (design 2026-12-06-S46-stage2 rev. 2 section 4.3; T/DECISIONS
+//  D6): THE TEAR LAW under tearStretchMeasure `total`. In a present skeleton
+//  cell outside the override the measure is the caller's lT = cbrt(phi0/a)
+//  sqrt(b1) (J_a = phi0/a, skeletonLawKernel's own): a tear iff lT >= lc,
+//  the ramp d* = 1 - exp(-(lT - lf)/(2 dlf)) with L = lT for lf < lT < lc,
+//  no packing relief (cJ is the compaction effect). R3 (the override first)
+//  and R4 (a present non-skeleton cell, sqrt(b1)) are tearLaw's own branches,
+//  which read no stress: tearLaw is called there with no stress at all.
+inline TearLaw tearLawTotal
+(
+    const bool present, const bool isSkel,
+    const double ref, const double theta, const double b1,
+    const double lT,
+    const double lc, const double lf, const double dlf, const double Rc
+)
+{
+    if (!present || !isSkel || volumetricTear(isSkel, ref, theta, Rc))
+    {
+        return tearLaw
+        (
+            present, isSkel, ref, theta, b1, 0.0, 0.0, 0.0,
+            [](const double) { return -1.0; }, lc, lf, dlf, Rc
+        );
+    }
+    TearLaw tt = {0.0, false, false, -1.0};
+    if (lT >= lc)
+    {
+        tt.stretchTear = true;
+        tt.dsLaw = 1.0;
+    }
+    else if (lT > lf)
+    {
+        tt.L = lT;
+        tt.dsLaw = 1.0 - std::exp(-(lT - lf)/(2.0*dlf));
+    }
+    return tt;
+}
+
+
 //- S33 2.1 (Alireza's ruling D2): the reference reset. Where the cell holds
 //  no intact content after this step's partition rewrite (pI == 0) and its
 //  reference is at or above its content (a dilated cell), ref <- theta at
