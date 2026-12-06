@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""S47: the ten arms of BATCH 107 (digit gate) and BATCH 108 (cores test) construct, and restart_driver.py accepts exactly the declared differences.
+"""S47: the four arms of BATCH 108 (cores test and benchmark) construct, and restart_driver.py accepts exactly the declared differences. (BATCH 107's six digit-gate arms G0 GA GB GC GD GX returned and are retired; their checks went with them: the
+generator's S47_ARM_ROWS still carries their rows, so a revive generates them again, but nothing here reads them.)
 
 Offline, no OpenFOAM. In a TEMP COPY of the three case directories (the real tree is never written) it
-  1. generates W86_M22 and the ten S47 children (create_cases.py with each launch's filter words: a launch set is capped at 8 GiB);
-  2. checks each arm's dictionaries against W86_M22's: ONLY the lines of its row differ (nPhaseCorrectors: the declared number of phase passes, cellSetProbeFile, blockSolverThreads, deltaT/adjustTimeStep);
+  1. generates W86_M22 and the four S47 children (create_cases.py with the launch's filter words: a launch set is capped at 8 GiB);
+  2. checks each arm's dictionaries against W86_M22's: ONLY the lines of its row differ (cellSetProbeFile, blockSolverThreads, deltaT/adjustTimeStep);
   3. lays out a stub SOURCE (W86_M22's generated constant/ and system/ with the source's own two phase passes and no solver threads, a full write 0.0242 at uniform/time index 1034, a log with the S34 marker)
-     and runs restart_driver.restart(...) for each arm (exit 0) and for NEGATIVES (each must raise RestartError with the stated code): the declared number of passes is the case's (GB at 2, GA at 1), the
-     declared threads are the case's, an undeclared difference, the fixed step left adaptive, the source without the S34 marker, the wrong write index;
-  4. the generator's own refusals for the rows, on the controls (each must fail generation): GB at 2 passes, GA at 1, GD at 1 thread, AB2 at 6 threads, G0 naming the cell-set file, a dump key off AB0, a stray
-     S47 key on W86_M22, an unknown arm;
-  5. S47_G0's card holds no entry release e8ed9d27 refuses (OI-175): the entries and words release 8296be69 added to the solver's dictionary reads are listed below (the diff of the two tagged sources, taken
-     2026-12-05 with `git diff digest-41da4ec1d358 digest-9a1d7ed6d67e -- user-applications/phaseClotAxisymmetricFluid/phaseClotAxisymmetricFluid.C`) and G0 carries none of them while GA (release 8296be69) does,
-     so the check can fail.
+     and runs restart_driver.restart(...) for each arm (exit 0) and for NEGATIVES (each must raise RestartError with the stated code): the declared number of passes is the case's, the declared threads are
+     the case's, an undeclared difference, the fixed step left adaptive, the source without the S34 marker, the wrong write index;
+  4. the generator's own refusals for the rows, on the controls (each must fail generation): AB1 at 2 passes or none, AB2 at 6 threads, AB1 at 2 threads, a dump key off AB0, AB0's dump step outside its steps,
+     a stray S47 key on W86_M22, an unknown arm, a step count the row does not have, a reference library the row does not name.
 Run: python3 -I -B scripts/check_s47_arm_children.py [--self-test]      exit 0 = every check passed.
 """
 from __future__ import annotations
@@ -29,16 +27,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("AM2020_planar_mural_detachment", "AM2020_mural_geometry_gate", "AM2020_straight_tube_growth_mechanics_smoke")
-GATE = ("G0", "GA", "GB", "GC", "GD", "GX")
 CORES = ("AB0", "AB1", "AB2", "AB3")
 P = "constant/phaseClotProperties"
 # what each arm may differ in from the regenerated W86_M22 (one shipped pass, no declared threads, no cell-set file)
-WANT = {"G0": {"nPhaseCorrectors"}, "GA": {"nPhaseCorrectors", "cellSetProbeFile"}, "GB": {"cellSetProbeFile"}, "GC": {"nPhaseCorrectors", "cellSetProbeFile"},
-        "GD": {"cellSetProbeFile", "blockSolverThreads"}, "GX": {"nPhaseCorrectors", "cellSetProbeFile"},
-        "AB0": {"cellSetProbeFile", "blockSolverThreads"}, "AB1": {"cellSetProbeFile", "blockSolverThreads"}, "AB2": {"cellSetProbeFile"}, "AB3": {"cellSetProbeFile", "blockSolverThreads"}}
-# release 8296be69 added to the solver's dictionary reads (and release e8ed9d27 has no such read): the entry cellSetProbeFile and the skeletonLaw word fibreNetwork
-S46_ADDED_ENTRIES = ("cellSetProbeFile",)
-S46_ADDED_WORDS = {"skeletonLaw": ("fibreNetwork",)}
+WANT = {"AB0": {"cellSetProbeFile", "blockSolverThreads"}, "AB1": {"cellSetProbeFile", "blockSolverThreads"}, "AB2": {"cellSetProbeFile"}, "AB3": {"cellSetProbeFile", "blockSolverThreads"}}
 FAILS: list[str] = []
 
 
@@ -114,26 +106,18 @@ def must_refuse(driver, case_dir: Path, source: Path, code: int, label: str) -> 
     check(False, f"NEGATIVE {label}: NOT refused (expected exit {code})")
 
 
-def g0_card_defects(props_text: str) -> list:
-    """The entries or words of a dictionary that release e8ed9d27 does not read (what release 8296be69 added): [] = none."""
-    text = re.sub(r"//[^\n]*", "", props_text)
-    out = [f"entry {k}" for k in S46_ADDED_ENTRIES if re.search(rf"(?m)^\s*{k}\s", text)]
-    for key, words in S46_ADDED_WORDS.items():
-        out += [f"{key} {w}" for w in words if re.search(rf"(?m)^\s*{key}\s+{w}\s*;", text)]
-    return out
-
-
 def run_checks() -> None:
     with tempfile.TemporaryDirectory(prefix="s47arms_") as t:
         tmp = Path(t)
-        case = generate(tmp, [["W86_M22"], [f"S47_{a}" for a in GATE], [f"S47_{a}" for a in CORES]])
+        case = generate(tmp, [["W86_M22"], [f"S47_{a}" for a in CORES]])
         runs = case / "runs"
-        if not (runs / "S47_GA").is_dir():
+        if not (runs / "S47_AB1").is_dir():
+            check(False, "generation left no S47_AB1 directory: nothing below can be read")
             return
         driver = load_driver(case)
         m22 = runs / "W86_M22"
         # ---- 2. dictionaries against the parent
-        for arm in GATE + CORES:
+        for arm in CORES:
             d = runs / f"S47_{arm}"
             got = set()
             for rel in (P, "constant/physicalProperties", "constant/momentumTransport", "system/fvSchemes", "system/fvSolution", "system/controlDict", "system/blockMeshDict"):
@@ -152,7 +136,7 @@ def run_checks() -> None:
         src = stub_source(case, "W86_M22", tmp / "src")
         work = tmp / "restart"
         work.mkdir()
-        for arm in GATE + CORES:
+        for arm in CORES:
             c = arm_case(case, arm, work)
             try:
                 rec = driver.restart(c, src, apply=False)
@@ -174,19 +158,17 @@ def run_checks() -> None:
                 (s2 / rel).write_text(fn((s2 / rel).read_text()))
             must_refuse(driver, c, s2, code, label)
         passes = lambda n: (lambda t: re.sub(r"(?m)^nPhaseCorrectors\s+[^;]*;", f"nPhaseCorrectors {n};", t))
-        neg("GB: the case keeps the source's 2 passes while child.json declares 1", "GB", 3, edit={P: passes(2)})
-        neg("GA: the case runs 1 pass while child.json declares 2", "GA", 3, edit={P: passes(1)})
-        neg("GB: child.json declares 2 passes against the case's 1", "GB", 3, spec=lambda j: j.__setitem__("n_phase_corrector_count", 2))
-        neg("GD: the blockSolverThreads line is absent from the case", "GD", 3, edit={P: lambda t: re.sub(r"(?m)^blockSolverThreads[^\n]*\n", "", t)})
-        neg("GD: blockSolverThreads 4 against the declared 2", "GD", 3, edit={P: lambda t: re.sub(r"(?m)^blockSolverThreads\s+[^;]*;", "blockSolverThreads 4;", t)})
+        neg("AB1: the case keeps the source's 2 passes while child.json declares 1", "AB1", 3, edit={P: passes(2)})
+        neg("AB1: child.json declares 2 passes against the case's 1", "AB1", 3, spec=lambda j: j.__setitem__("n_phase_corrector_count", 2))
+        neg("AB1: the blockSolverThreads line is absent from the case", "AB1", 3, edit={P: lambda t: re.sub(r"(?m)^blockSolverThreads[^\n]*\n", "", t)})
+        neg("AB1: blockSolverThreads 4 against the declared 1", "AB1", 3, edit={P: lambda t: re.sub(r"(?m)^blockSolverThreads\s+[^;]*;", "blockSolverThreads 4;", t)})
         neg("AB2: a blockSolverThreads line nothing declares", "AB2", 3, edit={P: lambda t: t.replace("nPhaseCorrectors 1;", "nPhaseCorrectors 1;\nblockSolverThreads 6;")})
-        neg("GB: cellSetProbeFile names another file", "GB", 3, edit={P: lambda t: re.sub(r'(?m)^(cellSetProbeFile\s+)"?[^";]*"?;', r'\1"other.txt";', t)})
-        neg("G0: a cellSetProbeFile line the source never had (release e8ed9d27 reads none)", "G0", 3, edit={P: lambda t: t.replace("nPhaseCorrectors 2;", 'nPhaseCorrectors 2;\ncellSetProbeFile "constant/s46Gate3Cells.txt";')})
-        neg("GB: an undeclared dictionary difference (G changed)", "GB", 3, edit={P: lambda t: re.sub(r"(?m)^G (\S+);", lambda m: "G 99;", t)})
-        neg("GB: fixed step left adaptive (adjustTimeStep yes)", "GB", 3, edit={"system/controlDict": lambda t: t.replace("adjustTimeStep no;", "adjustTimeStep yes;")})
-        neg("GB: the source's log has no S34 marker", "GB", 4, marker=False)
-        neg("GB: the write's index is not 1034", "GB", 4, source_edit={"0.0242/uniform/time": lambda t: t.replace("index 1034;", "index 1033;")})
-        neg("GB: no restart_source_index in child.json", "GB", 4, spec=lambda j: j.pop("restart_source_index"))
+        neg("AB1: cellSetProbeFile names another file", "AB1", 3, edit={P: lambda t: re.sub(r'(?m)^(cellSetProbeFile\s+)"?[^";]*"?;', r'\1"other.txt";', t)})
+        neg("AB1: an undeclared dictionary difference (G changed)", "AB1", 3, edit={P: lambda t: re.sub(r"(?m)^G (\S+);", lambda m: "G 99;", t)})
+        neg("AB1: fixed step left adaptive (adjustTimeStep yes)", "AB1", 3, edit={"system/controlDict": lambda t: t.replace("adjustTimeStep no;", "adjustTimeStep yes;")})
+        neg("AB1: the source's log has no S34 marker", "AB1", 4, marker=False)
+        neg("AB1: the write's index is not 1034", "AB1", 4, source_edit={"0.0242/uniform/time": lambda t: t.replace("index 1034;", "index 1033;")})
+        neg("AB1: no restart_source_index in child.json", "AB1", 4, spec=lambda j: j.pop("restart_source_index"))
         # ---- 4. the generator's own refusals for the rows, on the CONTROLS (each must fail generation)
         base = json.loads((case / "constant" / "mainCaseControls.json").read_text())
 
@@ -201,28 +183,17 @@ def run_checks() -> None:
             done = subprocess.run([sys.executable, "-I", "-B", str(k / "scripts" / "create_cases.py")] + words, capture_output=True, text=True, cwd=k)
             shutil.rmtree(sub)      # three case copies per negative: kept, 15 of them filled the build machine's disk (release of 2026-12-05)
             check(done.returncode != 0, f"NEGATIVE (generator) {label}: refused (exit {done.returncode}): {(done.stderr.strip().splitlines() or [''])[-1][:170]}")
-        gwords = [f"S47_{a}" for a in GATE]
         cwords = [f"S47_{a}" for a in CORES]
-        gen_negative("GB at 2 phase passes (a declaration the savings binary's arm does not run)", lambda k: k["S47_GB"].__setitem__("n_phase_corrector_count", 2), gwords)
-        gen_negative("GA at 1 phase pass (the old binary on a dictionary it never ran)", lambda k: k["S47_GA"].__setitem__("n_phase_corrector_count", 1), gwords)
-        gen_negative("GB without n_phase_corrector_count", lambda k: k["S47_GB"].pop("n_phase_corrector_count"), gwords)
-        gen_negative("GD at 1 solver thread (equal to the arm it controls: inert)", lambda k: k["S47_GD"].__setitem__("block_solver_threads", 1), gwords)
+        gen_negative("AB1 at 2 phase passes (a declaration the savings binary's arm does not run)", lambda k: k["S47_AB1"].__setitem__("n_phase_corrector_count", 2), cwords)
+        gen_negative("AB1 without n_phase_corrector_count", lambda k: k["S47_AB1"].pop("n_phase_corrector_count"), cwords)
         gen_negative("AB2 at 6 solver threads (the cores arm takes MKL_NUM_THREADS)", lambda k: k["S47_AB2"].__setitem__("block_solver_threads", 6), cwords)
         gen_negative("AB1 at 2 solver threads (the one-thread arm)", lambda k: k["S47_AB1"].__setitem__("block_solver_threads", 2), cwords)
-        gen_negative("G0 naming the cell-set file (release e8ed9d27 reads none)", lambda k: k["S47_G0"].__setitem__("cell_set_probe_file", "constant/s46Gate3Cells.txt"), gwords)
-        gen_negative("GA on the live solver (solver_library absent)", lambda k: k["S47_GA"].pop("solver_library"), gwords)
-        gen_negative("GB on the s46 library", lambda k: k["S47_GB"].__setitem__("solver_library", "s46"), gwords)
+        gen_negative("AB1 on the s46 library (no row of BATCH 108 names a reference library)", lambda k: k["S47_AB1"].__setitem__("solver_library", "s46"), cwords)
         gen_negative("a dump key on AB1 (only AB0 writes the system)", lambda k: k["S47_AB1"].__setitem__("linear_system_steps", [1036]), cwords)
         gen_negative("AB0's dump step outside its steps", lambda k: k["S47_AB0"].__setitem__("linear_system_steps", [1036, 1099]), cwords)
-        gen_negative("an unknown arm name", lambda k: k["S47_GB"].__setitem__("s47_arm", "GZ"), gwords)
-        gen_negative("GB at 41 steps", lambda k: k["S47_GB"].__setitem__("restart_probe_steps", 41), gwords)
+        gen_negative("an unknown arm name", lambda k: k["S47_AB1"].__setitem__("s47_arm", "GZ"), cwords)
+        gen_negative("AB1 at 41 steps", lambda k: k["S47_AB1"].__setitem__("restart_probe_steps", 41), cwords)
         gen_negative("W86_M22 naming n_phase_corrector_count (a key nothing reads there)", lambda k: k["W86_M22"].__setitem__("n_phase_corrector_count", 1), ["W86_M22"])
-        # ---- 5. S47_G0's card against the entries release e8ed9d27 does not read
-        g0, ga = (runs / "S47_G0" / P).read_text(), (runs / "S47_GA" / P).read_text()
-        check(g0_card_defects(g0) == [], f"S47_G0's phaseClotProperties holds no entry or word added after release e8ed9d27 ({g0_card_defects(g0)})")
-        check(g0_card_defects(ga) != [], f"the entry list can fail: S47_GA (release 8296be69) carries {g0_card_defects(ga)}")
-        check(g0_card_defects(g0.replace("nPhaseCorrectors 2;", 'nPhaseCorrectors 2;\ncellSetProbeFile "constant/s46Gate3Cells.txt";')) != [], "NEGATIVE: a cellSetProbeFile planted in G0's card is found")
-        check(g0_card_defects(re.sub(r"(?m)^skeletonLaw\s+\S+;", "skeletonLaw fibreNetwork;", g0)) != [], "NEGATIVE: skeletonLaw fibreNetwork planted in G0's card is found")
 
 
 def main() -> int:

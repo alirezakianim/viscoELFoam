@@ -3,6 +3,27 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 34e5121e (2026-12-05): conditional refinement removed; BATCH 107 retired, BATCH 108 is the default
+
+### Solver
+
+- **Conditional refinement removed.** On the digit-gate run the unrefined
+  final solve never met the accept test, so every step solved twice (about
+  0.75 s more per step). The final back-substitution is refined again, as in
+  release 8296be69. The answer is unchanged: the gate run matched the earlier
+  build to every printed digit.
+- One stress evaluation and one phase pass stay. The phase pass halved the
+  phase-field time (about 0.75 s per step).
+
+### Cases
+
+- **BATCH 107 retired.** Its six arms returned and were read; they are kept in
+  `archive/retiredChildren.json`.
+- **BATCH 108 is the default launch** (no longer staged), with its launch
+  values unchanged.
+- The digit-gate reader sets aside two log lines that only the newer binary
+  prints when it compares the two older binaries.
+
 ## Release 5c9cb17e (2026-12-05): three step-cost savings, a matrix switch, a cores test and a solver benchmark (S47); BATCH 107 and 108
 
 ### Solver

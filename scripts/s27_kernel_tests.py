@@ -15,11 +15,6 @@ for the FE negative, death by signal). The live tree is never written.
 Optional: --shipped-kernel-dir DIR (default: the pre-S27 backup
 ../OpenFoam_blood_archive/solver_backups/2026-10-20_pre_S27, if present)
 compares K2-C's all-skeleton digests with the pre-S27 kernel (bitwise).
-S47 (design 2026-12-05-S47 section 2.2): the live final solve is refined
-only when its residual fails the stale-redo pair, while the pre-S27 kernel
-always refined it, so the live side of that comparison is built with the
-refined repeat forced (a copy; the design's red team: the repeat returns
-today's answer bitwise). The comparison judges the mask, not the solve.
 
 Exit 0: every expectation met. 1: one is not. 2: setup (no compiler output,
 no UMFPACK).
@@ -109,8 +104,6 @@ SITES = {
                      "        if (false)\n        {\n            s.bEl[bf] = 0;"),
 }
 UNMASKED = [(PRED, "    (void)c; (void)o; (void)n;\n    return true;")]
-# S47 section 2.2's accept test on the unrefined final solve; forced true, the final solve is refined as before S47
-S47_REFINE = ("    if (finalRes > LU::staleRedoLinRes || finalResScaled > LU::staleRedoLinResScaled)\n", "    if (true)\n")
 
 
 def main() -> int:
@@ -187,8 +180,6 @@ def main() -> int:
         else:
             rc, out = blk("blive")
             expect_pass("live: K2-C", rc, out, BKM)
-            rc, out = blk("bliveRefined", {"blockCoupledKernel.H": [S47_REFINE]})
-            expect_pass("live: K2-C with S47's refined repeat forced", rc, out, BKM)
             liveDig = re.findall(r"^DIGEST (\S+) (\S+)$", out, re.M)
             rc, out = blk("bnone", {"blockCoupledKernel.H": UNMASKED})
             expect_fail("NEG K2-C do nothing (no mask)", rc, out, BKM)
@@ -212,8 +203,7 @@ def main() -> int:
                 shipDig = re.findall(r"^DIGEST (\S+) (\S+)$", out, re.M)
                 expect_fail("NEG K2-C the pre-S27 kernel itself", rc, out, BKM)
                 ok = len(liveDig) == 2 and liveDig == shipDig
-                rows.append(("K2-C all-skeleton digests (S47 refined repeat forced) == pre-S27 kernel (bitwise)", ok,
-                             f"live {liveDig} pre {shipDig}"))
+                rows.append(("K2-C all-skeleton digests == pre-S27 kernel (bitwise)", ok, f"live {liveDig} pre {shipDig}"))
             else:
                 rows.append(("K2-C all-skeleton digests vs pre-S27 kernel: SKIPPED (no " + str(shp) + ")", True, "skipped"))
 

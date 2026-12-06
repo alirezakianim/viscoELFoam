@@ -717,8 +717,8 @@ def build_key():
 def runner_wiring():
     for argv, ok in (([], True), (["--checkpoint-minutes", "0"], True), (["--checkpoint-minutes", "30"], True), (["--checkpoint-minutes", "-1"], False), (["--checkpoint-minutes", "x"], False)):
         try:
-            # --only: the unfiltered selection holds children that need a reference library flag (S47_G0, GA, GC); S47_GB runs this build
-            got = nbsel.runner_accepts(["python3", "run_main_case_colab.py", "--only", "S47_GB"] + argv)
+            # no --only: no active child names a reference library (BATCH 107's S47_G0, GA, GC are retired), so the unfiltered selection needs no library flag
+            got = nbsel.runner_accepts(["python3", "run_main_case_colab.py"] + argv)
             assert ok and got.checkpoint_minutes == (float(argv[1]) if argv else 30.0), argv
         except nbsel.LaunchError:
             assert not ok, argv

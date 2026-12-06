@@ -2327,9 +2327,8 @@ static_assert
 //                             or `fresh`, numeric factorisation every call;
 //    stats(s)                 right after factor: its statistics into s;
 //    backSolve(A, rhs, x, refine)
-//                             nNonOrth times unrefined, then once refined
-//                             when the last fails the stale-redo lines (S47);
-//                             it overwrites x, seeded from x0 on the first;
+//                             nNonOrth times (refine on the last only); it
+//                             overwrites x, seeded from x0 on the first;
 //    irTaken()                after each backSolve: refinement steps taken;
 //    solveStats(s)            after the last backSolve.
 //  and the stale-redo lines staleRedoLinRes, staleRedoLinResScaled (static
@@ -2400,10 +2399,11 @@ inline void blockSolveAttempt
                 rhs[lay.row[idx(m.nei[f], pOff)]] += e;
             }
         }
-        // S47 section 2.2: every back-substitution runs unrefined; the final
-        // one is repeated refined below only when its residual asks for it.
+        // S30 section 2.6: an earlier back-substitution only supplies p* to
+        // the explicit correction and is not refined; the final one is.
+        const bool refine = it == nSolve - 1;
         const auto t0 = std::chrono::steady_clock::now();
-        const int st = lu.backSolve(A, rhs, xc, false);
+        const int st = lu.backSolve(A, rhs, xc, refine);
         s.tSolve += std::chrono::duration<double>
         (
             std::chrono::steady_clock::now() - t0
@@ -2412,7 +2412,7 @@ inline void blockSolveAttempt
         {
             s.irFirst = lu.irTaken();
         }
-        if (it == nSolve - 1)
+        if (refine)
         {
             s.irFinal = lu.irTaken();
         }
@@ -2430,30 +2430,6 @@ inline void blockSolveAttempt
     lu.solveStats(s);
     residualNorms(A, xc, rhs, s.rNorm, s.bNorm);
     scaledResidualNorms(A, xc, rhs, s.rsNorm, s.bsNorm);
-    // S47 section 2.2: the unrefined final solve is accepted on the stale-
-    // redo pair (the lines solveStep judges a kept analysis by); otherwise
-    // it is repeated refined on the same rhs and factor, today's solve.
-    const double finalRes = s.bNorm > 0 ? s.rNorm/s.bNorm : s.rNorm;
-    const double finalResScaled = s.bsNorm > 0 ? s.rsNorm/s.bsNorm : s.rsNorm;
-    if (finalRes > LU::staleRedoLinRes || finalResScaled > LU::staleRedoLinResScaled)
-    {
-        const auto t0 = std::chrono::steady_clock::now();
-        const int st = lu.backSolve(A, rhs, xc, true);
-        s.tSolve += std::chrono::duration<double>
-        (
-            std::chrono::steady_clock::now() - t0
-        ).count();
-        s.irFinal = lu.irTaken();
-        if (st != LU::statusOk)
-        {
-            s.status = st;
-            s.stage = 3;
-            return;
-        }
-        lu.solveStats(s);
-        residualNorms(A, xc, rhs, s.rNorm, s.bNorm);
-        scaledResidualNorms(A, xc, rhs, s.rsNorm, s.bsNorm);
-    }
 }
 
 

@@ -154,7 +154,8 @@ def read_gates(logs: dict, env: dict, child_env: dict) -> list:
         return rows + [(g, "NOT READ", "no floor") for g in ("G0", "X", "F1", "F2", "F3", "D2", "R", "F5", "GD")]
     add("FLOOR", "PASS", f"GA and GC equal in every non-timer token over 40 steps; memory band {band * 1e3:.3f} MB < {RSS_BAND_GB * 1e3:.0f} MB")
     # ---- G0
-    pr = [x for x in g2b.compare(logs["GA"], logs["G0"], 20) if not x.startswith("rssGB")]     # ruling R1: memory against RSS_BAND_GB, not compare's 2 MB
+    s46_only = lambda d: b"".join(l for l in d.splitlines(True) if not l.startswith((b"PHASE_CLOT_GATE3_EDGE", b"PHASE_CLOT_GATE3_SET")))     # lines release 8296be69 added (S46 Gate 3); e8ed9d27 cannot print them (BATCH 107 read 2026-12-05: 1329 against 1308 lines, 0 differing tokens without them)
+    pr = [x for x in g2b.compare(s46_only(logs["GA"]), s46_only(logs["G0"]), 20) if not x.startswith("rssGB")]     # ruling R1: memory against RSS_BAND_GB, not compare's 2 MB
     r0 = max((abs(x - y) for x, y in zip(rss(P["GA"])[:20], rss(P["G0"])[:20])), default=float("nan"))
     mem = "" if r0 < RSS_BAND_GB else f"rssGB(GA) - rssGB(G0) reaches {r0 * 1e3:.3f} MB (band {RSS_BAND_GB * 1e3:.0f} MB)"
     if pr:
@@ -345,6 +346,8 @@ def self_test() -> int:
     run("GA and GC differ only in timers and 1 MB of memory", "FLOOR", "PASS", {"GC": lambda d: edit(edit(d, "tSolve", lambda v: v * 1.07), "rssGB", lambda v: v + 0.001)})
     # G0
     run("NEGATIVE one digit of one S23 value differs in G0", "G0", "FAIL", {"G0": lambda d: d.replace(b"tornCells=732 tornFaces=732", b"tornCells=732 tornFaces=733", 1)})
+    run("G0 prints no GATE3 lines (release e8ed9d27 has none; BATCH 107)", "G0", "PASS", {"G0": lambda d: b"".join(l for l in d.splitlines(True) if not l.startswith(b"PHASE_CLOT_GATE3_"))})
+    run("NEGATIVE G0 prints no GATE3 lines and one S23 digit differs", "G0", "FAIL", {"G0": lambda d: b"".join(l for l in d.splitlines(True) if not l.startswith(b"PHASE_CLOT_GATE3_")).replace(b"tornCells=732 tornFaces=732", b"tornCells=732 tornFaces=733", 1)})
     run("NEGATIVE G0 differs in a non-clock S19 key (linRes)", "G0", "FAIL", {"G0": lambda d: sub_line(d, b"PHASE_CLOT_S19", "linRes", lambda v: v * 1.0000001, 12)})
     # X
     run("X: 1e-16 relative change of a product", "X", "PASS", {"GX": lambda d: sub_line(d, b"PHASE_CLOT_S31", "devResidualMag", lambda v: v * (1 + 1e-16), 1)})
@@ -433,7 +436,7 @@ def self_test() -> int:
              ("\nF5_IR0, F5_TSOLVE, F5_PHASE = 0.90, 0.70, 0.75", "\nF5_IR0, F5_TSOLVE, F5_PHASE = 0.0, 9.0, 9.0", "F5", {"GB": lambda d: edit(d, "tSolve", lambda v: v * 1.6)}, "PASS"),
              ("    elif ed != eb:\n", "    elif False:\n", "D2", {"GB": lambda d: d.replace(b"step=1039 cell=111", b"step=1040 cell=111"), "GD": lambda d: d.replace(b"step=1039 cell=111", b"step=1041 cell=111")}, "FAIL"),
              ("    logs = {a: masked(v) for a, v in logs.items()}\n", "", "FLOOR", {"GA": gate3_set("S47_GA"), "GC": gate3_set("S47_GC")}, "NOT READ"),
-             ("    pr = [x for x in g2b.compare(logs[\"GA\"], logs[\"G0\"], 20) if not x.startswith(\"rssGB\")]", "    pr = [x for x in [] if not x.startswith(\"rssGB\")]", "G0", {"G0": lambda d: d.replace(b"tornFaces=732", b"tornFaces=733", 1)}, "PASS")]
+             ("    pr = [x for x in g2b.compare(s46_only(logs[\"GA\"]), s46_only(logs[\"G0\"]), 20) if not x.startswith(\"rssGB\")]", "    pr = [x for x in [] if not x.startswith(\"rssGB\")]", "G0", {"G0": lambda d: d.replace(b"tornFaces=732", b"tornFaces=733", 1)}, "PASS")]
     for old, new, gate, ed, want in edits:
         assert src.count(old) == 1, old
         ns = {"__name__": "mutant", "__file__": __file__}

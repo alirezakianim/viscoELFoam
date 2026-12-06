@@ -432,9 +432,9 @@ def s23_generator_negatives(only: str | None = None) -> None:
 
 
 def s47_arm_children_checks(only: str | None = None) -> None:
-    """S47 (design research/designs/2026-12-05-S47-step-cost-savings-and-benchmark.md sections 5 and 6): the ten arms of BATCH 107 and 108 construct in a temp copy (no new build_case site: scripts/check_s47_arm_children.py generates
-    through create_cases.py), restart_driver accepts exactly their declared differences, and each refusal of the rows is seen to fire (GB at 2 passes, GA at 1, a thread count equal to the arm it controls, a dump key off AB0, ...), each
-    run on its own; S47_G0's card holds no entry release e8ed9d27 refuses (the entries release 8296be69 added are pinned there, and the list is seen to find a planted one). The S46 arms' negatives retired with the six S46 children."""
+    """S47 (design research/designs/2026-12-05-S47-step-cost-savings-and-benchmark.md sections 5 and 6): the four arms of BATCH 108 construct in a temp copy (no new build_case site: scripts/check_s47_arm_children.py generates
+    through create_cases.py), restart_driver accepts exactly their declared differences, and each refusal of the rows is seen to fire (AB1 at 2 passes, a thread count that is not its arm's, a dump key off AB0, ...), each
+    run on its own. The six digit-gate arms of BATCH 107 (S47_G0 .. GX) and their negatives retired with them; the S46 arms' negatives retired with the six S46 children."""
     script = Path(__file__).resolve().parents[3] / "scripts" / "check_s47_arm_children.py"
     done = subprocess.run([sys.executable, "-I", "-B", str(script)], capture_output=True, text=True)
     lines = [l for l in done.stdout.splitlines() if l.startswith(("PASS", "FAIL"))]
@@ -2419,7 +2419,8 @@ def reference_library_wiring() -> None:
     by_batch, by_launch = names["REFERENCE_LIBRARY_BY_BATCH"], names["REFERENCE_LIBRARY_BY_LAUNCH"]
     needed_by = {b: need(batches[b], controls) for b in batches}
     assert set(by_batch) == {b for b, n in needed_by.items() if n}, f"the batch table names {sorted(by_batch)}; the batches whose children need a library are {sorted(b for b, n in needed_by.items() if n)}"
-    assert needed_by[batch], f"the default BATCH {batch} needs no reference library: this wiring check has nothing to hold (a retired library batch's table row would have to go with it)"
+    # no pending batch needs a reference library now (BATCH 107's s46 and s45 are retired with its children): the table is {} and so is what the children need, and the start-of-session cases and the library plants below run on
+    # a runner library no pending child names (`held`), so they are still seen both ways; with a pending child that names one, `held` is the default batch's own set
     for b, entry in by_batch.items():
         rows = (entry,) + tuple(entry[5] if len(entry) > 5 else ())
         assert {row[0] for row in rows} == needed_by[b] and len({row[0] for row in rows}) == len(rows), (b, [row[0] for row in rows], needed_by[b])
@@ -2432,8 +2433,10 @@ def reference_library_wiring() -> None:
         kids_of = names["LAUNCHES"][b][l][0] if b in names["LAUNCHES"] else batches[b][0]
         assert flag is bool(need(kids_of, controls)), (b, l, flag)
     all_needed = set().union(*needed_by.values())
-    other = next(n for n in sorted(libs) if n not in all_needed)      # a runner library no pending child names
-    assert ns["REFERENCE_LIBRARIES"][other][4] == other + "_solver" and all(libs[n][4] == n + "_solver" for n in all_needed)
+    spare = [n for n in sorted(libs) if n not in all_needed]      # the runner libraries no pending child names
+    other = spare[0]
+    held = needed_by[batch] or {spare[1]}      # what the start-of-session cases and the library plants run on
+    assert ns["REFERENCE_LIBRARIES"][other][4] == other + "_solver" and all(libs[n][4] == n + "_solver" for n in all_needed | held)
     # the generator's child.env library and the runner's variable are one name
     var_of = {n: v[0] for n, v in libs.items()}
     gsrc = (CASE / "scripts" / "create_cases.py").read_text()
@@ -2449,12 +2452,12 @@ def reference_library_wiring() -> None:
         raise AssertionError(f"accepted: {needed} {given}")
     path = lambda n: f"/x/{n}"
     # the runner's start-of-session check, seen both ways: the default batch's whole set with every path is accepted, each missing path is refused for its own flag, a surplus path and an unknown name for theirs
-    check(needed_by[batch], {n: path(n) for n in needed_by[batch]})
+    check(held, {n: path(n) for n in held})
     check(set(), {n: "" for n in libs})
-    for n in sorted(needed_by[batch]):
-        refused(needed_by[batch], {m: path(m) for m in needed_by[batch] if m != n}, f"{flag_of(n)} was not passed")
-        refused(needed_by[batch], {**{m: path(m) for m in needed_by[batch]}, n: ""}, f"{flag_of(n)} was not passed")
-    refused(needed_by[batch], {**{n: path(n) for n in needed_by[batch]}, other: path(other)}, f"the {[other]} reference library was passed")
+    for n in sorted(held):
+        refused(held, {m: path(m) for m in held if m != n}, f"{flag_of(n)} was not passed")
+        refused(held, {**{m: path(m) for m in held}, n: ""}, f"{flag_of(n)} was not passed")
+    refused(held, {**{n: path(n) for n in held}, other: path(other)}, f"the {[other]} reference library was passed")
     refused(set(), {other: path(other)}, "built for nothing")
     refused({"p3"}, {"p3": "/x"}, "cannot build")
     # each pending launch's exact runner argv (built by the notebook's own launch_plan / library_args / runner_argv, executed from its source) is parsed by the runner's own argparse and
@@ -2472,8 +2475,11 @@ def reference_library_wiring() -> None:
     import copy
     live_r = next(r for r in records if r["batch"] == batch)
     multi = next(r for r in records if r["batch"] not in one_core)
-    lib_n = sorted(needed_by[batch])[0]
-    lib_kid = next(c for c in live_r["children"] if kids[c].get("solver_library") == lib_n)
+    onec = next(r for r in records if r["batch"] in one_core)      # the thread plants of a 1-core batch run on a 1-core record (the default may be the multi-core one)
+    lib_n = sorted(held)[0]
+    lib_kid = next((c for c in live_r["children"] if kids[c].get("solver_library") == lib_n), None)
+    synthetic = lib_kid is None      # no pending child names a library: the launch is wired by hand below, accepted, and then loses the flag
+    lib_kid = lib_kid or live_r["children"][0]
 
     def plant(edit_kids, edit_records):
         k, rs = copy.deepcopy(kids), copy.deepcopy(records)
@@ -2503,17 +2509,23 @@ def reference_library_wiring() -> None:
     plants = (
         (f"{live_r['children'][0]} names {other} (no flag of the launch passes it: its child.env would refuse after a whole session)", lambda k: k[live_r["children"][0]].update(solver_library=other), same),
         (f"BATCH {multi['batch']} launch {multi['launch']} passes {other} (no child of the launch names it: built for nothing)", same, lambda rs: add_flag(rs, multi, other)),
-        (f"BATCH {live_r['batch']} launch {live_r['launch']} loses {flag_of(lib_n)} ({lib_kid} names {lib_n})", same, lambda rs: drop_flag(rs, live_r, lib_n)),
-        (f"BATCH {live_r['batch']} launch {live_r['launch']} loses --mkl-threads (a 1-core batch runs one solver thread)", same, lambda rs: argv_edit(rs, live_r, lambda a: drop_pair(a, "--mkl-threads"))),
-        (f"BATCH {live_r['batch']} launch {live_r['launch']} pins an MKL CNR branch (a 1-core batch pins none)", same, lambda rs: argv_edit(rs, live_r, lambda a: a.extend(["--mkl-cbwr", "AVX2,STRICT"]))),
+        (f"BATCH {live_r['batch']} launch {live_r['launch']} loses {flag_of(lib_n)} ({lib_kid} names {lib_n})", (lambda k: k[lib_kid].update(solver_library=lib_n)) if synthetic else same,
+         (lambda rs: (add_flag(rs, live_r, lib_n), drop_flag(rs, live_r, lib_n))) if synthetic else (lambda rs: drop_flag(rs, live_r, lib_n))),
+        (f"BATCH {onec['batch']} launch {onec['launch']} loses --mkl-threads (a 1-core batch runs one solver thread)", same, lambda rs: argv_edit(rs, onec, lambda a: drop_pair(a, "--mkl-threads"))),
+        (f"BATCH {onec['batch']} launch {onec['launch']} pins an MKL CNR branch (a 1-core batch pins none)", same, lambda rs: argv_edit(rs, onec, lambda a: a.extend(["--mkl-cbwr", "AVX2,STRICT"]))),
         (f"BATCH {multi['batch']} launch {multi['launch']} is given the 1-core thread pin (a multi-core batch runs on its physical cores)", same, lambda rs: argv_edit(rs, multi, lambda a: a.extend(["--mkl-threads", "1"]))),
         (f"BATCH {multi['batch']} launch {multi['launch']} loses --min-physical-cores (the multi-core arms could start on one core)", same, lambda rs: argv_edit(rs, multi, lambda a: drop_pair(a, "--min-physical-cores"))),
     )
+    if synthetic:      # the positive control of that plant: the same hand-wired launch WITH its flag is accepted, so the plant above fails for the missing flag alone
+        _k, _rs = copy.deepcopy(kids), copy.deepcopy(records)
+        _k[lib_kid].update(solver_library=lib_n)
+        add_flag(_rs, live_r, lib_n)
+        assert launch_wiring_defects(_k, _rs, libs, one_core) == [], launch_wiring_defects(_k, _rs, libs, one_core)
     for label, ek, er in plants:
         assert plant(ek, er), f"the library / thread wiring rule MISSED: {label}"
     seen = nbsel.negatives(cell, controls, batch)
     print(f"   the reference-library wiring agrees: {len(pairs)} notebook pins (tag = 'digest-' + digest[:12]), the batch table ({sorted(by_batch)}: {sorted(all_needed)} = what the children need), generator children, runner flags; "
-          f"{5 + 2 * len(needed_by[batch])} start-of-session cases seen both ways; {len(records)} launch argvs accepted by the runner's own parser "
+          f"{5 + 2 * len(held)} start-of-session cases seen both ways (on {sorted(held)}); {len(records)} launch argvs accepted by the runner's own parser "
           f"(library flags only where a child needs one; --mkl-cbwr never; --mkl-threads 1 on the {len(one_core)} 1-core batches only); {len(plants)} plants refused; {len(seen)} launch negatives each refused "
           "for its stated reason")
 
@@ -2549,7 +2561,7 @@ def launch_wiring_defects(kids: dict, records: list, libs: dict, one_core: tuple
 def multi_core_batches(batches: dict, kids: dict, arm_rows: dict) -> set:
     """The pending batches that need a MULTI-core runtime, derived from their children (never from ONE_CORE_BATCHES, which this judges). Design 2026-12-05-S47 section 2.5: `block_solver_threads` > 0 is used as given and
     0 / absent reads MKL_NUM_THREADS and then the physical cores; a one-thread child in a batch that does not pin MKL carries an explicit 1, and a cores child omits the key. So a batch is multi-core exactly when its
-    children mix an explicit 1 with an omitting child (the cores arm runs on every physical core: BATCH 108's AB2). A batch whose children omit the key or give a count above 1 only (BATCH 107: GD's 2 threads fit the basic
+    children mix an explicit 1 with an omitting child (the cores arm runs on every physical core: BATCH 108's AB2). A batch whose children omit the key or give a count above 1 only (BATCH 93 names none; BATCH 107's GD, 2 threads, fit the basic
     runtime's two logical CPUs) is a 1-core batch: its omitting children are pinned to one thread by --mkl-threads 1. An s47_arm child's thread entry is read from create_cases' S47_ARM_ROWS (the design's row) and
     must equal the child's own key. `batches` = batch -> its space-separated child ids, `kids` = child_id -> child."""
     out = set()
@@ -3695,7 +3707,7 @@ def main() -> int:
         _defects = one_core_set_defects(one_core, _pending, _multi)
         assert _defects == [], _defects
         for _label, _oc, _pend, _mc, _why in (
-                ("a 1-core batch (the default) dropped from ONE_CORE_BATCHES", tuple(b for b in one_core if b != _batch), _pending, _multi, "lacks"),
+                ("a 1-core batch (BATCH 93, held) dropped from ONE_CORE_BATCHES", tuple(b for b in one_core if b != one_core[0]), _pending, _multi, "lacks"),
                 ("the multi-core batch added to ONE_CORE_BATCHES", one_core + tuple(sorted(_multi)), _pending, _multi, "holds"),
                 ("a batch listed twice", one_core + one_core[:1], _pending, _multi, "repeats"),
                 ("the multi-core batch not recognised (its children declare no explicit 1)", one_core, _pending, set(), "lacks")):

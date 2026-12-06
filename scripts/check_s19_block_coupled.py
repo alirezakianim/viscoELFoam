@@ -300,18 +300,13 @@ MUTATIONS = [
     ("S30 check 4: tNumeric not summed over the two attempts",
      [("    s.tNum += tNum;\n", "    s.tNum = tNum;\n")],
      "FAIL K19 a phase-22 error: tSymbolic and tNumeric summed over both attempts"),
-    # S47 section 2.2 (design 2026-12-05-S47 rev. 2, section 6): the final back-substitution runs unrefined and is
-    # repeated refined only above the stale-redo lines. The old negative ("refinement removed") is now the shipped code.
-    ("S47 2.2: refinement forced on the final solve",
-     [("        const int st = lu.backSolve(A, rhs, xc, false);\n", "        const int st = lu.backSolve(A, rhs, xc, it == nSolve - 1);\n")],
-     "FAIL K20 irFirst = 0 and irFinal = 0 on every step (the unrefined final solve accepted)"),
-    ("S47 2.2: the refined repeat removed",
-     [("    if (finalRes > LU::staleRedoLinRes || finalResScaled > LU::staleRedoLinResScaled)\n", "    if (false)\n")],
-     "FAIL K20 a final solve spoiled above the lines is repeated once (3 back-substitutions, no stale redo)"),
-    ("S30 check 5: the setting not restored after an unrefined solve (UMFPACK)",
+    ("S30 check 5: refinement removed from the final solve",
+     [("        const bool refine = it == nSolve - 1;\n", "        const bool refine = false;\n")],
+     "FAIL K20 irFirst = 0 and irFinal > 0 on every step"),
+    ("S30 check 5: the setting not restored after the first solve (UMFPACK)",
      [("        control_[UMFPACK_IRSTEP] = refine ? UMFPACK_DEFAULT_IRSTEP : 0;\n",
        "        if (!refine) { control_[UMFPACK_IRSTEP] = 0; }\n")],
-     "FAIL K20 the repeat is refined: irFinal > 0, as today's refined final solve"),
+     "FAIL K20 irFirst = 0 and irFinal > 0 on every step"),
     # S31 (docket 20261116-1630 report 04, D1-D4).
     ("S31 D1: the band row's scale is 1",
      [("                const double sc = D > 0 ? D : 1.0;\n", "                const double sc = 1.0;\n")],
@@ -574,7 +569,7 @@ S19_HEALTHY = [
     # its meaning.
     ("patternCells", "8272"), ("patternBand", "2000"), ("patternEliminated", "23088"),
     ("patternRebuilds", "1"), ("staleRedo", "0"), ("staleRedoCause", "none"),
-    ("keptPerturbed", "-1"), ("bandUnitRows", "0"), ("irFirst", "0"), ("irFinal", "0"),
+    ("keptPerturbed", "-1"), ("bandUnitRows", "0"), ("irFirst", "0"), ("irFinal", "2"),
     ("dtSinceAnalysis", "1"),
 ]
 S19_SPEC = {"s19": {"momentumPressureCoupling": "blockCoupled", "networkViscosity": "none"}}
