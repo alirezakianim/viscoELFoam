@@ -3156,8 +3156,18 @@ class phaseClotAxisymmetricFluid
     //  is interp(D).S plus the compact network-pressure flux (the torn-face
     //  correction applied to the latter alone); the cell force is the Gauss
     //  sum of the one face traction S.(sigma_f - P_f I), at every site.
-    tmp<surfaceScalarField> skeletonElasticForceFlux() const;
+    //  S47 2.1: the block step evaluates the face stress once and passes it
+    //  (with its P_f) to both; the no-argument cell form evaluates it itself.
+    tmp<surfaceScalarField> skeletonElasticForceFlux
+    (
+        const surfaceSymmTensorField& sigf
+    ) const;
     tmp<volVectorField> skeletonElasticForceCell() const;
+    tmp<volVectorField> skeletonElasticForceCell
+    (
+        const surfaceSymmTensorField& sigFaceCell,
+        const surfaceScalarField& PfCell
+    ) const;
 
     //- S11: the deviatoric elastic stress ON FACES that both of the above
     //  integrate: the occupancy weight (series) times the intrinsic

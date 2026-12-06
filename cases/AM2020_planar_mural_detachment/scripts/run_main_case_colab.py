@@ -527,6 +527,14 @@ def start_watchers(gate: Path, width_script: Path, watched: dict = None, poll_s:
 # Every clock, poll and timeout is a parameter: scripts/check_checkpoint.py drives it in seconds against a stub solver.
 CHECKPOINT_REQUEST = "writeCheckpoint"
 CHECKPOINT_BUSY = "writeCheckpoint.busy"
+# S47 (design 2026-12-05-S47-step-cost-savings-and-benchmark.md section 2.4): the matrix switch. When <case>/writeLinearSystem exists the solver writes the solved system of that step to <case>/linearSystem_<index>/ (about 115 MB), removes the
+# file and prints `PHASE_CLOT_LINEAR_SYSTEM time=<t> index=<i> dir=linearSystem_<i> ...` after the files close. Both literals are the solver's (scripts/check_s47_linear_system.py pins them). The state tarballs leave the directory
+# out (115 MB would ride in every state); LinearSystemRequester copies it ONCE to <run_drive>/linear_system/<child>/ and creates the file at the child.json steps `linear_system_steps`.
+LINEAR_SYSTEM_REQUEST = "writeLinearSystem"
+LINEAR_SYSTEM_PREFIX = "linearSystem_"
+LINEAR_SYSTEM_POLL_S = 1.0
+_LS_STEP = re.compile(r"^PHASE_CLOT_DT step=(\d+)\b")
+_LS_DONE = re.compile(r"^PHASE_CLOT_LINEAR_SYSTEM time=(\S+) index=(\d+) dir=(linearSystem_\d+) ")
 CHECKPOINT_FIRST_DELAY_S = 180.0     # design 2.2 item 1: after the first `Time =` row
 CHECKPOINT_ACK_TIMEOUT_S = 300.0     # item 3
 CHECKPOINT_POLL_S = 5.0
@@ -534,6 +542,7 @@ CHECKPOINT_MIN_FREE_GIB = 4.0        # item 9
 CHECKPOINT_KEEP = 2                  # item 6: states kept on Drive
 _CK_ACK = re.compile(r"^PHASE_CLOT_CHECKPOINT time=(\S+) index=(\d+)\s*$")
 _CK_TIME = re.compile(r"^Time = (\S+?)s?\s*$")
+_CK_DT = re.compile(r"\sdeltaT=(\S+)")     # Repair R R1: the solver's own PHASE_CLOT_DT field (every step, adjustTimeStep or not)
 _CK_INTERVAL = re.compile(r"writeControl\s+(?:adjustableRunTime|runTime)\s*;\s*writeInterval\s+([0-9.eE+-]+)\s*;")
 
 
@@ -588,7 +597,7 @@ def pack_state(case: Path, gate_name: str, backup: Path, out: Path) -> list:
 
     with tarfile.open(out, "w:gz", compresslevel=1) as tf:
         for entry in sorted(case.iterdir()):
-            if entry.name in (CHECKPOINT_REQUEST, CHECKPOINT_BUSY) or (numeric(entry) and entry != backup):
+            if entry.name in (CHECKPOINT_REQUEST, CHECKPOINT_BUSY, LINEAR_SYSTEM_REQUEST) or entry.name.startswith(LINEAR_SYSTEM_PREFIX) or (numeric(entry) and entry != backup):
                 continue
             tf.add(entry, arcname=f"{top}/{entry.name}", filter=note)
     with tarfile.open(out, "r:gz") as tf:
@@ -645,6 +654,7 @@ class Checkpointer:
         self.interval_s, self.first_delay_s, self.poll_s, self.ack_timeout_s, self.clock = interval_s, first_delay_s, poll_s, ack_timeout_s, clock
         self.offset, self.partial = 0, b""
         self.rows, self.t, self.dt, self.step, self.ended, self.acks = 0, None, None, None, False, []
+        self.dt_line, self.counted = False, False       # R1: a `deltaT = ` line seen; R2: child.json has stop_after_step
         self.first_row_at, self.next_due, self.pending, self.grids, self.framed = None, None, None, None, set()
 
     # -- the log
@@ -668,9 +678,12 @@ class Checkpointer:
                 if m:
                     self.rows, self.t = self.rows + 1, float(m.group(1))
             elif line.startswith("deltaT = "):
-                self.dt = float(line.split()[2])
+                self.dt, self.dt_line = float(line.split()[2]), True
             elif line.startswith("PHASE_CLOT_DT step="):
                 self.step = int(line.split()[1].split("=")[1])
+                m = _CK_DT.search(line)
+                if m and not self.dt_line:       # R1: no `deltaT = ` line (adjustTimeStep no): this step's size is the solver's field; a `deltaT = ` line stays the only source
+                    self.dt = float(m.group(1))
             elif line.startswith("PHASE_CLOT_CHECKPOINT "):
                 m = _CK_ACK.match(line)
                 if m:
@@ -680,7 +693,7 @@ class Checkpointer:
 
     # -- the steps
     def _due(self, now: float) -> bool:
-        return (now >= self.next_due and not self.ended and None not in (self.t, self.dt, self.step)
+        return (now >= self.next_due and not self.ended and not self.counted and None not in (self.t, self.dt, self.step)
                 and not checkpoint_grid_blocked(self.t, self.dt, self.grids))
 
     def _request(self, now: float) -> None:
@@ -714,9 +727,15 @@ class Checkpointer:
         self._read_log()
         now = self.clock()
         if self.grids is None:
+            try:     # R2: a step-counted arm is a measurement; no mid-run request, one pack at its end (pack_finished.py)
+                self.counted = json.loads((self.case / "child.json").read_text()).get("stop_after_step") is not None
+            except FileNotFoundError:        # shortcut: a case without child.json (a test fixture) is not an arm
+                pass
             self.grids = checkpoint_grids(self.case)
             if not self.grids:
                 raise RuntimeError(f"{self.case / 'system' / 'controlDict'} names no writeInterval: the grid rule of design 2.2 item 2 cannot be applied")
+            if self.counted:
+                print(f"CHECKPOINT: {self.case.name} is a step-counted arm: no mid-run backup, one pack at its end", flush=True)
         if self.rows and self.first_row_at is None:
             self.first_row_at, self.next_due = now, now + self.first_delay_s
         fresh, self.acks = self.acks, []
@@ -862,6 +881,92 @@ def start_checkpointers(gate: Path, stop_event, store: CheckpointStore, interval
     return spawner, threads
 
 
+class LinearSystemRequester:
+    """One child's matrix-switch requests (S47 section 2.4). `steps` = child.json linear_system_steps (absolute step indexes of the solver's PHASE_CLOT_DT records, which print at the START of a step). At the first record whose step is
+    at least a listed step the file writeLinearSystem is created (once per listed step, and not while a request is still waiting): the solver reads it just before its solve, so the dump is that step's solve or, when the record was
+    seen late, the next one: WHICH solve is dumped depends on timing, and gate LS1 reads the indexes from the PHASE_CLOT_LINEAR_SYSTEM lines. A line whose directory exists is copied ONCE to outputs/<dir> (partial, then renamed).
+    A failure is printed and never stops the run."""
+
+    def __init__(self, case: Path, outputs: Path, steps: list, poll_s: float = LINEAR_SYSTEM_POLL_S):
+        self.case, self.outputs, self.todo, self.poll_s = case, outputs, sorted(steps), poll_s
+        self.offset, self.partial, self.copied, self.requested = 0, b"", [], []
+
+    def tick(self) -> None:
+        path = self.case / WATCHER_LOG
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return
+        if size < self.offset:
+            self.offset, self.partial = 0, b""
+        with path.open("rb") as fh:
+            fh.seek(self.offset)
+            data = fh.read()
+        self.offset += len(data)
+        *lines, self.partial = (self.partial + data).split(b"\n")
+        for raw in lines:
+            line = raw.decode(errors="replace").rstrip("\r")
+            m = _LS_STEP.match(line)
+            if m and self.todo and int(m.group(1)) >= self.todo[0] and not (self.case / LINEAR_SYSTEM_REQUEST).exists():
+                (self.case / LINEAR_SYSTEM_REQUEST).write_text("")
+                self.requested.append({"listed": self.todo.pop(0), "seen": int(m.group(1))})
+                print(f"LINEAR_SYSTEM: {self.case.name} asked for the system at step {self.requested[-1]['seen']} (listed {self.requested[-1]['listed']})", flush=True)
+            m = _LS_DONE.match(line)
+            if m and m.group(3) not in self.copied:
+                self._copy(m.group(3))
+
+    def _copy(self, name: str) -> None:
+        source, target = self.case / name, self.outputs / self.case.name / name
+        if not source.is_dir():
+            print(f"LINEAR_SYSTEM FAILED: {source} is not a directory", flush=True)
+            return
+        part = target.with_name(name + ".partial")
+        shutil.rmtree(part, ignore_errors=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source, part)
+        shutil.rmtree(target, ignore_errors=True)
+        os.replace(part, target)
+        self.copied.append(name)
+        print(f"LINEAR_SYSTEM: {self.case.name}/{name} copied once to {target}", flush=True)
+
+    def run(self, stop_event) -> None:
+        while not stop_event.is_set():
+            try:
+                self.tick()
+            except Exception:
+                print(f"LINEAR_SYSTEM ERROR {self.case.name}\n{traceback.format_exc()}", flush=True)
+            stop_event.wait(self.poll_s)
+        try:
+            self.tick()      # the last lines: a dump of the final step is announced after the solver's last record
+        except Exception:
+            print(f"LINEAR_SYSTEM ERROR {self.case.name}\n{traceback.format_exc()}", flush=True)
+
+
+def start_linear_system_requesters(gate: Path, stop_event, outputs: Path, poll_s: float = LINEAR_SYSTEM_POLL_S):
+    """One daemon thread per child whose child.json carries linear_system_steps (read when the child's directory exists; a spawner polls until the stop event). -> (spawner, the list the spawner fills)."""
+    threads, seen = [], set()
+
+    def spawn_seen():
+        while not stop_event.is_set():
+            for spec in sorted((gate / "runs").glob("*/child.json")):
+                if spec.parent.name in seen:
+                    continue
+                seen.add(spec.parent.name)
+                try:
+                    steps = json.loads(spec.read_text()).get("linear_system_steps")
+                except ValueError:
+                    continue
+                if steps:
+                    thread = threading.Thread(target=LinearSystemRequester(spec.parent, outputs, steps, poll_s).run, args=(stop_event,), daemon=True, name=f"linear-system-{spec.parent.name}")
+                    thread.start()
+                    threads.append(thread)
+            stop_event.wait(poll_s)
+
+    spawner = threading.Thread(target=spawn_seen, daemon=True, name="linear-system-spawner")
+    spawner.start()
+    return spawner, threads
+
+
 def checkpoint_build_key(result: dict) -> dict:
     """Design 2.3 'Build key': the repo digest of a GitHub package, the zip's sha256 for a zip (a GitHub package's zip sha is not a release id)."""
     if result.get("source") == "github":
@@ -914,10 +1019,16 @@ def run_children_and_archive(gate: Path, openfoam_bash: str, series_filter: str,
     spawner = None
     if checkpoint:      # S45: the backup thread, beside the watchers, ended by the same stop event (`checkpoint`: {"store": CheckpointStore, "interval_s": seconds, + timing parameters}; None = today's runner)
         spawner, ck_threads = start_checkpointers(gate, stop_event, **checkpoint)
+    ls_spawner, ls_threads = None, []
+    if os.environ.get("AM2020_LINEAR_SYSTEM_DIR"):      # S47 2.4: the matrix switch's requests (named by the environment so the call above stays as check_checkpoint.py pins it)
+        ls_spawner, ls_threads = start_linear_system_requesters(gate, stop_event, Path(os.environ["AM2020_LINEAR_SYSTEM_DIR"]), poll_s)
     try:
         code = stream(openfoam_bash + f" && cd {shlex.quote(str(gate))} && bash ./Allrun {series_filter}")
     finally:
         stop_event.set()
+        if ls_spawner is not None:
+            ls_spawner.join(timeout=1800)
+            threads = threads + ls_threads
         if spawner is not None:
             spawner.join(timeout=1800)
             threads = threads + ck_threads
@@ -1184,8 +1295,22 @@ REFERENCE_LIBRARIES = {
     # S40_NEW runs the package's own (live) solver. Built exactly as s36 was: only the clone's solver directory, into its own libbin.
     "s37": ("PHASE_CLOT_S37_LIBBIN", "s37_libbin", "S37 reference (release-ce33af99)",
             "S37REF_COMPILE_FAILED", "s37_solver"),
+    # S47 digit gate (BATCH 107; design 2026-12-05-S47-step-cost-savings-and-benchmark.md section 6): the two old binaries that run beside the S47 build in ONE session. s46 = release 8296be69 (tag
+    # digest-9a1d7ed6d67e, the binary before S47: arms S47_GA and S47_GC); s45 = release e8ed9d27 (tag digest-41da4ec1d358, the binary before S46: arm S47_G0).
+    "s46": ("PHASE_CLOT_S46_LIBBIN", "s46_libbin", "S46 reference (release-8296be69)",
+            "S46REF_COMPILE_FAILED", "s46_solver"),
+    "s45": ("PHASE_CLOT_S45_LIBBIN", "s45_libbin", "S45 reference (release-e8ed9d27)",
+            "S45REF_COMPILE_FAILED", "s45_solver"),
 }
 P2PRIME_LIB = "libphaseClotAxisymmetricFluid.so"   # the library file, the same for every reference
+
+
+def min_physical_cores_refusal(physical: int, minimum: int) -> str:
+    """S47 section 2.5: '' when the launch may go on, else the refusal. minimum 0 checks nothing; a runtime that reports fewer physical cores than the cores arms need would log solverThreads 1 and read as a null result."""
+    if minimum and physical < minimum:
+        return (f"--min-physical-cores {minimum}: this runtime reports {physical} physical core(s) (lscpu CORE, SOCKET pairs); the cores test of BATCH 108 needs at least {minimum}. "
+                f"Refusing the launch before any build: take a multi-core runtime (S47 design section 2.5).")
+    return ""
 
 
 def selected_child_ids(series_filter: str, controls: Path) -> list:
@@ -1488,6 +1613,27 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--s46-solver", default="",
+        help=(
+            "S47 digit gate (BATCH 107) only: the clone of release 8296be69's (tag digest-9a1d7ed6d67e) user-applications/phaseClotAxisymmetricFluid directory, built into a separate FOAM_USER_LIBBIN "
+            "(s46_libbin) for the children that name solver_library s46 (S47_GA, S47_GC). Empty (the default) builds nothing."
+        ),
+    )
+    parser.add_argument(
+        "--s45-solver", default="",
+        help=(
+            "S47 digit gate (BATCH 107) only: the clone of release e8ed9d27's (tag digest-41da4ec1d358) user-applications/phaseClotAxisymmetricFluid directory, built into a separate FOAM_USER_LIBBIN "
+            "(s45_libbin) for the child that names solver_library s45 (S47_G0). Empty (the default) builds nothing."
+        ),
+    )
+    parser.add_argument(
+        "--min-physical-cores", type=_non_negative_int, default=0,
+        help=(
+            "S47 cores test (BATCH 108): refuse the launch, before any build, when the runtime reports fewer physical cores than this (a cores arm on one core measures nothing). "
+            "0 (the default) checks nothing."
+        ),
+    )
+    parser.add_argument(
         "--mkl-threads", type=_non_negative_int, default=0,
         help=(
             "S25 (the 1-core batches): pin MKL_NUM_THREADS to this many solver threads whatever the "
@@ -1648,6 +1794,10 @@ def main() -> int:
             result["seed"] = seed_record
             print(f"[main-case] Y_MM: seeding from {seed_record['needed']} ({seed_record['source']})", flush=True)
         s22_env = s22_mkl_environment(args.mkl_threads, args.mkl_cbwr.strip())
+        _few = min_physical_cores_refusal(s22_env["physical_cores"], args.min_physical_cores)
+        if _few:
+            result["verdict"] = "TOO_FEW_PHYSICAL_CORES"
+            raise RuntimeError(_few)
         result["s22_mkl_installed"] = s22_env["mkl_installed"]
         solver = PROJECT_LOCAL / "user-applications" / "phaseClotAxisymmetricFluid"
         openfoam_bash = f"source {bootstrap.quoted(bootstrap.OF_BASHRC)}"
@@ -1665,7 +1815,7 @@ def main() -> int:
         # Reference libraries (S22 arm A0: p2prime; S23 arm (1'): s22), only when the notebook
         # passes the clone. Each selected child's solver_library must have been passed, and no
         # library is built for nothing; both are refused here, before the first build.
-        reference_args = {"p2prime": args.p2prime_solver, "s22": args.s22_solver, "baseline": args.baseline_solver, "s26": args.s26_solver, "s36": args.s36_solver, "s37": args.s37_solver}
+        reference_args = {"p2prime": args.p2prime_solver, "s22": args.s22_solver, "baseline": args.baseline_solver, "s26": args.s26_solver, "s36": args.s36_solver, "s37": args.s37_solver, "s46": args.s46_solver, "s45": args.s45_solver}
         check_reference_libraries(
             reference_libraries_needed(
                 series_filter, PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment"
@@ -1682,7 +1832,7 @@ def main() -> int:
             except RuntimeError:
                 result["verdict"] = REFERENCE_LIBRARIES[_name][3]
                 raise
-            result[{"p2prime": "p2prime", "s22": "s22_reference", "baseline": "baseline_reference", "s26": "s26_reference", "s36": "s36_reference", "s37": "s37_reference"}[_name]] = references[_name]
+            result[{"p2prime": "p2prime", "s22": "s22_reference", "baseline": "baseline_reference", "s26": "s26_reference", "s36": "s36_reference", "s37": "s37_reference", "s46": "s46_reference", "s45": "s45_reference"}[_name]] = references[_name]
         p2prime = references.get("p2prime")
 
         ignore = shutil.ignore_patterns(
@@ -1722,6 +1872,8 @@ def main() -> int:
             "s26_reference": references.get("s26"),
             "s36_reference": references.get("s36"),
             "s37_reference": references.get("s37"),
+            "s46_reference": references.get("s46"),
+            "s45_reference": references.get("s45"),
         }
         (artifact / "environment.json").write_text(
             json.dumps(environment, indent=2) + "\n"
@@ -1811,11 +1963,14 @@ def main() -> int:
             # archive runs after a watcher stop exactly as after a normal end
             # (run_children_and_archive).
             # S45: the backup thread (--checkpoint-minutes 0: none, today's runner).
+            os.environ["AM2020_LINEAR_SYSTEM_DIR"] = str(run_drive / "linear_system")      # S47 2.4: read by run_children_and_archive; a child without linear_system_steps starts no thread
+            os.environ.pop("AM2020_FINISHED_DIR", None)      # Repair R R3: Allrun packs each finished child only when this names the Drive directory
             checkpoint = None
             if args.checkpoint_minutes > 0:
                 checkpoint = {"interval_s": args.checkpoint_minutes * 60.0,
                               "store": CheckpointStore(run_drive / "checkpoint", run_local / "checkpoint-local", checkpoint_build_key(result),
                                                        load_module("restart_driver_for_checkpoint", PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment" / "scripts" / "restart_driver.py"))}
+                os.environ["AM2020_FINISHED_DIR"] = str(run_drive / "checkpoint" / "finished")
             code, archive_code, child_ids = run_children_and_archive(
                 gate, openfoam_bash, series_filter, archive_script,
                 gate_artifact, fields, PROJECT_LOCAL / "scripts" / "na03_width.py", checkpoint=checkpoint)

@@ -3,6 +3,48 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 5c9cb17e (2026-12-05): three step-cost savings, a matrix switch, a cores test and a solver benchmark (S47); BATCH 107 and 108
+
+### Solver
+
+- **One stress evaluation.** The block step evaluates the skeleton stress
+  once per step instead of three times; the sums are meant to agree with the
+  earlier build to a few ulp.
+- **Conditional refinement.** The final linear solve runs unrefined and is
+  repeated with iterative refinement only when its residual fails the accept
+  test. The answer moves in its last digits.
+- **One phase pass.** `nPhaseCorrectors 1` in the case template (a case
+  entry, no code).
+- **The matrix switch.** `writeLinearSystem` writes the assembled system of
+  a chosen solve (compressed rows, right-hand side, solution, initial guess
+  and a record) and logs `PHASE_CLOT_LINEAR_SYSTEM`.
+
+### Cases
+
+- **BATCH 107, the digit gate.** Six arms restart the 24.2 ms write of
+  W86_M22 at a fixed 48 us step in one session: the two earlier binaries,
+  built beside the new one, bracket the savings; a two-thread arm is the
+  round-off control.
+- **BATCH 108, staged behind 107.** The step at one thread and at every
+  physical core, a matrix dump, and a standalone benchmark of the dumped
+  matrix (PARDISO in double and single precision, GMRES with ILU(2)). The
+  benchmark programs ship in `scripts/bench`.
+- BATCH 105 is retired; W86_M22 stays as the arms' restart source.
+
+### Checks
+
+- The generator checks each key's value before the arm rules.
+- The kernel digest test compares with the refined repeat forced.
+- The reference-library, one-core and resume checks follow a staged
+  multi-core batch and the two reference libraries of BATCH 107.
+- Two tests no longer depend on the build machine's free disk.
+
+### Limits
+
+- A continuation of a run made before this release is refused on
+  `nPhaseCorrectors`.
+- The savings are not yet measured on Colab; BATCH 107 is their first run.
+
 ## Release 8296be69 (2026-12-05): a fibre-network skeleton law beside the present one, with its two gates (S46 stage 1); BATCH 106
 
 ### Solver

@@ -513,9 +513,13 @@ SOLVER_LIBRARIES = {
     # S40 gate G40-6 (BATCH 98; design 2026-11-26-S40-cleanup-toward-3d.md Amendment 1): the reference arm is release ce33af99 (tag digest-2d2108224161), the build BATCH 97 ran and the one S40 is compared against digit
     # for digit. It READS timeScale, the LT keys and beAccuracyEpsilon and IS the S23 build, like s26 and s36; a NEW name, because s36 is release ee3551ab (the older binary).
     "s37": ("PHASE_CLOT_S37_LIBBIN", "S37 reference (release-ce33af99)", "S40 design Amendment 1, BATCH 98 reference children S40_REF_A and S40_REF_B"),
+    # S47 digit gate (BATCH 107; design 2026-12-05-S47-step-cost-savings-and-benchmark.md section 6): the two binaries that run beside the S47 build in ONE session. s46 = release 8296be69 (tag digest-9a1d7ed6d67e, the binary BEFORE S47): arms
+    # S47_GA and S47_GC. s45 = release e8ed9d27 (tag digest-41da4ec1d358, the binary before S46): arm S47_G0, which closes the torn-face limit of Gate 2b. Both READ timeScale, the LT keys and beAccuracyEpsilon and ARE the S23 build.
+    "s46": ("PHASE_CLOT_S46_LIBBIN", "S46 reference (release-8296be69)", "S47 design section 6, BATCH 107 arms S47_GA and S47_GC"),
+    "s45": ("PHASE_CLOT_S45_LIBBIN", "S45 reference (release-e8ed9d27)", "S47 design section 6, BATCH 107 arm S47_G0"),
 }
 # The libraries that run the S23 build's physics (the S23 refusals apply to a child pinned to one of these as to an unpinned child).
-S23_BUILD_LIBRARIES = (None, "baseline", "s26", "s36", "s37")
+S23_BUILD_LIBRARIES = (None, "baseline", "s26", "s36", "s37", "s46", "s45")
 SOLVER_LIBRARY_FILE = "libphaseClotAxisymmetricFluid.so"
 
 
@@ -2040,7 +2044,9 @@ RESTART_KINDS = {"step_halved": {"keys": ("max_co", "max_delta_t_s", "be_accurac
                  # arm key (tau_v_s x2.00, tear_indicator_min 0.5, solver_library s36) and in the extra movie fields it writes (movie_extra_fields); restart_state_release "s34" is REQUIRED (D's log carries the S34 markers). One measuring child at a time: the keys are read by
                  # y_wide_function_objects (movie_extra_fields), by the phaseClotProperties writer (tear_indicator_min -> tearIndicatorMin; tau_v_s -> networkViscosityTau) and by restart_driver.py (the declared differences); probe_arm_refusal holds every rule.
                  "probe_arm": {"keys": ("tau_v_s", "tear_indicator_min", "solver_library", "movie_extra_fields", STATE_RELEASE_KEY), "wall_budget_max_h": 3.5},
-                 "s46_arm": {"keys": (FIXED_DT_KEY, "skeleton_law", "skeleton_law_coeffs", "cell_set_probe_file", "s46_arm", STATE_RELEASE_KEY), "wall_budget_max_h": 2.0}}
+                 "s46_arm": {"keys": (FIXED_DT_KEY, "skeleton_law", "skeleton_law_coeffs", "cell_set_probe_file", "s46_arm", STATE_RELEASE_KEY), "wall_budget_max_h": 2.0},
+                 # s47_arm (S47; design research/designs/2026-12-05-S47-step-cost-savings-and-benchmark.md sections 5 and 6): a SIBLING of s46_arm (that kind and its Gate 3 reader stay as they are). s47_arm_refusal holds the ten rows.
+                 "s47_arm": {"keys": (FIXED_DT_KEY, "cell_set_probe_file", "s47_arm", STATE_RELEASE_KEY, "n_phase_corrector_count", "block_solver_threads", "solver_library", "linear_system_steps"), "wall_budget_max_h": 1.0}}
 PROBE_ARM_KIND = "probe_arm"
 # s46_arm (S46 stage 1, Gate 3; design research/designs/2026-12-04-S46-fibre-network-volume-law.md sections 5 and 9, build report research/investigations/20261204-1015-np-tension-volume-loss/25-case-engineer-gate-children.md):
 # a tarball restart of the production child W86_M22's write at uniform/time index 1034 (t 0.0242 s, run 20261202-215401: uniform/time `index 1034`, `deltaT 4.80277e-05`) that differs from it in AT MOST the declared keys below: the
@@ -2058,6 +2064,22 @@ S46_ARM_ROWS = {"B0": (S25_LT, 0.98, 10, None), "B": (S25_LT, 0.98, 75, S46_FIXE
                 "A": (S25_FN, S46_KAPPA_ARM, 75, S46_FIXED_DT_S), "C": (S25_LT, S46_KAPPA_ARM, 75, S46_FIXED_DT_S)}
 S46_ARM_KEY = "s46_arm"                       # the arm's name (B0 B B2 A C), read by assess_case's Gate 3 reader and by the refusal below
 S46_ARM_WALL_MAX_H = 2.0                      # = RESTART_KINDS["s46_arm"]; design section 10.4 (rev. 4): arm A's wall budget is 2.0 h (about 30 to 37 s a step, the memo hit rate SUSPECTED)
+# s47_arm (S47 digit gate BATCH 107, cores test and benchmark BATCH 108; design research/designs/2026-12-05-S47-step-cost-savings-and-benchmark.md sections 2.3-2.5, 5 and 6; build report
+# research/investigations/20261204-2130-step-cost/18-case-engineer-s47-build.md): ten tarball restarts of W86_M22's write at uniform/time index 1034 (the S46 source), every one at the fixed 48 us step, that differ from M22
+# only in the declared keys: the number of phase passes (n_phase_corrector_count -> nPhaseCorrectors), the solver threads (block_solver_threads -> blockSolverThreads), the cell-set file (G0 has none: release e8ed9d27 reads no such
+# entry), the solver library (s46 / s45: child.env) and the steps at which the runner asks for the linear system (linear_system_steps; read by the runner only, child.json).
+S47_ARM_KIND = "s47_arm"
+S47_ARM_KEY = "s47_arm"
+S47_PASSES_KEY = "n_phase_corrector_count"
+S47_DUMP_KEY = "linear_system_steps"
+S47_ARM_SOURCE = S46_ARM_SOURCE
+# arm -> (restart_probe_steps, phase passes declared, solver_library or None, block_solver_threads or None, linear_system_steps or None, carries the Gate 3 cell-set file)
+#   G0  release e8ed9d27, 2 passes, 20 steps: Gate 2b on a torn state (OI-175); its card holds nothing that binary does not read, so no cell-set file
+#   GA / GC  release 8296be69, 2 passes, 40 steps (the binary before S47; the repeat brackets GB)      GB  S47, 1 pass, all three savings      GD  as GB at 2 solver threads (the round-off control)      GX  S47 at 2 passes (items 2.1 and 2.2 only), 5 steps
+#   AB0  S47 matrix child: 1 thread, 6 steps, the system written at the listed steps (absolute step indexes)      AB1 / AB3  1 thread, 31 steps      AB2  every physical core (no block_solver_threads: MKL_NUM_THREADS), 31 steps
+S47_ARM_ROWS = {"G0": (20, 2, "s45", None, None, False), "GA": (40, 2, "s46", None, None, True), "GB": (40, 1, None, None, None, True), "GC": (40, 2, "s46", None, None, True),
+                "GD": (40, 1, None, 2, None, True), "GX": (5, 2, None, None, None, True),
+                "AB0": (6, 1, None, 1, (1036, 1040), True), "AB1": (31, 1, None, 1, None, True), "AB2": (31, 1, None, None, None, True), "AB3": (31, 1, None, 1, None, True)}
 PROBE_ARM_SOURCE = ("MCA_TT_S36_R18", 1370)          # the child and the uniform/time index of its write at t 0.0242 s (D's log; design section 1)
 PROBE_ARM_RELEASE = STATE_RELEASE_VALUES[0]           # "s34": rev. 1a item 1 requires exactly this
 PROBE_ARM_TEAR_VALUE = 0.5                            # the solver's own fringe/bulk split (.C L4455); the one admissible value (design section 2)
@@ -2100,6 +2122,8 @@ def restart_kind_refusal(child: dict, series: dict, src: dict) -> None:
         return probe_arm_refusal(child, series, src)      # the diff against the source is restart_probe_refusal's, with only the kind's keys freed
     if kind == S46_ARM_KIND:
         return s46_arm_refusal(child, series, src)        # likewise
+    if kind == S47_ARM_KIND:
+        return s47_arm_refusal(child, series, src)        # likewise
     lower = []
     for key in RESTART_KINDS[kind]["keys"]:
         mine, theirs = _effective_step_key(child, series, key), _effective_step_key(src, series, key)
@@ -2155,6 +2179,69 @@ def s46_arm_refusal(child: dict, series: dict, src: dict) -> None:
         raise ValueError(f"{cid}: an s46_arm child names its own end_time_s and stop_after_step (the run control of its launch)")
 
 
+def s47_arm_refusal(child: dict, series: dict, src: dict) -> None:
+    """The s47_arm kind (S47 design sections 5 and 6): a restart of W86_M22's write 1034 that names its arm (s47_arm G0 GA GB GC GD GX AB0 AB1 AB2 AB3) and carries exactly that arm's row of S47_ARM_ROWS: the steps, the DECLARED number of
+    phase passes (GB at 2 and GA at 1 are refused: a declaration that names the binary's other form would be silently inert, or would run the old binary on a dictionary it never ran), the solver library, the solver threads, the steps
+    of the matrix switch and the cell-set file. The law and every coefficient are the source's (no arm changes the physics). The diff against the source in every other key is restart_probe_refusal's."""
+    cid = child["child_id"]
+    if (child["restart_source_child"], child["restart_source_index"]) != S47_ARM_SOURCE:
+        raise ValueError(f"{cid}: an s47_arm child restarts {S47_ARM_SOURCE[0]}'s write at uniform/time index {S47_ARM_SOURCE[1]} (t 0.0242 s, run 20261202-215401); got {child['restart_source_child']!r} / {child['restart_source_index']!r}")
+    if child.get(STATE_RELEASE_KEY) != S46_ARM_RELEASE:
+        raise ValueError(f"{cid}: an s47_arm child must declare {STATE_RELEASE_KEY} {S46_ARM_RELEASE!r} (the source's log carries the S34 markers), got {child.get(STATE_RELEASE_KEY)!r}")
+    arm = child.get(S47_ARM_KEY)
+    if arm not in S47_ARM_ROWS:
+        raise ValueError(f"{cid}: {S47_ARM_KEY} {arm!r} must be one of {sorted(S47_ARM_ROWS)} (the arms of BATCH 107 and 108)")
+    steps, passes, library, threads, dump, probe_file = S47_ARM_ROWS[arm]
+    if child.get("restart_probe_steps") != steps:
+        raise ValueError(f"{cid}: arm {arm} runs restart_probe_steps {steps} (S47 design section 5); got {child.get('restart_probe_steps')!r}")
+    n = child.get(S47_PASSES_KEY)
+    if type(n) is not int or n != passes:
+        raise ValueError(f"{cid}: arm {arm} declares {S47_PASSES_KEY} {passes} (S47 design section 6: GA, GC, GX and G0 carry the source's 2 passes, GB, GD and the AB arms the shipped 1); got {n!r}. A declaration the arm's binary does not run would be silently inert, "
+                         f"or would run the old binary on a dictionary it never ran")
+    if child.get("solver_library") != library:
+        raise ValueError(f"{cid}: arm {arm} runs solver_library {library!r} (S47 design section 6: GA and GC release 8296be69 = s46, G0 release e8ed9d27 = s45, every other arm the S47 build); got {child.get('solver_library')!r}")
+    if child.get("block_solver_threads") != threads:
+        raise ValueError(f"{cid}: arm {arm} runs block_solver_threads {threads!r} (None = the key absent: MKL_NUM_THREADS decides; S47 design section 2.5); got {child.get('block_solver_threads')!r}")
+    if child.get(S47_DUMP_KEY) != (list(dump) if dump else None):
+        raise ValueError(f"{cid}: arm {arm} names {S47_DUMP_KEY} {list(dump) if dump else None!r} (the steps at which the runner creates writeLinearSystem; only AB0 writes the system); got {child.get(S47_DUMP_KEY)!r}")
+    if dump and not all(type(k) is int and child["restart_source_index"] < k <= child["stop_after_step"] for k in dump):
+        raise ValueError(f"{cid}: {S47_DUMP_KEY} {list(dump)} must lie inside the arm's steps ({child['restart_source_index']}, {child['stop_after_step']}]")
+    if child.get("skeleton_law") != src.get("skeleton_law") or child.get("skeleton_law_coeffs") != src.get("skeleton_law_coeffs"):
+        raise ValueError(f"{cid}: an s47_arm child carries its source's skeleton_law and skeleton_law_coeffs (no arm changes the physics); got {child.get('skeleton_law')!r} / {child.get('skeleton_law_coeffs')!r}")
+    if child.get(FIXED_DT_KEY) != S46_FIXED_DT_S:
+        raise ValueError(f"{cid}: every s47_arm child runs the fixed step {S46_FIXED_DT_S!r} s (48 us); got {FIXED_DT_KEY} {child.get(FIXED_DT_KEY)!r}")
+    want_file = S46_PROBE_FILE if probe_file else None
+    if child.get(S46_PROBE_KEY) != want_file:
+        raise ValueError(f"{cid}: arm {arm} carries {S46_PROBE_KEY} {want_file!r} (G0 none: release e8ed9d27 reads no such entry, S47 design section 5); got {child.get(S46_PROBE_KEY)!r}")
+    if child.get("movie_extra_fields") != src.get("movie_extra_fields"):
+        raise ValueError(f"{cid}: movie_extra_fields {child.get('movie_extra_fields')!r} must equal its source's {src.get('movie_extra_fields')!r}: a restart's movie set is its source's")
+    if "end_time_s" not in child or child.get("stop_after_step") is None:
+        raise ValueError(f"{cid}: an s47_arm child names its own end_time_s and stop_after_step (the run control of its launch)")
+
+
+def s47_write_passes(props: Path, child: dict) -> None:
+    """The declared number of phase passes into phaseClotProperties (`nPhaseCorrectors N;`), only for a child that names n_phase_corrector_count; every other child has the template's (S47: 1)."""
+    if S47_PASSES_KEY in child:
+        add_or_replace_entry(props, "nPhaseCorrectors", int(child[S47_PASSES_KEY]))
+
+
+def s47_passes_readback(props: Path, child: dict) -> None:
+    """On the WRITTEN dictionary: nPhaseCorrectors appears exactly once, and is the child's declared number when it names one, else the template's 1 (S47 design section 2.3)."""
+    got = re.findall(r"(?m)^\s*nPhaseCorrectors\s+([^;\s]+)\s*;", re.sub(r"//[^\n]*", "", props.read_text()))
+    want = [str(child.get(S47_PASSES_KEY, 1))]
+    if got != want:
+        raise ValueError(f"{child['child_id']}: nPhaseCorrectors written as {got!r}, expected {want!r} (S47 design section 2.3)")
+
+
+def s47_arm_stray_refusal(child: dict) -> None:
+    """The s47_arm keys are read only by an s47_arm child (restart_driver.py's declared differences, the runner's request thread, the S47 readers): anywhere else they would be silently inert."""
+    if child.get(RESTART_KIND_KEY) == S47_ARM_KIND:
+        return
+    stray = [k for k in (S47_ARM_KEY, S47_PASSES_KEY, S47_DUMP_KEY) if k in child]
+    if stray:
+        raise ValueError(f"{child['child_id']}: {', '.join(stray)} is read only by a restart_kind {S47_ARM_KIND} child (the S47 arms); here it would be silently inert")
+
+
 def s46_write_probe(case: Path, props: Path, child: dict, series: dict) -> None:
     """The Gate 3 cell-set list as a case file, only for a child that names cell_set_probe_file: the main case's constant/s46Gate3Cells.txt (its header `# nCells N` must be THIS series' mesh count, which the solver
     refuses otherwise) is copied into the child's constant/, and phaseClotProperties gets `cellSetProbeFile "constant/s46Gate3Cells.txt";` (quoted: a bare word may not hold a slash), resolved by the solver against the case directory."""
@@ -2191,7 +2278,7 @@ def s46_arm_stray_refusal(child: dict) -> None:
     """The s46_arm keys are read only by an s46_arm child (the solver entry cellSetProbeFile, restart_driver.py's declared differences, assess_case's Gate 3 reader): anywhere else they would be silently inert."""
     if child.get(RESTART_KIND_KEY) == S46_ARM_KIND:
         return
-    stray = [k for k in (S46_PROBE_KEY, S46_ARM_KEY) if k in child]
+    stray = [k for k in (S46_PROBE_KEY, S46_ARM_KEY) if k in child and not (k == S46_PROBE_KEY and child.get(RESTART_KIND_KEY) == S47_ARM_KIND)]      # the s47_arm kind reads cell_set_probe_file too (s47_arm_refusal holds its row)
     if stray:
         raise ValueError(f"{child['child_id']}: {', '.join(stray)} is read only by a restart_kind {S46_ARM_KIND} child (the Gate 3 arms of S46); here it would be silently inert")
 
@@ -2237,7 +2324,7 @@ def movie_extra_list_refusal(child: dict, series: dict) -> None:
 def movie_extra_refusal(child: dict, series: dict) -> None:
     """S44 (BATCH 103, W86_FS: thetaNetRef in every movie frame, OI-158): movie_extra_fields on a child that is not a probe_arm child (that kind's own rules are probe_arm_refusal's). It is read by y_wide_function_objects
     for a COLD-START child of a wide series only: a restart child's movie set is its source's (restart_driver.py declares the probe_arm difference and no other), so a restart or continuation naming it is refused."""
-    if "movie_extra_fields" not in child or child.get(RESTART_KIND_KEY) in (PROBE_ARM_KIND, S46_ARM_KIND) or CLOCK_STOP_KEY in child:      # a clock-stop continuation names it EQUAL to its source's: continuation_refusal holds that
+    if "movie_extra_fields" not in child or child.get(RESTART_KIND_KEY) in (PROBE_ARM_KIND, S46_ARM_KIND, S47_ARM_KIND) or CLOCK_STOP_KEY in child:      # a clock-stop continuation names it EQUAL to its source's: continuation_refusal holds that
         return
     cid = child["child_id"]
     if child["series"] not in Y_WIDE_SERIES:
@@ -2286,9 +2373,10 @@ def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
         raise ValueError(f"{child['child_id']}: {CLOCK_STOP_KEY} is read only by a restart_kind {CONTINUATION_KIND} child (restart_driver.py: it restarts the source's clock-stop write); here it would be silently inert")
     movie_extra_refusal(child, series)
     s46_arm_stray_refusal(child)
+    s47_arm_stray_refusal(child)
     if REPEATS_KEY in child and not is_fixed_dt_reader(child):
         raise ValueError(f"{child['child_id']}: {REPEATS_KEY} is read only by a fixed_dt reading child (fixed_dt_refusal's twin rule and the scorer's pinned reference); here it would be silently inert")
-    if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) not in ("fixed_dt", "adaptive_dt", PROBE_ARM_KIND, S46_ARM_KIND):
+    if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) not in ("fixed_dt", "adaptive_dt", PROBE_ARM_KIND, S46_ARM_KIND, S47_ARM_KIND):
         raise ValueError(f"{child['child_id']}: {STATE_RELEASE_KEY} is read only by a fixed_dt or adaptive_dt child that restarts from a fixed_dt warm-up's write, or by a probe_arm child (restart_driver.py s34_state_refusal); here it would be silently inert")
     if child.get(RESTART_KIND_KEY) == CONTINUATION_KIND:
         return continuation_refusal(child, series, by_id)
@@ -2306,7 +2394,7 @@ def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
     src_id, idx, steps, stop = child["restart_source_child"], child["restart_source_index"], child["restart_probe_steps"], child.get("stop_after_step")
     if not all(_plain_int(v) and v >= 1 for v in (idx, steps)) or not _plain_int(stop):
         raise ValueError(f"{cid}: restart_source_index {idx!r}, restart_probe_steps {steps!r} and stop_after_step {stop!r} must be integers >= 1")
-    if steps < RESTART_PROBE_MIN_STEPS and child.get(RESTART_KIND_KEY) != S46_ARM_KIND:      # s46_arm: B0's 10 steps (s46_arm_refusal holds the row)
+    if steps < RESTART_PROBE_MIN_STEPS and child.get(RESTART_KIND_KEY) not in (S46_ARM_KIND, S47_ARM_KIND):      # s46_arm: B0's 10 steps; s47_arm: 5 to 40 steps (s46_arm_refusal / s47_arm_refusal hold the rows)
         raise ValueError(f"{cid}: restart_probe_steps {steps} is below {RESTART_PROBE_MIN_STEPS}: the pass rule (R5') compares steps 2-10 with steps 41-50")
     if stop != idx + steps:
         raise ValueError(f"{cid}: stop_after_step {stop} is not restart_source_index {idx} + restart_probe_steps {steps} = {idx + steps}: the watcher counts the ABSOLUTE step index "
@@ -2607,7 +2695,7 @@ def fixed_dt_controldict_apply(control: Path, child_id: str, child: dict) -> Non
     """restart_kind fixed_dt: `adjustTimeStep no; deltaT <fixed_delta_t_s>;` in system/controlDict (no solver change: foamRun reads adjustTimeStep once and, with it off, never calls setDeltaT), written AFTER the
     series' adaptive-dt block and READ BACK from the file: exactly one top-level adjustTimeStep, and it is `no`; exactly one top-level deltaT, equal to the key's own string (str(float)). Anything else is
     refused (`adjustTimeStep yes` would silently run the free step and the probe would test nothing). A child without the kind: untouched."""
-    if child.get(RESTART_KIND_KEY) != "fixed_dt" and not (child.get(RESTART_KIND_KEY) == S46_ARM_KIND and FIXED_DT_KEY in child):      # s46_arm B B2 A C: the fixed 48 us step; B0 keeps the adaptive one (adaptive_dt_controldict_check does not apply to it: its dictionary IS the source's)
+    if child.get(RESTART_KIND_KEY) != "fixed_dt" and not (child.get(RESTART_KIND_KEY) in (S46_ARM_KIND, S47_ARM_KIND) and FIXED_DT_KEY in child):      # s46_arm B B2 A C: the fixed 48 us step; B0 keeps the adaptive one (adaptive_dt_controldict_check does not apply to it: its dictionary IS the source's)
         return
     want = str(float(child[FIXED_DT_KEY]))
     replace_entry(control, "adjustTimeStep", "no")
@@ -4022,7 +4110,7 @@ def y_wide_child_refusal(child: dict, series: dict) -> None:
     reader = is_fixed_dt_reader(child)      # a fixed_dt reading child: a sibling restart with a full write every step (fixed_dt_refusal has already held its keys)
     for key in ("wall_shear_rate_1_s", "mean_velocity_m_s", "frame_interval_s", "frame_fields", "s26_smoke_arm", S26_CHECK_KEY, S26_INJECT_KEY,
                 "write_every_step", "restart_from_child", "restart_index", "solver_library"):
-        if key in child and not (reader and key in FIXED_DT_READER_OWN_KEYS) and not (key == "solver_library" and child[key] in ADAPTIVE_DT_LIBRARIES + GATE_LIBRARIES and "stop_after_step" in child and not reader) and not (key == "solver_library" and child[key] in GATE_LIBRARIES and child.get(RESTART_KIND_KEY) == CONTINUATION_KIND):
+        if key in child and not (reader and key in FIXED_DT_READER_OWN_KEYS) and not (key == "solver_library" and child[key] in ADAPTIVE_DT_LIBRARIES + GATE_LIBRARIES and "stop_after_step" in child and not reader) and not (key == "solver_library" and child[key] in GATE_LIBRARIES and child.get(RESTART_KIND_KEY) == CONTINUATION_KIND) and not (key == "solver_library" and child[key] in ("s45", "s46") and child.get(RESTART_KIND_KEY) == S47_ARM_KIND):
             raise ValueError(f"{cid}: {key} is not a wide-series key (the drive is the child's inlet_pressure_m2_s2, the schedule is its write_schedule; the live S26.1 build runs it); "
                              f"here it would be silently inert or would override the pre-registration")
     p_in = child.get("inlet_pressure_m2_s2")
@@ -5212,8 +5300,6 @@ def main() -> int:
     ax_children_refusal(controls)          # ax_ret: ax_role belongs to the ax series alone; one steady child
     y_mm_pairs_refusal(controls)           # Y_MM: one steady, one gate, one lt; the seeds; the lt equals the gate but for the clot, the run control and the schedule
     _wide_prices = y_wide_batch_refusal(controls)         # BATCH 86: the per-child output cap, priced on the generated mesh's cell count (the batch cap is per launch set: y_wide_launch_refusal, after the filter)
-    for _c in controls["children"]:        # S28 R5: the restart probes, AFTER the wide child rules (a source's own defect is refused as itself, not as a probe that no longer equals it)
-        restart_probe_refusal(_c, series_spec[_c["series"]], _children_by_id)
     wide_soft_parent_check(_children_by_id)     # design 2026-10-21-case-w281-soft.md: the soft child is W_281 with one variable
     for child in controls["children"]:
         if "ax_role" in child:      # an ax child: refused whole by ax_steady_child_refusal / ax_child_refusal (via y_wide_batch_refusal); no Y or clot-child rule applies to it
@@ -5468,6 +5554,11 @@ def main() -> int:
                     f"{child['child_id']}: strength at or above the cohesive "
                     f"bound; the clot would tear rather than peel"
                 )
+
+    # S28 R5: the restart probes, AFTER the wide child rules AND every child's own key rules above (presence, validity, then
+    # consistency: a source's own defect, or a key's bad value, is refused as itself, not as a probe or an arm row that no longer equals it)
+    for _c in controls["children"]:
+        restart_probe_refusal(_c, series_spec[_c["series"]], _children_by_id)
 
     if fixed["Gc_j_m2"] > 100.0:
         raise ValueError(
@@ -6743,6 +6834,9 @@ def main() -> int:
         # S46 Gate 3: cellSetProbeFile and its list, only for a child that names cell_set_probe_file, then read back.
         s46_write_probe(case, props, child, series)
         s46_probe_readback(case, props, child)
+        # S47: the declared number of phase passes (the template's is 1), then read back.
+        s47_write_passes(props, child)
+        s47_passes_readback(props, child)
         s25_5a_write(case, props, child, series)
         s25_5a_readback(case, props, child, series)
         # OI-76 (S25 section 12.8): the series' plasma into physicalProperties as well, then both files read back.
@@ -7526,7 +7620,7 @@ def main() -> int:
                 json.dumps(_sd, indent=1) + "\n")
             spec["seed_theta_peak"] = _sd
         # S25 B76-RT: what Allrun, restart_driver.py and step_stop_watcher.py read from child.json (only a child that names them).
-        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY, CLOCK_STOP_KEY) + PROBE_ARM_ONLY_KEYS + (S46_PROBE_KEY, S46_ARM_KEY) + ("movie_extra_fields",):       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
+        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY, CLOCK_STOP_KEY) + PROBE_ARM_ONLY_KEYS + (S46_PROBE_KEY, S46_ARM_KEY, S47_ARM_KEY, S47_PASSES_KEY, S47_DUMP_KEY) + ("movie_extra_fields",):       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
             if _k in child:
                 spec[_k] = child[_k]
         if child.get(RESTART_KIND_KEY) == PROBE_ARM_KIND and child.get("tau_v_s") != spec_by_id[child["restart_source_child"]].get("tau_v_s"):

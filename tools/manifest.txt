@@ -46,10 +46,17 @@ cases/AM2020_planar_mural_detachment/scripts/ax_mesh.py
 cases/AM2020_planar_mural_detachment/scripts/ax_mesh_gate.py
 cases/AM2020_planar_mural_detachment/scripts/ax_taper.py
 cases/AM2020_planar_mural_detachment/scripts/ax_units.py
+cases/AM2020_planar_mural_detachment/scripts/bench/bench_common.h
+cases/AM2020_planar_mural_detachment/scripts/bench/bench_pardiso.cpp
+cases/AM2020_planar_mural_detachment/scripts/bench/bench_pardiso_sp.cpp
+cases/AM2020_planar_mural_detachment/scripts/bench/convert_dump.py
+cases/AM2020_planar_mural_detachment/scripts/bench/rt12_check.py
+cases/AM2020_planar_mural_detachment/scripts/bench/run_bench.py
 cases/AM2020_planar_mural_detachment/scripts/clot_free_watcher.py
 cases/AM2020_planar_mural_detachment/scripts/create_cases.py
 cases/AM2020_planar_mural_detachment/scripts/dry_run.py
 cases/AM2020_planar_mural_detachment/scripts/free_shell_timeseries.py
+cases/AM2020_planar_mural_detachment/scripts/pack_finished.py
 cases/AM2020_planar_mural_detachment/scripts/restart_driver.py
 cases/AM2020_planar_mural_detachment/scripts/run_main_case_colab.py
 cases/AM2020_planar_mural_detachment/scripts/seed_stage2_content.py
@@ -152,6 +159,7 @@ scripts/check_platelet_fluid_carrier.py
 scripts/check_probe_tear_gate_wiring.py
 scripts/check_refused_dictionary_values.py
 scripts/check_registry_lookups_resolve.py
+scripts/check_repair_r.py
 scripts/check_restart_driver.py
 scripts/check_runner_controls_keys.py
 scripts/check_runner_staging.py
@@ -167,6 +175,9 @@ scripts/check_s27_wiring.py
 scripts/check_s28_wiring.py
 scripts/check_s34_damage_threshold.py
 scripts/check_s45_hook.py
+scripts/check_s46_gate2b.py
+scripts/check_s47_arm_children.py
+scripts/check_s47_linear_system.py
 scripts/check_saddle_mesh.py
 scripts/check_scheme_coverage.py
 scripts/check_stage2_case_generation.py
@@ -208,6 +219,8 @@ scripts/s27_dt_kernel_test.cpp
 scripts/s27_kernel_tests.py
 scripts/s28_dt_kernel_test.cpp
 scripts/s28_kernel_tests.py
+scripts/s47_cores_report.py
+scripts/s47_digit_gate.py
 user-applications/beTransport/beTransport.H
 user-applications/phaseClotAxisymmetricFluid.rc
 user-applications/phaseClotAxisymmetricFluid/Allwmake

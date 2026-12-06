@@ -7630,7 +7630,9 @@ Foam::solvers::phaseClotAxisymmetricFluid::skeletonFacePressure
 
 
 Foam::tmp<Foam::surfaceScalarField>
-Foam::solvers::phaseClotAxisymmetricFluid::skeletonElasticForceFlux() const
+Foam::solvers::phaseClotAxisymmetricFluid::skeletonElasticForceFlux(
+    const surfaceSymmTensorField& sigf
+) const
 {
     // The face-stress divergence goes to faces the way the shipped force
     // does (cell divergence, then interpolated), so the Rhie-Chow pairing
@@ -7645,7 +7647,7 @@ Foam::solvers::phaseClotAxisymmetricFluid::skeletonElasticForceFlux() const
             (
                 fvc::surfaceIntegrateExtrapolate
                 (
-                    mesh.Sf() & skeletonFaceStress()
+                    mesh.Sf() & sigf
                 )/rho_
             ) & mesh.Sf()
         )
@@ -7689,12 +7691,24 @@ Foam::solvers::phaseClotAxisymmetricFluid::skeletonElasticForceCell() const
     (
         skeletonFaceStress(nullptr, &tPfCell)
     );
+    return skeletonElasticForceCell(sigFaceCell, tPfCell());
+}
+
+
+Foam::tmp<Foam::volVectorField>
+Foam::solvers::phaseClotAxisymmetricFluid::skeletonElasticForceCell(
+    const surfaceSymmTensorField& sigFaceCell,
+    const surfaceScalarField& PfCell
+) const
+{
+    // S47 2.1: the cell force from a face stress and P_f the caller holds
+    // from ONE skeletonFaceStress call (the block step's, or the form above).
     return volVectorField::New
     (
         "skeletonElasticForce",
         fvc::surfaceIntegrateExtrapolate
         (
-            (mesh.Sf() & sigFaceCell) - mesh.Sf()*tPfCell()
+            (mesh.Sf() & sigFaceCell) - mesh.Sf()*PfCell
         )/rho_
     );
 }
@@ -15881,11 +15895,6 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
     const volScalarField KdB("KdB", clotDrag_);
     const volScalarField KresB("Kres", skeletonResidualDrag());
 
-    // The explicit elastic force at time level n: face form, and its cell
-    // form, S32 2.2: the Gauss sum of the one face traction, the cell force
-    // of every site (skeletonElasticForceCell()).
-    const surfaceScalarField fSigmaEB(skeletonElasticForceFlux());
-    const volVectorField FelB("FelB", skeletonElasticForceCell());
     // S32 2.6: the face values FelB is the Gauss sum of, at the same level,
     // for PHASE_CLOT_S31 (the patch tractions, the wall's s_b - P_b).
     surfaceScalarField gapS31
@@ -15900,6 +15909,12 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
     );
     tmp<surfaceScalarField> tPfS31;
     const surfaceSymmTensorField sigS31(skeletonFaceStress(&gapS31, &tPfS31));
+    // The explicit elastic force at time level n: face form, and its cell
+    // form, S32 2.2: the Gauss sum of the one face traction, the cell force
+    // of every site (skeletonElasticForceCell()). S47 2.1: both from the one
+    // stress evaluation above (its value does not depend on the outputs).
+    const surfaceScalarField fSigmaEB(skeletonElasticForceFlux(sigS31));
+    const volVectorField FelB("FelB", skeletonElasticForceCell(sigS31, tPfS31()));
 
     // THE SHIPPED isSkel (correctPressureTwoVelocity, residualChi > 0:
     // ind >= residualChi/2, else phi_s >= residualPhiS/2).
@@ -16647,13 +16662,172 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
     }
     // S22 section 2.4: PARDISO (loaded in the constructor) or UMFPACK.
     const bool pardisoB = (blockLinearSolver_ == "pardiso");
+    // S47 section 2.4 (docket 20261204-2130 report 14): the matrix switch.
+    // The file writeLinearSystem in the case directory asks this step's
+    // block solve to write the system it accepted, once. solveStep calls the
+    // writer after its status return and before it builds s.x, with const
+    // views of A, the FINAL right-hand side, x and the Layout, so nothing
+    // that builds results is touched. A failed write does not stop the run:
+    // its line carries status=FAILED, and the trigger is removed either way.
+    const fileName lsTrigger(runTime.path()/"writeLinearSystem");
+    const blockCoupled::SystemDumpFn lsWriter =
+    [&]
+    (
+        const blockCoupled::Csr& A, const std::vector<double>& b,
+        const std::vector<double>& x, const blockCoupled::Layout& lay,
+        const blockCoupled::Step& s
+    )
+    {
+        static_assert
+        (
+            sizeof(int) == 4 && sizeof(double) == 8,
+            "S47: the linear-system files are int32 and float64"
+        );
+        const auto tW0 = std::chrono::steady_clock::now();
+        const word lsDir("linearSystem_" + Foam::name(runTime.timeIndex()));
+        const fileName dir(runTime.path()/lsDir);
+        bool ok = mkDir(dir);
+        int64_t bytes = 0;
+        std::ostringstream sizes;
+        auto put = [&](const char* name, const auto& v)
+        {
+            const std::size_t nb = v.size()*sizeof(v[0]);
+            std::ofstream os((dir/name).c_str(), std::ios::binary);
+            os.write(reinterpret_cast<const char*>(v.data()), nb);
+            os.close();
+            ok = ok && os.good();
+            sizes << (bytes > 0 ? ", " : "") << '"' << name << "\": " << nb;
+            bytes += int64_t(nb);
+        };
+        // the warm start the step used, through the Layout (as xc's seed)
+        std::vector<double> x0Ls(lay.n, 0.0);
+        for (int i = 0; i < lay.nFull; ++i)
+        {
+            if (lay.row[i] >= 0)
+            {
+                x0Ls[lay.row[i]] = x0[i];
+            }
+        }
+        put("A_rowptr.int32", A.p);
+        put("A_col.int32", A.i);
+        put("A_val.float64", A.x);
+        put("b.float64", b);
+        put("x.float64", x);
+        put("x0.float64", x0Ls);
+        put("layout_row.int32", lay.row);
+        put("layout_col.int32", lay.col);
+        const double tWrite = std::chrono::duration<double>
+        (
+            std::chrono::steady_clock::now() - tW0
+        ).count();
+        const double linResLs = s.bNorm > 0 ? s.rNorm/s.bNorm : s.rNorm;
+        {
+            const unsigned short one = 1;
+            const bool little = *reinterpret_cast<const unsigned char*>(&one) == 1;
+            auto ints = [&](std::ostream& o, const int* a)
+            {
+                if (!a)
+                {
+                    o << "null";
+                    return;
+                }
+                o << '[';
+                for (int k = 0; k < 64; ++k)
+                {
+                    o << (k ? ", " : "") << a[k];
+                }
+                o << ']';
+            };
+            std::string mklVersion(pardisoB ? blockPardiso_->version() : "");
+            std::replace(mklVersion.begin(), mklVersion.end(), '"', '\'');
+            std::replace(mklVersion.begin(), mklVersion.end(), '\\', '/');
+            std::ofstream rec((dir/"record.json").c_str());
+            rec.precision(17);
+            rec << "{\n  \"n\": " << A.n << ",\n  \"nnz\": " << s.nnz
+                << ",\n  \"nFull\": " << lay.nFull << ",\n  \"N\": " << nC
+                << ",\n  \"nVar\": " << blockCoupled::nVar
+                << ",\n  \"nNonOrth\": " << nNonOrth
+                << ",\n  \"nBack\": " << s.nBack
+                << ",\n  \"index\": \"int32\",\n  \"value\": \"float64\""
+                << ",\n  \"endianness\": \"" << (little ? "little" : "big")
+                << "\",\n  \"files\": {" << sizes.str() << '}'
+                << ",\n  \"time\": \"" << runTime.name()
+                << "\",\n  \"timeIndex\": " << runTime.timeIndex()
+                << ",\n  \"deltaT\": " << runTime.deltaTValue()
+                << ",\n  \"solver\": \"" << blockLinearSolver_ << '"'
+                << ",\n  \"iparm\": ";
+            ints(rec, pardisoB ? blockPardiso_->iparm() : nullptr);
+            rec << ",\n  \"iparmIn\": ";
+            ints(rec, pardisoB ? blockPardiso_->iparmIn() : nullptr);
+            rec << ",\n  \"lunz\": " << s.lunz
+                << ",\n  \"numericPeakGB\": " << s.numericPeakGB
+                << ",\n  \"iparm15KB\": " << s.iparm15KB
+                << ",\n  \"iparm16KB\": " << s.iparm16KB
+                << ",\n  \"iparm17KB\": " << s.iparm17KB
+                << ",\n  \"orderingUsed\": " << s.orderingUsed
+                << ",\n  \"perturbedPivots\": " << s.perturbedPivots
+                << ",\n  \"analysed\": " << (s.analysed ? "true" : "false")
+                << ",\n  \"symbolicCount\": "
+                << (
+                       pardisoB
+                     ? blockPardiso_->symbolicCount()
+                     : blockLU_->symbolicCount()
+                   )
+                << ",\n  \"patternRebuildCause\": \"" << s.patternRebuildCause
+                << "\",\n  \"staleRedoCause\": \"" << s.staleRedoCause
+                << "\",\n  \"tAssemble\": " << s.tAssemble
+                << ",\n  \"tSym\": " << s.tSym
+                << ",\n  \"tNum\": " << s.tNum
+                << ",\n  \"tSolve\": " << s.tSolve
+                << ",\n  \"irFirst\": " << s.irFirst
+                << ",\n  \"irFinal\": " << s.irFinal
+                << ",\n  \"irSteps\": " << s.irSteps
+                << ",\n  \"threads\": "
+                << (
+                       pardisoB
+                     ? label(blockPardiso_->threads())
+                     : blockSolverThreads_
+                   )
+                << ",\n  \"mklMaxThreads\": "
+                << (pardisoB ? blockPardiso_->mklMaxThreads() : -1)
+                << ",\n  \"mklVersion\": \"" << mklVersion
+                << "\",\n  \"cbwrBranch\": "
+                << (pardisoB ? blockPardiso_->cbwrBranch() : -1)
+                << ",\n  \"rNorm\": " << s.rNorm
+                << ",\n  \"bNorm\": " << s.bNorm
+                << ",\n  \"rsNorm\": " << s.rsNorm
+                << ",\n  \"bsNorm\": " << s.bsNorm
+                << ",\n  \"numbering\": \"full index idx(P, k) = nVar*P + k,"
+                << " k = Ux, Uy, Vsx, Vsy, p; reduced row = layout_row[full]"
+                << " (-1: not an unknown), reduced column = layout_col[full]"
+                << " (an eliminated lumen Vs takes its U column); A is CSR,"
+                << " zero-based, sorted columns, duplicates summed, unscaled;"
+                << " b is the final back-substitution's right-hand side; x0"
+                << " is the warm start through layout_row\""
+                << ",\n  \"tWrite\": " << tWrite << "\n}\n";
+            rec.close();
+            ok = ok && rec.good();
+        }
+        const bool removed = rm(lsTrigger);
+        Info<< "PHASE_CLOT_LINEAR_SYSTEM time=" << runTime.name()
+            << " index=" << runTime.timeIndex() << " dir=" << lsDir
+            << " n=" << A.n << " nnz=" << s.nnz << " linRes=" << linResLs
+            << " bytes=" << bytes << " tWrite=" << tWrite;
+        if (!(ok && removed))
+        {
+            Info<< " status=FAILED";
+        }
+        Info<< endl;
+    };
+    const blockCoupled::SystemDumpFn* lsDump =
+        isFile(lsTrigger) ? &lsWriter : nullptr;
     blockCoupled::Step st;
     if (pardisoB)
     {
         blockCoupled::solveStep
         (
             bm, coef, nNonOrth, x0, blockPardiso_(), st, blockLsq_,
-            blockPattern_
+            blockPattern_, lsDump
         );
     }
     else
@@ -16664,7 +16838,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
         }
         blockCoupled::solveStep
         (
-            bm, coef, nNonOrth, x0, blockLU_(), st, blockLsq_, blockPattern_
+            bm, coef, nNonOrth, x0, blockLU_(), st, blockLsq_, blockPattern_,
+            lsDump
         );
     }
     tBlockAssemble_ += st.tAssemble;

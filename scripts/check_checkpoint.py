@@ -643,15 +643,20 @@ def notebook_refusals():
     plan = fn["launch_plan"]
     args = (names["BATCHES"], names["LAUNCHES"], names["REFERENCE_LIBRARY_BY_BATCH"], names["REFERENCE_LIBRARY_BY_LAUNCH"], 1)
     one_core = {"batches": names["ONE_CORE_BATCHES"], "threads": names["ONE_CORE_MKL_THREADS"]}
-    seeded_batch, seeded_launch = next((b, l[0]) for b, l in fn["SEED_LAUNCHES"].items() if l and b == 105)
-    probe_batch, probe_launch = next((b, l[0]) for b, l in fn["PROBE_LAUNCHES"].items() if l)
+    seeded = [(b, l[0]) for b, l in fn["SEED_LAUNCHES"].items() if l]      # none live since BATCH 105 was retired (2026-12-05)
+    probes = [(b, l) for b, ls in fn["PROBE_LAUNCHES"].items() for l in ls]
     res = "/content/drive/MyDrive/OpenFOAM_Blood/runs/20261203-080956-am2020-main-case/checkpoint"
     kw = dict(say=lambda _l: None, one_core=one_core)
+    # every live launch is tested: a probe launch and BATCH 93 refuse RESUME_FROM, only a seeded launch accepts it
+    live = {(b, l) for b, ls in names["LAUNCHES"].items() for l in ls}
+    assert live <= set(probes) | set(seeded) | {(93, 1)}, f"live launches with no RESUME_FROM case here: {sorted(live - set(probes) - set(seeded) - {(93, 1)})}"
+    rows = [(f"probe launch {b}/{l}", (lambda b=b, l=l: plan(b, l, *args, resume_from=res, **kw)), "PROBE") for b, l in probes if (b, l) in live]
+    rows.append(("BATCH 93", lambda: plan(93, 1, *args, resume_from=res, **kw), "RESUME_FROM must be empty"))
+    if seeded:
+        seeded_batch, seeded_launch = seeded[0]
+        rows.append(("RESTART_FROM", lambda: plan(seeded_batch, seeded_launch, *args, restart_from="/x/case-after-run-a.tar.gz", resume_from=res, **kw), "RESUME_FROM and RESTART_FROM"))
     refusals = {}
-    for label, call, word in (
-            ("RESTART_FROM", lambda: plan(seeded_batch, seeded_launch, *args, restart_from="/x/case-after-run-a.tar.gz", resume_from=res, **kw), "RESUME_FROM and RESTART_FROM"),
-            ("probe launch", lambda: plan(probe_batch, probe_launch, *args, resume_from=res, **kw), "PROBE"),
-            ("BATCH 93", lambda: plan(93, 1, *args, resume_from=res, **kw), "RESUME_FROM must be empty")):
+    for label, call, word in rows:
         try:
             call()
         except ValueError as e:
@@ -659,9 +664,10 @@ def notebook_refusals():
             refusals[label] = True
         else:
             raise AssertionError(f"RESUME_FROM was accepted with {label}")
-    got = plan(seeded_batch, seeded_launch, *args, resume_from=res, seed_from="", **kw)
-    got2 = plan(seeded_batch, seeded_launch, *args, resume_from=res, seed_from="/c/20261112-121136-am2020-main-case/case-after-run-G.tar.gz", **kw)
-    assert got["only"] == got2["only"]
+    if seeded:
+        got = plan(seeded_batch, seeded_launch, *args, resume_from=res, seed_from="", **kw)
+        got2 = plan(seeded_batch, seeded_launch, *args, resume_from=res, seed_from="/c/20261112-121136-am2020-main-case/case-after-run-G.tar.gz", **kw)
+        assert got["only"] == got2["only"]
     lines = [ln for ln in cell.splitlines() if ln.startswith("runner_args = runner_args + _plan") or ln.startswith("SEED_FROM = '' if RESUME_FROM")]
     assert len(lines) == 2, lines
     ns = {"_plan": {"runner_args": ["--mkl-threads", "1"]}, "RESTART_FROM": "", "RESUME_FROM": res, "SEED_FROM": "/seed.tar.gz", "CHECKPOINT_MINUTES": 30, "runner_args": []}
@@ -672,7 +678,8 @@ def notebook_refusals():
     for ln in lines if lines[0].startswith("SEED_FROM") else lines[::-1]:
         exec(ln, ns)
     assert ns["runner_args"][-4:] == ["--seed-from", "/seed.tar.gz", "--checkpoint-minutes", "30"] and "--restart-from" not in ns["runner_args"], ns["runner_args"]
-    return f"refused with RESTART_FROM, on probe launch {probe_batch}/{probe_launch}, on BATCH 93; accepted on seeded {seeded_batch}/{seeded_launch} with and without SEED_FROM; argv has --restart-from <RESUME_FROM> and no --seed-from"
+    acc = f"accepted on seeded {seeded_batch}/{seeded_launch} with and without SEED_FROM" if seeded else "no seeded launch is live, so no live launch accepts it"
+    return f"refused on {', '.join(sorted(refusals))}; {acc}; argv has --restart-from <RESUME_FROM> and no --seed-from"
 
 
 @case("RESUME_FROM under another build key is refused; the same repo_digest with a different zip sha is accepted")
@@ -710,7 +717,8 @@ def build_key():
 def runner_wiring():
     for argv, ok in (([], True), (["--checkpoint-minutes", "0"], True), (["--checkpoint-minutes", "30"], True), (["--checkpoint-minutes", "-1"], False), (["--checkpoint-minutes", "x"], False)):
         try:
-            got = nbsel.runner_accepts(["python3", "run_main_case_colab.py"] + argv)
+            # --only: the unfiltered selection holds children that need a reference library flag (S47_G0, GA, GC); S47_GB runs this build
+            got = nbsel.runner_accepts(["python3", "run_main_case_colab.py", "--only", "S47_GB"] + argv)
             assert ok and got.checkpoint_minutes == (float(argv[1]) if argv else 30.0), argv
         except nbsel.LaunchError:
             assert not ok, argv

@@ -17,7 +17,7 @@ k0 [0 1 -1 0 0 0 0] 4.6e-5;
 mobility [0 4 -1 0 0 0 0] 0;
 epsilonC [0 1 0 0 0 0 0] 6e-6;
 gradFloor [0 -1 0 0 0 0 0] 1e-12;
-nPhaseCorrectors 2;
+nPhaseCorrectors 1;
 
 gammaLow 3000;
 gammaHigh 8000;

@@ -63,6 +63,14 @@ if [ "$jobs_max" -gt 1 ]; then
     echo "concurrency: $jobs_max children at a time (cores available: $(nproc))"
 fi
 
+# >>> Repair R pack (design 2026-12-03-S45 section "Repair R, rev. 1", R3): one pack of a finished child, made right after its run-exit-code.txt is written.
+# Only when the runner exported the Drive directory (--checkpoint-minutes above 0); the script never fails a child, so its status is ignored; 600 s at most.
+pack_finished() {
+    [ -n "${AM2020_FINISHED_DIR:-}" ] && timeout 600 python3 "$gate/scripts/pack_finished.py" "$1" "$AM2020_FINISHED_DIR"
+    return 0
+}
+# <<< Repair R pack
+
 run_child() {
     local child_id="$1"
     local case setup_code mm_steady
@@ -177,6 +185,7 @@ run_child() {
     fi
     if [ "$setup_code" -ne 0 ]; then
         echo "$setup_code" > "$case/run-exit-code.txt"
+        pack_finished "$case"
         echo "[$child_id] setup failed with exit $setup_code; continuing"
         # RETURN, not continue. This block used to be a loop body, where
         # `continue` skipped to the next child; it is a FUNCTION now, and in
@@ -237,6 +246,7 @@ run_child() {
         env_code=$?
         if [ "$env_code" -ne 0 ]; then
           echo "$env_code" > run-exit-code.txt
+          pack_finished "$case"
           echo "[$child_id] child.env refused with exit $env_code; not solving"
           exit 0
         fi
@@ -287,6 +297,7 @@ run_child() {
       for _ in $(seq 1 600); do [ -e writeCheckpoint.busy ] || break; sleep 1; done
       # <<< S45 checkpoint wait
       echo "$code" > run-exit-code.txt
+      pack_finished "$case"
       echo "[$child_id] exit=$code wall=${elapsed_seconds}s"
       exit 0
     )

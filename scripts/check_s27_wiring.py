@@ -376,20 +376,21 @@ def p_C(S) -> list[str]:
             f.append(f"C: solveStep's {el} is not formed from fSigE, masked, then read by {flux}, in that order")
     # the .C: S32 2.2 (2026-11-17): FelB is the cell force of every site, skeletonElasticForceCell() (the Gauss sum of
     # the one face traction; S32's W1/W2 in scripts/s32_pressure_face_tests.py), no longer reconstruct(fSigmaEB). The
-    # coef face force copies the UNMASKED skeletonElasticForceFlux() field; all before solveStep.
+    # coef face force copies the UNMASKED skeletonElasticForceFlux() field; all before solveStep. S47 2.1 (design
+    # 2026-12-05-S47 rev. 2): both are built from the block step's one stress evaluation, sigS31 (and its P_f, tPfS31).
     fns = member_functions(c)
     fa, fb = one_fn(c, fns, "solveBlockCoupledStep")
     felb = [(fa + m.start(), None, None) for m in re.finditer(
-        r"\bconst\s+volVectorField\s+FelB\s*\(\s*\"FelB\"\s*,\s*skeletonElasticForceCell\s*\(\s*\)\s*\)\s*;",
+        r"\bconst\s+volVectorField\s+FelB\s*\(\s*\"FelB\"\s*,\s*skeletonElasticForceCell\s*\(\s*sigS31\s*,\s*tPfS31\s*\(\s*\)\s*\)\s*\)\s*;",
         c.nocomm[fa:fb])]
     if len(felb) != 1 or len(re.findall(r"\bFelB\s*\(\s*\"FelB\"", c.nocomm[fa:fb])) != 1:
-        return f + ["C: FelB is not declared once as FelB(\"FelB\", skeletonElasticForceCell())"]
+        return f + ["C: FelB is not declared once as FelB(\"FelB\", skeletonElasticForceCell(sigS31, tPfS31()))"]
     src = "fSigmaEB"
     decls = [m for m in re.finditer(r"\b(const\s+)?surfaceScalarField\s+" + src + r"\s*\(", c.code[fa:fb])]
     if len(decls) != 1 or not decls[0].group(1):
         f.append(f"C: the face force {src} is not one const surfaceScalarField")
-    elif decl_init(c, fa, fb, src, fb) != "skeletonElasticForceFlux()":
-        f.append(f"C: {src} = {decl_init(c, fa, fb, src, fb)}, not the unmasked skeletonElasticForceFlux()")
+    elif decl_init(c, fa, fb, src, fb) != "skeletonElasticForceFlux(sigS31)":
+        f.append(f"C: {src} = {decl_init(c, fa, fb, src, fb)}, not the unmasked skeletonElasticForceFlux(sigS31)")
     body = c.code[fa:fb]
     fsig = [fa + m.start() for m in re.finditer(r"coef\.fSigE\s*\[[^\]]*\]\s*=(?!=)", body)]
     bfsig = [fa + m.start() for m in re.finditer(r"coef\.bFSigE\s*\[[^\]]*\]\s*=(?!=)", body)]
@@ -731,7 +732,7 @@ SLOPE_CALL = "appliedNetworkSlope\n            (\n                wPiS25, dpdaS2
 MUTANTS = [
     ("M0 no-op", "", None, SLOPE_CALL, SLOPE_CALL),
     ("M4 C applied BEFORE reconstruct (fSigmaEB masked ahead of FelB)", "C", None,
-     'const volVectorField FelB("FelB", skeletonElasticForceCell());',
+     'const volVectorField FelB("FelB", skeletonElasticForceCell(sigS31, tPfS31()));',
      '''surfaceScalarField fSigmaEMaskedV("fSigmaEMaskedV", fSigmaEB);
     {
         scalarField& fmV = fSigmaEMaskedV.primitiveFieldRef();

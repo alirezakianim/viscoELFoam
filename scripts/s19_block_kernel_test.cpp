@@ -107,10 +107,16 @@
 //       is redone too. S31 D2: the two lines, 1e-11 on linRes and 1e-13 on
 //       linResScaled, pinned from both sides: no redo at today's production
 //       maxima (3.3e-13, 3.5e-15) or at 0.9 of either line, a redo at 1.1
-////   K20 (check 5) irFirst = 0 and irFinal > 0 on every step (two kept steps
-//       in a row); refining the first solve too moves the final solution by
-//       at most 1e-12 per variable
+////   K20 (check 5; S47 section 2.2) irFirst = 0 and irFinal = 0 on every
+//       step (two kept steps in a row): the unrefined final solve is
+//       accepted; refining every solve moves the final solution by at most
+//       1e-12 per variable. A final solve spoiled above the stale-redo lines
+//       is repeated once, refined (irFinal > 0), and gives today's x, F and
+//       rNorm (the last back-substitution refined) bit for bit
 //   K21 (check 6) the cached stencil gives x and F bit for bit
+//   K23 (S47 section 2.4) the matrix switch's hook changes no output bit; it
+//       runs once, with the final right-hand side (its residual is s.rNorm
+//       bit for bit; the assembled b0 is not that right-hand side)
 //
 // S37 (research/designs/2026-11-21-S37-continuous-skeleton-lumen-transition.md
 // rev. 2, section 7), on the front30 fixture with R3 on; the reference is the
@@ -459,7 +465,12 @@ static std::vector<LsqRow> stencil(const Mesh& m, const Coeffs& c)
 //  (-4; mode 6: the same error from backSolve), a perturbed pivot, UMFPACK's singular warning, or a residual r in
 //  the final back-substitution; it reports fixed seconds (tSymFix on an
 //  analysis, tNumFix every factor) and sleeps sleepS per back-substitution.
-//  refineAll: every back-substitution refined (K20's comparison).
+//  refineAll: every back-substitution refined (K20's comparison). S47: the
+//  residual plants (modes 4, 5) go into every back-substitution, the final
+//  unrefined one and its refined repeat; refineAt refines the back-
+//  substitution of that index after each factor (today's final solve when
+//  it is nNonOrth - 1); spoilAt moves x[0] after the unrefined back-
+//  substitution of that index (a final solve above the stale-redo lines).
 struct PlantLU
 {
     static const int statusOk = UMFPACK_OK;
@@ -469,7 +480,7 @@ struct PlantLU
     UmfpackLU in;
     int mode = 0;
     bool always = false, kept = false, refineAll = false;
-    int perturbed = 0;
+    int perturbed = 0, refineAt = -1, spoilAt = -1, nBs = 0;
     double tSymFix = -1, tNumFix = -1, sleepS = 0;
     std::vector<double> r;
     long symbolicCount() const { return in.symbolicCount(); }
@@ -478,6 +489,7 @@ struct PlantLU
         const long c0 = in.symbolicCount();
         const int st = in.factor(A, ts, tn, stage, fresh);
         kept = in.symbolicCount() == c0;
+        nBs = 0;
         if (tNumFix >= 0) { ts = kept ? 0.0 : tSymFix; tn = tNumFix; }
         perturbed = 0;
         if (st != statusOk || !(kept || always)) return st;
@@ -491,15 +503,22 @@ struct PlantLU
     int irTaken() const { return in.irTaken(); }
     int backSolve(const Csr& A, const std::vector<double>& b, std::vector<double>& x, const bool refine)
     {
+        const int call = nBs++;
         if (sleepS > 0) std::this_thread::sleep_for(std::chrono::duration<double>(sleepS));
         if (mode == 6 && (kept || always)) return -4;   // S31 D3: the error comes from the solve (stage 3), factor() is OK
-        if ((mode == 4 || mode == 5) && refine && (kept || always))
+        if ((mode == 4 || mode == 5) && (kept || always))
         {
             std::vector<double> bb(b);
             for (std::size_t i = 0; i < bb.size(); ++i) bb[i] += r[i];
             return in.backSolve(A, bb, x, refine);
         }
-        return in.backSolve(A, b, x, refine || refineAll);
+        const int st = in.backSolve(A, b, x, refine || refineAll || call == refineAt);
+        if (call == spoilAt && !refine && st == statusOk && !x.empty())
+        {
+            double mx = 0; for (const double v : x) mx = std::max(mx, std::fabs(v));
+            x[0] += 1e-6*(mx > 0 ? mx : 1.0);
+        }
+        return st;
     }
 };
 
@@ -1152,8 +1171,9 @@ int main()
         // constants. A plant is one residual entry per line (rRes at the row of
         // largest abs-sum, rScaled at the smallest, as above). A plant that
         // is not redone is also measured: the unplanted solve alone gives
-        // linRes 1.2e-15 and linResScaled 6.7e-16 (the redo rows above), under
-        // 1 % of the 1e-13 line; the measured planted values agree to 2 %.
+        // linRes 2.5e-15 and linResScaled 1.6e-15 (the redo rows above; S47:
+        // the final solve unrefined, 1.2e-15 and 6.7e-16 refined), under 2 %
+        // of the 1e-13 line; the measured planted values agree to 2 %.
         {
             struct Plant { const char* name; double linRes, linResScaled; bool redo; };
             const Plant plants[5] = {
@@ -1186,15 +1206,17 @@ int main()
                       && std::strcmp(s.staleRedoCause, pl.redo ? "residual" : "none") == 0, "K19", what, double(pat.staleRedos));
                 if (!pl.redo)
                 {
-                    std::snprintf(what, sizeof what, "%s: measured at the planted value (+-30 %%, plus the unplanted solve's 1e-15)", pl.name);
-                    check(std::fabs(linResOf(s) - predRes) <= 0.3*predRes + 1.5e-15 && std::fabs(linResScaledOf(s) - predSc) <= 0.3*predSc + 1.5e-15, "K19", what, linResScaledOf(s));
+                    std::snprintf(what, sizeof what, "%s: measured at the planted value (+-30 %%, plus the unplanted solve's 3e-15)", pl.name);
+                    check(std::fabs(linResOf(s) - predRes) <= 0.3*predRes + 3e-15 && std::fabs(linResScaledOf(s) - predSc) <= 0.3*predSc + 3e-15, "K19", what, linResScaledOf(s));
                 }
             }
         }
     }
 
-    // K20 (check 5): no refinement on the first back-substitution, two on
-    // the final one, every step; the final solution matches refining both.
+    // K20 (check 5; S47 section 2.2): no refinement on any back-substitution
+    // when the final one passes the stale-redo lines; its solution matches
+    // refining every solve. A final solve spoiled above the lines is repeated
+    // once, refined, and gives today's step (refineAt = 1) bit for bit.
     {
         Geo gq = makeMesh(12, 8, 0.3, 1.3);
         scaleGeo(gq, 12*4.5e-6, 5e-9);
@@ -1206,20 +1228,31 @@ int main()
         const std::vector<LsqRow> Lq0;
         UmfpackLU lu; Pattern pat; Step s;
         PlantLU luAll; luAll.refineAll = true; Pattern patAll; Step sAll;
-        int bad = 0, kept = 0; double worst = 0;
+        PlantLU luSp; luSp.spoilAt = 1; Pattern patSp; Step sSp;
+        PlantLU luToday; luToday.refineAt = 1; Pattern patToday; Step sToday;
+        int bad = 0, kept = 0, badCount = 0, badRep = 0, badBits = 0; double worst = 0;
         for (int stp = 0; stp < 3; ++stp)
         {
             Coeffs cs = cq; for (int P = 0; P < Nq; ++P) cs.K[P] *= 1 + 0.05*stp;
             solveStep(mq, cs, 2, xq, lu, s, Lq0, pat);
             solveStep(mq, cs, 2, xq, luAll, sAll, Lq0, patAll);
-            std::printf("K20 step %d: analysed %d irFirst %d irFinal %d | refining both: irFirst %d irFinal %d\n", stp, int(s.analysed), s.irFirst, s.irFinal, sAll.irFirst, sAll.irFinal);
-            if (s.status != UMFPACK_OK || sAll.status != UMFPACK_OK || s.irFirst != 0 || !(s.irFinal > 0)) ++bad;
+            solveStep(mq, cs, 2, xq, luSp, sSp, Lq0, patSp);
+            solveStep(mq, cs, 2, xq, luToday, sToday, Lq0, patToday);
+            std::printf("K20 step %d: analysed %d irFirst %d irFinal %d | refining every solve: irFirst %d irFinal %d | spoiled final: back-substitutions %d staleRedo %ld irFinal %d | today: irFinal %d\n",
+                        stp, int(s.analysed), s.irFirst, s.irFinal, sAll.irFirst, sAll.irFinal, luSp.nBs, patSp.staleRedos, sSp.irFinal, sToday.irFinal);
+            if (s.status != UMFPACK_OK || sAll.status != UMFPACK_OK || s.irFirst != 0 || s.irFinal != 0) ++bad;
             kept += s.analysed ? 0 : 1;
             if (s.status == UMFPACK_OK && sAll.status == UMFPACK_OK) worst = std::max(worst, relByVar(s.x, sAll.x, Nq));
+            if (luSp.nBs != 3 || patSp.staleRedos != 0) ++badCount;
+            if (sSp.status != UMFPACK_OK || sToday.status != UMFPACK_OK || sSp.irFirst != 0 || !(sSp.irFinal > 0) || sSp.irFinal != sToday.irFinal) ++badRep;
+            if (!(bytesEq(sSp.x, sToday.x) && bytesEq(sSp.F, sToday.F) && sSp.rNorm == sToday.rNorm && sSp.rsNorm == sToday.rsNorm)) ++badBits;
         }
         check(kept == 2, "K20", "fixture: two kept steps in a row", double(kept));
-        check(bad == 0, "K20", "irFirst = 0 and irFinal > 0 on every step", double(bad));
-        check(worst <= 1e-12, "K20", "the final solution with and without refinement on the first solve agree (rel. per variable)", worst);
+        check(bad == 0, "K20", "irFirst = 0 and irFinal = 0 on every step (the unrefined final solve accepted)", double(bad));
+        check(worst <= 1e-12, "K20", "the unrefined final solution and refining every solve agree (rel. per variable)", worst);
+        check(badCount == 0, "K20", "a final solve spoiled above the lines is repeated once (3 back-substitutions, no stale redo)", double(badCount));
+        check(badRep == 0, "K20", "the repeat is refined: irFinal > 0, as today's refined final solve", double(badRep));
+        check(badBits == 0, "K20", "the repeat gives today's x, F, rNorm and rsNorm bit for bit", double(badBits));
     }
 
     // K21 (check 6): the cached stencil gives today's solution bit for bit.
@@ -1238,6 +1271,31 @@ int main()
         check(same, "K21", "the cached stencil gives x and F bit-identical to a stencil computed each step", 0.0);
     }
 
+    // K23 (S47 section 2.4): the matrix switch's hook changes no output bit,
+    // runs once, and is handed the FINAL right-hand side (k = 2 on this
+    // non-orthogonal mesh, so the assembled b0 is not it).
+    {
+        const Coeffs cc = front30(4, 0);
+        std::vector<char> S; dilatePattern(m30, cc.isSkel, blockPatternBand, S);
+        Csr A0; Vec b0v; Layout l0; assemble(m30, cc, gaussGradRows(m30, cc), L30, A0, b0v, l0, S);
+        UmfpackLU luA, luB; Pattern pA, pB; pA.S = S; pB.S = S; Step sA, sB;
+        int calls = 0; bool isB0 = true; double rIn = -1, bIn = -1;
+        const SystemDumpFn hook = [&](const Csr& Ah, const Vec& bh, const Vec& xh, const Layout&, const Step&)
+        {
+            ++calls; isB0 = bytesEq(bh, b0v); residualNorms(Ah, xh, bh, rIn, bIn);
+        };
+        solveStep(m30, cc, 2, x30, luA, sA, L30, pA);
+        solveStep(m30, cc, 2, x30, luB, sB, L30, pB, &hook);
+        const bool ok = sA.status == UMFPACK_OK && sB.status == UMFPACK_OK;
+        std::printf("K23: hook calls %d, b == b0 %d, residual in the hook %.17g, s.rNorm %.17g\n", calls, int(isB0), rIn, sB.rNorm);
+        check(ok && bytesEq(sA.x, sB.x) && bytesEq(sA.F, sB.F) && bytesEq(sA.Fu, sB.Fu) && bytesEq(sA.Fv, sB.Fv) && bytesEq(sA.Xp, sB.Xp)
+              && bytesEq(sA.El, sB.El) && bytesEq(sA.bF, sB.bF) && bytesEq(sA.bEl, sB.bEl) && sA.rNorm == sB.rNorm && sA.rsNorm == sB.rsNorm,
+              "K23", "the same step with and without the hook: x, F, Fu, Fv, Xp, El and rNorm bit for bit", 0.0);
+        check(calls == 1, "K23", "the hook runs once per step", double(calls));
+        check(rIn == sB.rNorm && bIn == sB.bNorm, "K23", "the hook's residual ||A x - b|| is s.rNorm bit for bit (b is the final right-hand side)", rIn);
+        check(!isB0, "K23", "fixture: the final right-hand side is not the assembled b0", 0.0);
+    }
+
     // ---------------- S37 (design 2026-11-21 rev. 2, section 7): K22 ----------------
     // front30(4, .): isSkel = columns 0-3, the band columns 4-5. The ramp
     // cells are the isSkel cells of columns 2-3 (12, next to the band) and of
@@ -1251,6 +1309,8 @@ int main()
         // the solver's s: 1 on isSkel, 0 off it, sv on the ramp cells
         auto withS = [&](const double sv) { Coeffs cc = base; cc.s.assign(N30, 0.0); for (int P = 0; P < N30; ++P) if (cc.isSkel[P]) cc.s[P] = 1.0; for (int P : ramp) cc.s[P] = sv; return cc; };
         auto stepOf = [&](const Coeffs& cc, const int nNonOrth) { UmfpackLU lu; Pattern pat; pat.S = S; Step s; solveStep(m30, cc, nNonOrth, x30, lu, s, L30, pat); return s; };
+        // S47 section 2.2: the shipped kernel refines its final back-substitution; refineAt does so here.
+        auto stepToday = [&](const Coeffs& cc, const int nNonOrth) { PlantLU lu; lu.refineAt = nNonOrth - 1; Pattern pat; pat.S = S; Step s; solveStep(m30, cc, nNonOrth, x30, lu, s, L30, pat); return s; };
         struct Same { bool A = false, b = false, x = false, F = false, Fv = false, El = false; };
         auto compare = [&](const Coeffs& cn, const blockCoupledS36::Coeffs& co)
         {
@@ -1260,7 +1320,7 @@ int main()
             blockCoupledS36::assemble(m36, co, blockCoupledS36::gaussGradRows(m36, co), L36, Ao, bo, lo, S);
             r.A = An.n == Ao.n && An.p == Ao.p && An.i == Ao.i && bytesEq(An.x, Ao.x);
             r.b = bytesEq(bn, bo);
-            const Step sn = stepOf(cn, 2);
+            const Step sn = stepToday(cn, 2);
             blockCoupledS36::UmfpackLU luo; blockCoupledS36::Pattern po; po.S = S; blockCoupledS36::Step so;
             blockCoupledS36::solveStep(m36, co, 2, x30, luo, so, L36, po);
             const bool ok = sn.status == UMFPACK_OK && so.status == UMFPACK_OK;
@@ -1640,7 +1700,8 @@ int main()
                 check(sameA, "K14", what, double(An.p.empty() ? 0 : An.p.back()));
                 std::snprintf(what, sizeof what, "%s: right-hand side byte-identical to S19a's", y.name);
                 check(sameB, "K14", what, double(bn.size()));
-                UmfpackLU lu; Step s; Pattern pat; solveStep(mm, y.c, 2, *y.x0, lu, s, stencil(mm, y.c), pat);
+                // S47 section 2.2: S19a refines its final back-substitution; refineAt does so here.
+                PlantLU lu; lu.refineAt = 1; Step s; Pattern pat; solveStep(mm, y.c, 2, *y.x0, lu, s, stencil(mm, y.c), pat);
                 blockCoupledS19a::UmfpackLU luo; blockCoupledS19a::Step so; blockCoupledS19a::solveStep(mo, co, 2, *y.x0, luo, so);
                 const bool sameX = s.status == UMFPACK_OK && so.status == UMFPACK_OK && s.x.size() == so.x.size()
                     && std::memcmp(s.x.data(), so.x.data(), s.x.size()*sizeof(double)) == 0

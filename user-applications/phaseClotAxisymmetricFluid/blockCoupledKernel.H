@@ -65,6 +65,7 @@
 #include <chrono>
 #include <algorithm>
 #include <utility>
+#include <functional>
 #include <string>
 #include <cstring>
 #include <cstdlib>
@@ -2167,6 +2168,9 @@ public:
 
     //- S30 section 2.6: the refinement steps the last phase 33 took (iparm 7).
     int irTaken() const { return iparm_[6]; }
+    //- S47 section 2.4: the iparm in use and the one set at the analysis.
+    const int* iparm() const { return iparm_; }
+    const int* iparmIn() const { return iparmIn_; }
     int mklMaxThreads() const { return mklMaxThreads_; }
     int cbwrBranch() const { return cbwrBranch_; }
     int cbwrAutoBranch() const { return cbwrAutoBranch_; }
@@ -2323,8 +2327,9 @@ static_assert
 //                             or `fresh`, numeric factorisation every call;
 //    stats(s)                 right after factor: its statistics into s;
 //    backSolve(A, rhs, x, refine)
-//                             nNonOrth times (refine on the last only); it
-//                             overwrites x, seeded from x0 on the first;
+//                             nNonOrth times unrefined, then once refined
+//                             when the last fails the stale-redo lines (S47);
+//                             it overwrites x, seeded from x0 on the first;
 //    irTaken()                after each backSolve: refinement steps taken;
 //    solveStats(s)            after the last backSolve.
 //  and the stale-redo lines staleRedoLinRes, staleRedoLinResScaled (static
@@ -2395,11 +2400,10 @@ inline void blockSolveAttempt
                 rhs[lay.row[idx(m.nei[f], pOff)]] += e;
             }
         }
-        // S30 section 2.6: an earlier back-substitution only supplies p* to
-        // the explicit correction and is not refined; the final one is.
-        const bool refine = it == nSolve - 1;
+        // S47 section 2.2: every back-substitution runs unrefined; the final
+        // one is repeated refined below only when its residual asks for it.
         const auto t0 = std::chrono::steady_clock::now();
-        const int st = lu.backSolve(A, rhs, xc, refine);
+        const int st = lu.backSolve(A, rhs, xc, false);
         s.tSolve += std::chrono::duration<double>
         (
             std::chrono::steady_clock::now() - t0
@@ -2408,7 +2412,7 @@ inline void blockSolveAttempt
         {
             s.irFirst = lu.irTaken();
         }
-        if (refine)
+        if (it == nSolve - 1)
         {
             s.irFinal = lu.irTaken();
         }
@@ -2426,7 +2430,45 @@ inline void blockSolveAttempt
     lu.solveStats(s);
     residualNorms(A, xc, rhs, s.rNorm, s.bNorm);
     scaledResidualNorms(A, xc, rhs, s.rsNorm, s.bsNorm);
+    // S47 section 2.2: the unrefined final solve is accepted on the stale-
+    // redo pair (the lines solveStep judges a kept analysis by); otherwise
+    // it is repeated refined on the same rhs and factor, today's solve.
+    const double finalRes = s.bNorm > 0 ? s.rNorm/s.bNorm : s.rNorm;
+    const double finalResScaled = s.bsNorm > 0 ? s.rsNorm/s.bsNorm : s.rsNorm;
+    if (finalRes > LU::staleRedoLinRes || finalResScaled > LU::staleRedoLinResScaled)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        const int st = lu.backSolve(A, rhs, xc, true);
+        s.tSolve += std::chrono::duration<double>
+        (
+            std::chrono::steady_clock::now() - t0
+        ).count();
+        s.irFinal = lu.irTaken();
+        if (st != LU::statusOk)
+        {
+            s.status = st;
+            s.stage = 3;
+            return;
+        }
+        lu.solveStats(s);
+        residualNorms(A, xc, rhs, s.rNorm, s.bNorm);
+        scaledResidualNorms(A, xc, rhs, s.rsNorm, s.bsNorm);
+    }
 }
+
+
+//- S47 section 2.4 (docket 20261204-2130 report 14): the matrix switch's
+//  writer, called once by solveStep with const views of the accepted
+//  system: A, the final right-hand side, the solution (both in the Layout's
+//  numbering), the Layout and the step's record.
+typedef std::function
+<
+    void
+    (
+        const Csr& A, const std::vector<double>& b,
+        const std::vector<double>& x, const Layout& lay, const Step& s
+    )
+> SystemDumpFn;
 
 
 //- One step: assemble, factor, k back-substitutions, fluxes. x0 holds the
@@ -2441,7 +2483,8 @@ inline void solveStep
 (
     const Mesh& m, const Coeffs& c, const int nNonOrth,
     const std::vector<double>& x0, LU& lu, Step& s,
-    const std::vector<LsqRow>& L, Pattern& pat
+    const std::vector<LsqRow>& L, Pattern& pat,
+    const SystemDumpFn* dump = nullptr
 )
 {
     const int N = m.nCells;
@@ -2549,6 +2592,12 @@ inline void solveStep
     if (s.status != LU::statusOk)
     {
         return;
+    }
+    // S47 section 2.4: after the accepted attempt (the redo included) and
+    // before s.x is built; nothing below writes A, rhs, xc or lay.
+    if (dump)
+    {
+        (*dump)(A, rhs, xc, lay, s);
     }
 
     // ---- S19b section 2.4: x back to nVar per cell, lumen Vs := U ----

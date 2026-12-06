@@ -75,8 +75,9 @@ RUP = "::ruptureOverstretchedNetwork()"
 TORN = "::tornNetworkCells("
 CORR = "::correctTornFaces\n"
 APPLY = "::applyTornStressWeight\n"
-FLUX = "::skeletonElasticForceFlux() const"
+FLUX = "::skeletonElasticForceFlux(\n"          # S47 2.1: it takes the face stress (calls carry no class prefix)
 CELL = "::skeletonElasticForceCell() const"
+CELL2 = "::skeletonElasticForceCell(\n"         # S47 2.1: the form the no-argument one forwards to
 FCT = "::fctLimiter\n"
 REC = "::recordStressWeight"
 SCC = "::solveContentComponents\n"
@@ -239,9 +240,10 @@ def p_flux_after_s22(t):
 def p_cell_parity_guarded(t):
     # S32 2.2: the parity block is deleted; the cell force is the Gauss sum of the one face traction and reads no
     # torn set of its own (the torn faces enter through the face values)
-    cb = body(t, CELL)
-    return (cb != "" and "tornNetworkCells" not in cb and "correctTornFaces" not in cb and "reconstruct" not in cb
-            and "fvc::surfaceIntegrateExtrapolate((mesh.Sf()&sigFaceCell)-mesh.Sf()*tPfCell())/rho_" in cb)
+    cb, cb2 = body(t, CELL), body(t, CELL2)
+    return (cb != "" and cb2 != "" and "returnskeletonElasticForceCell(sigFaceCell,tPfCell());" in cb
+            and all(w not in cb + cb2 for w in ("tornNetworkCells", "correctTornFaces", "reconstruct"))
+            and "fvc::surfaceIntegrateExtrapolate((mesh.Sf()&sigFaceCell)-mesh.Sf()*PfCell)/rho_" in cb2)
 
 
 def p_builders_dstar(t):

@@ -300,13 +300,18 @@ MUTATIONS = [
     ("S30 check 4: tNumeric not summed over the two attempts",
      [("    s.tNum += tNum;\n", "    s.tNum = tNum;\n")],
      "FAIL K19 a phase-22 error: tSymbolic and tNumeric summed over both attempts"),
-    ("S30 check 5: refinement removed from the final solve",
-     [("        const bool refine = it == nSolve - 1;\n", "        const bool refine = false;\n")],
-     "FAIL K20 irFirst = 0 and irFinal > 0 on every step"),
-    ("S30 check 5: the setting not restored after the first solve (UMFPACK)",
+    # S47 section 2.2 (design 2026-12-05-S47 rev. 2, section 6): the final back-substitution runs unrefined and is
+    # repeated refined only above the stale-redo lines. The old negative ("refinement removed") is now the shipped code.
+    ("S47 2.2: refinement forced on the final solve",
+     [("        const int st = lu.backSolve(A, rhs, xc, false);\n", "        const int st = lu.backSolve(A, rhs, xc, it == nSolve - 1);\n")],
+     "FAIL K20 irFirst = 0 and irFinal = 0 on every step (the unrefined final solve accepted)"),
+    ("S47 2.2: the refined repeat removed",
+     [("    if (finalRes > LU::staleRedoLinRes || finalResScaled > LU::staleRedoLinResScaled)\n", "    if (false)\n")],
+     "FAIL K20 a final solve spoiled above the lines is repeated once (3 back-substitutions, no stale redo)"),
+    ("S30 check 5: the setting not restored after an unrefined solve (UMFPACK)",
      [("        control_[UMFPACK_IRSTEP] = refine ? UMFPACK_DEFAULT_IRSTEP : 0;\n",
        "        if (!refine) { control_[UMFPACK_IRSTEP] = 0; }\n")],
-     "FAIL K20 irFirst = 0 and irFinal > 0 on every step"),
+     "FAIL K20 the repeat is refined: irFinal > 0, as today's refined final solve"),
     # S31 (docket 20261116-1630 report 04, D1-D4).
     ("S31 D1: the band row's scale is 1",
      [("                const double sc = D > 0 ? D : 1.0;\n", "                const double sc = 1.0;\n")],
@@ -569,7 +574,7 @@ S19_HEALTHY = [
     # its meaning.
     ("patternCells", "8272"), ("patternBand", "2000"), ("patternEliminated", "23088"),
     ("patternRebuilds", "1"), ("staleRedo", "0"), ("staleRedoCause", "none"),
-    ("keptPerturbed", "-1"), ("bandUnitRows", "0"), ("irFirst", "0"), ("irFinal", "2"),
+    ("keptPerturbed", "-1"), ("bandUnitRows", "0"), ("irFirst", "0"), ("irFinal", "0"),
     ("dtSinceAnalysis", "1"),
 ]
 S19_SPEC = {"s19": {"momentumPressureCoupling": "blockCoupled", "networkViscosity": "none"}}
@@ -950,10 +955,11 @@ def source_pins(src: str | None = None, ktext: str | None = None) -> list[str]:
         ("S22: the value refusals", '"usetrueorfalse(S22section4)."'),
         # S40.3: "S22: the three keys are refused outside blockCoupled" went with that arm (no other coupling runs).
         # S30 section 2.8: the stencil and the pattern state are passed.
+        # S47 section 2.4: both calls pass the matrix switch's hook (scripts/check_s47_linear_system.py L4)
         ("S22: the dispatch",
-         'if(pardisoB){blockCoupled::solveStep(bm,coef,nNonOrth,x0,blockPardiso_(),st,blockLsq_,blockPattern_);}'
+         'if(pardisoB){blockCoupled::solveStep(bm,coef,nNonOrth,x0,blockPardiso_(),st,blockLsq_,blockPattern_,lsDump);}'
          'else{if(!blockLU_.valid()){blockLU_.reset(newblockCoupled::UmfpackLU());}'
-         'blockCoupled::solveStep(bm,coef,nNonOrth,x0,blockLU_(),st,blockLsq_,blockPattern_);}'),
+         'blockCoupled::solveStep(bm,coef,nNonOrth,x0,blockLU_(),st,blockLsq_,blockPattern_,lsDump);}'),
         ("S30: the stencil is computed once and passed with the pattern",
          'if(blockLsq_.empty()&&!blockCoupled::lsqRows(bm,blockLsq_))'),
         ("S30: postSolve stores runTime.writeTime() for rule 3",

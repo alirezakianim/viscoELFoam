@@ -379,7 +379,7 @@ S23_REFUSALS = (
     ("a string volumetric_tear_ratio", dict(volumetric_tear_ratio="21.95"), ("volumetric_tear_ratio",), "volumetric_tear_ratio '21.95' must be a number"),
     ("a marker value other than tanDelta0 (sensitivityLimit tanDelta1)", dict(sensitivity_limit="tanDelta1"), ("sensitivity_limit",), "sensitivity_limit 'tanDelta1' is not one of tanDelta0"),
     ("nOuterCorrectors 2 on the S23 build", dict(n_outer_correctors=2), ("n_outer_correctors",), "n_outer_correctors 2 is refused on the S23 build"),
-    # a continuation may name solver_library s37 under its own rule (create_cases.py continuation_refusal and the exemption in y_wide_child_refusal; no active child does, the negatives are in _halftol_refusals_section), so the warm-ups and continuations are left out here
+    # a continuation may name solver_library s37 under its own rule (create_cases.py continuation_refusal and the exemption in y_wide_child_refusal; no active child does: W86_CAX and its negatives retired with BATCH 105), so the warm-ups and continuations are left out here
     ("a solver_library on a wide-series child (silently inert or overriding)", dict(solver_library="s22", _warmups=False), ("solver_library",), "solver_library is not a wide-series key"),
     ("S25: a child without time_scale", dict(time_scale=None), (), "time_scale is None, the derivation says"),
     ("S25: time_scale 0", dict(time_scale=0), (), "time_scale is 0, the derivation says"),
@@ -431,38 +431,15 @@ def s23_generator_negatives(only: str | None = None) -> None:
     series_generator_negatives(S23_REFUSALS, "S23", only)
 
 
-def s46_generator_negatives(only: str | None = None) -> None:
-    """S46 stage 1 (design research/designs/2026-12-04-S46-fibre-network-volume-law.md section 9 G2, G10; report 26 D4): each refusal of the Gate 3 arm S46_A seen to fire for its stated reason on a fresh
-    copy of the live case (a filter of S46_A alone, through filtered_generation: no new build_case site), then the pristine copy generates it (a negative that always fails proves nothing). A cell-list
-    defect is planted by a one-line patch of the COPY's generator that rewrites the copy's list before it is read."""
-    arm = "S46_A"
-    read = '    src = CASE / "constant" / S46_PROBE_SOURCE\n'
-
-    def kid(c):
-        return next(x for x in c["children"] if x["child_id"] == arm)
-
-    def plant(expr):
-        return (read, read + f"    src.write_text({expr})\n")
-    rows = [("S46_A without skeleton_law_coeffs.kappa (the packing stiffness under fibreNetwork)", lambda c: kid(c)["skeleton_law_coeffs"].pop("kappa"), None, "skeleton_law_coeffs must hold the source's keys"),
-            ("S46_A with an unknown law fibreNetworkX", lambda c: kid(c).__setitem__("skeleton_law", "fibreNetworkX"), None, "skeleton_law 'fibreNetworkX' must be"),
-            ("the Gate 3 cell list with the header of another mesh (# nCells 140249)", None, plant("src.read_text().replace('# nCells 140250', '# nCells 140249')"), "the series' mesh has 140250 cells"),
-            ("the Gate 3 cell list with the index 140250 (one past the mesh)", None, plant("src.read_text() + '140250 0\\n'"), "out of range [0, 140250)"),
-            ("the Gate 3 cell list with the index -1", None, plant("src.read_text() + '-1 1\\n'"), "out of range [0, 140250)")]
-    ran = 0
-    for label, controls_edit, patch, expected in rows:
-        if only is not None and only not in label:
-            continue
-        rc, _built, last = filtered_generation([arm], mutate_controls=controls_edit, patch_generator=patch)
-        if rc == 0:
-            raise AssertionError(f"the generator ACCEPTED {label}; it must refuse")
-        if expected not in last:
-            raise AssertionError(f"the generator refused {label} for the WRONG reason: {last}")
-        print(f"generator refuses: {label:<72} -> {last[:110]}")
-        ran += 1
-    assert ran > 0, f"no S46 negative matches {only!r}"
-    rc, built, last = filtered_generation([arm])
-    assert rc == 0 and built == [arm], f"the pristine copy did not generate {arm}: {last}"
-    print(f"   {ran} S46 generator negatives refused; the pristine copy generates {built}")
+def s47_arm_children_checks(only: str | None = None) -> None:
+    """S47 (design research/designs/2026-12-05-S47-step-cost-savings-and-benchmark.md sections 5 and 6): the ten arms of BATCH 107 and 108 construct in a temp copy (no new build_case site: scripts/check_s47_arm_children.py generates
+    through create_cases.py), restart_driver accepts exactly their declared differences, and each refusal of the rows is seen to fire (GB at 2 passes, GA at 1, a thread count equal to the arm it controls, a dump key off AB0, ...), each
+    run on its own; S47_G0's card holds no entry release e8ed9d27 refuses (the entries release 8296be69 added are pinned there, and the list is seen to find a planted one). The S46 arms' negatives retired with the six S46 children."""
+    script = Path(__file__).resolve().parents[3] / "scripts" / "check_s47_arm_children.py"
+    done = subprocess.run([sys.executable, "-I", "-B", str(script)], capture_output=True, text=True)
+    lines = [l for l in done.stdout.splitlines() if l.startswith(("PASS", "FAIL"))]
+    assert done.returncode == 0 and lines and not any(l.startswith("FAIL") for l in lines), f"check_s47_arm_children.py exit {done.returncode}: " + "\n".join(l for l in done.stdout.splitlines() if l.startswith("FAIL")) + done.stderr[-600:]
+    print(f"   {len(lines)} S47 arm checks passed (constructed, restarted, {sum('NEGATIVE' in l for l in lines)} negatives refused)")
 
 
 def s19_generator_negatives(only: str | None = None) -> None:
@@ -1177,17 +1154,14 @@ def s33_tooling_checks(only: str | None = None) -> None:
 
 
 # ---- S34 flat-fork tip-tear series (design research/designs/2026-11-19-case-fork-tip-tear.md rev. 3, section 3, 5, 10; docket research/investigations/20261119-1411-case-fork-tip-tear/; BATCH 91) ----
-# Run alone: python3 -B -c "import dry_run; dry_run.s34tt_checks('<section>')"   (sections: expect, refusals, patched, units, s42, b105, cax, halftol, bm21; about 30 s per generation)
+# Run alone: python3 -B -c "import dry_run; dry_run.s34tt_checks('<section>')"   (sections: refusals, patched, units, s42; about 30 s per generation)
 #   gen       each new child generates alone; its controls entry differs from MCA_S29's only in the keys its cell names; its generated files differ from MCA_S29's in child.json and constant/phaseClotProperties only,
 #             and the dictionary differs in exactly the lines its cell names (G, E1, E2 for 36.5 kPa; the two stretches for 1.50 / 1.80); the clot block and the write plan (4.321 GiB) are MCA_S29's.
-#   expect    (re-aimed, BATCH 103) W86_FS carries the S44 design 2026-12-01-S44-fibre-stress-rupture-and-packing-only-driver.md sec. 9 verbatim at the end of `expectation`; three plants (a line removed, the P1 band [0.05, 0.60] -> [0.05, 0.61], a clause added) are refused.
-#   halftol   (RESTORED, BATCH 105, OI-147) the continuation rules W86_CAX reaches beyond the clock-stop negatives of `cax`: it passes on the real controls and nine plants (tolerance / physics key / library / source a restart / source end off a write / probe keys) are refused for their words, the entry rule's library plants too; the fixed_dt, adaptive_dt and probe_arm rows stay retired (no active child reaches them)
 #   refusals  R1-R7, R9 and the non-Y series: each one-key negative in a scratch controls is refused for its own words (see the table in design section 5).
 #   patched   R8 and R10: the writer that keeps the series' G is refused by the readback and, with the readback removed, writes the defect; the exemption's key set too narrow is refused as "differs from its gate".
 #   units     R11: y_gate/y_mm_units.py exits 0; four defects planted in a copy (E1 = G0, a child_material that ignores G0, the table at 29.3 kPa, the E2 ratio dropped) each make it exit 1.
 #   preempt   the s32 negative "the source edited, the probe not" with the three ids absent from its tuple is pre-empted by the pairs rule ("differs from its gate"), and with them present it fails on "differs from its source".
 #   batch91   the notebook's BATCH 91: BATCHES / LAUNCHES / seeds / restarts / launch_plan refusals; every launch's filter generates by itself, one child, 4.321 GiB.
-TENSION_DESIGN = "research/designs/2026-12-02-case-b105-w86-followups.md"     # (re-aimed at the BATCH 105 build: the modulus-rule design 2026-12-01-modulus-rule-for-the-tension-side-law.md is on file, its children retired; before, at the BATCH 103 build: the S43 design 2026-11-30-S43-tension-only-damage-driver.md, W86_DT; the S42 design 2026-11-29-S42-skeleton-law-tension-branch.md, W86_TK / W86_LC; the half-tolerance design 2026-11-28-S41-revert-and-W86-half-tolerance.md)
 
 
 def _s34tt_edit(pid, **kw):
@@ -1206,47 +1180,6 @@ def _s34tt_edit(pid, **kw):
 def s34tt_child() -> str:
     """The flat-fork tip-tear series' clot child that is still active, by role: a clot child that starts from its gate and carries its own stiffness G0_phys_pa."""
     return role_child("y_mca", mm_role="lt", has=("G0_phys_pa",), lacks=("restart_source_child",))
-
-
-def _s34tt_expect_section() -> None:
-    """Each BATCH 105 child (W86_CA_DC, W86_M22, W86_CAX, W86_BM, W86_BM21) carries its pre-registration of TENSION_DESIGN verbatim after one heading and one feeds line: the expectation ENDS with the paragraph 'All three' of sec. 5, a blank line and the child's own
-    text (sec. 5's paragraph and table for W86_CA_DC and W86_M22; sec. 5's two paragraphs of W86_CAX, restart checks (a)-(c), readings and its clock-stop reading; sec. 9's Pre-registration and Risk bullets for W86_BM; sec. 10's Pre-registration, no-prediction and Depends-on bullets for W86_BM21), character for character. Three plants per child must each be refused; a controls text that is not an exact slice of the
-    design makes THIS section fail (it never edits either)."""
-    # RE-AIMED at the BATCH 105 build (2026-12-02): the follow-up design's sec. 5 and 9; (before: the modulus-rule design's sec. 6 for W86_TK44 and W86_CA; the S43 design's for W86_DT; and so on).
-    controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
-    kids = {c["child_id"]: c for c in controls["children"]}
-    d = (S262_REPO / TENSION_DESIGN).read_text()
-    cut = lambda a, b: d[d.index(a):d.index(b)].rstrip("\n")
-    all3 = cut("**All three:**", "**W86_CA_DC (does")
-    stage = {"W86_CA_DC": cut("**W86_CA_DC (does", "**W86_M22 (where"), "W86_M22": cut("**W86_M22 (where", "**W86_CAX ("), "W86_CAX": cut("**W86_CAX (", "## 6."), "W86_BM": cut("- **Pre-registration.** G1-G4 as section 5", "- **Will not claim:**"), "W86_BM21": cut("- **Pre-registration.** G1-G4 as section 5, with W86_BM's G.", "- **Will not claim:** a clot type")}
-    word = {"W86_CA_DC": ("ratio <= 1.03", "ratio <= 1.04"), "W86_M22": ("at most 6.3 um", "at most 6.4 um"), "W86_CAX": ("within 0.3 %", "within 0.4 %"), "W86_BM": ("16 % or more", "17 % or more"), "W86_BM21": ("0.85 or below", "0.80 or below")}
-    assert set(stage) <= set(kids) and "G4 (cold starts)" in all3 and "Instrument check first" in stage["W86_CA_DC"] and "No prediction is written" in stage["W86_M22"] and "Restart checks, each able to fail" in stage["W86_CAX"] and "If it stops on the clock before 48.444 ms" in stage["W86_CAX"] and "Risk, stated" in stage["W86_BM"] and "Depends on W86_BM" in stage["W86_BM21"] and "Risk, stated" not in stage["W86_BM21"] and len(all3) > 400 and all(len(v) > 600 for v in stage.values()), {k: len(v) for k, v in stage.items()}
-    assert all(word[k][0] in stage[k] for k in stage), "a plant's word is not in the design"
-
-    def defects(texts: dict) -> list:
-        out = []
-        for who, t in texts.items():
-            reg = all3 + "\n\n" + stage[who]
-            head = t[:-len(reg)] if t.endswith(reg) else None
-            if head is None or head.count("\n") != 3 or "**This child feeds:**" not in head:
-                lines = [l for l in reg.split("\n") if l.strip()]
-                missing = [l for l in lines if l not in t]
-                out.append(f"{who}: the expectation does not end with the follow-up design's sec. 5 / 9 verbatim after one heading and one feeds line ({len(missing)} lines missing" + (f", first {missing[0][:60]!r}" if missing else ", or text added") + ")")
-        return out
-    good = {cid: kids[cid]["expectation"] for cid in stage}
-    assert defects(good) == [], defects(good)
-    for cid in stage:
-        for key in ("role", "_what_a_failing_run_looks_like"):
-            assert isinstance(kids[cid][key], str) and len(kids[cid][key]) > 200, (cid, key)
-    for N in stage:
-        lines = [l for l in (all3 + "\n\n" + stage[N]).split("\n") if l.strip()]
-        line2 = lines[min(4, len(lines) - 1)]
-        altered = good[N].replace(word[N][0], word[N][1])
-        for label, texts in ((f"a line removed from {N}", {N: good[N].replace(line2, "")}), (f"a word altered in {N} ({word[N][0]!r} -> {word[N][1]!r})", {N: altered}),
-                             (f"a clause added to {N}", {N: good[N] + " (the band may be widened after the run.)"})):
-            assert good[N] != texts[N] and defects(texts), label
-    print(f"   B105 expect: {sorted(stage)} carry the follow-up design's sec. 5 ('All three', {len(all3)} characters) and their own text ({', '.join(f'{k} {len(v)}' for k, v in stage.items())}) verbatim; 3 plants refused on each")
-
 
 
 def _s34tt_refusals_section() -> None:
@@ -1391,458 +1324,8 @@ def _s42_tension_section() -> None:
         print(f"   s42 tension: refused {label}{' (pin patched out)' if patch else ''}: ...{last[-140:]}")
 
 
-# ---- BATCH 105 (design research/designs/2026-12-02-case-b105-w86-followups.md rev. 2; docket research/investigations/20261202-1004-case-b105-w86-followups/): W86_CA_DC, W86_M22, W86_BM (the three cold starts; the continuation is a later part) ----
-# Run alone: python3 -B -c "import dry_run; dry_run.s34tt_checks('b105')"   (about 3 min: one generation per refusal)
-B105_SEED_SHA = {"U": "e2bcdc3d09f4246fac37c0346314c2894bb49a0fd868f76af2b07c370a723ce2", "p": "1b3e6ea0e0c38252bbd8de76205d6c39e1572ead47a4a069391df3f8f2e9f947"}     # log.mmStart fields U / p sha256 of the seed's copied statements (y_mm_start.py L224); read in the returned BATCH 104 children (runs 20261202-044825 and 20261202-045706) and in W86_FS, W86_DT, W86_TK, W86_LC
-B105_G0 = {"W86_CA_DC": 13070.0, "W86_M22": 21840.0, "W86_BM": 3060.0}      # the rule's rows 13.07 kPa (2303.6 kPa, onset 1.50) and 3.06 kPa (560.0 kPa, onset 1.50); 21840 is a SENSITIVITY value, not a rule row
-B105_DC_DECLARED = {"max_delta_t_s": 0.0011 / 155, "end_time_s": 0.0078, "write_interval_s": 0.0066, "write_schedule": {"movie": [[0.0, 0.0077, 0.0011]], "be": [[0.0, 0.0066, 0.0066]]}, "price_basis": {"steps_upper": 1150, "clock_stop_sets": 1}}
-B105_TEXT_KEYS = {"child_id", "role", "expectation", "_what_a_failing_run_looks_like", "_every_number_and_its_source"}
-B105_LAW_G = {"W86_CA_DC": "11.133356814494324", "W86_M22": "18.603864791779344", "W86_BM": "2.606585451595458"}      # the generator's own G (y_mm_child_material at the child's G0); the child's feeds line and failing text print it
-
-
-def _b105_section() -> None:
-    """BATCH 105. (1) Each child is the BATCH 104 baseline child's archived card in every key but the declared ones (W86_CA_DC: the step cap, the end, the write plan, the price basis; W86_M22 and W86_BM: G0_phys_pa and the
-    coefficients that follow it, E1 = 2 G0 x the stress ratio, E2t = 6.5256 G, D1t, D2t and the compression side as the baseline's); (2) the modulus rule: the rows give 13070 Pa (W86_CA_DC) and 3060 Pa (W86_BM) from the child's own onset,
-    width and tear stretch, an unfitted row is refused, and 21840 (W86_M22) and 36500 are labelled sensitivity values that no row gives; (3) the seed hashes the children record are the pipeline's (log.mmStart of the returned
-    BATCH 104 runs, on disk or not); (4) the cap and the end rules: a step cap that does not divide the write intervals (9.4e-6), an end time past the last movie mark by more than a tenth of an interval (0.008), a cap above the series' are
-    refused for their own words, the 13.07 kPa coefficients on W86_M22 and the 36.5 kPa tension slope on W86_BM are refused, each unmutated child generates alone, and two of the clot children in ONE launch set are refused by the 8 GiB
-    cap (the launches are separate sessions); (5) the price of each child against its cap."""
-    import importlib.util
-    sys.path.insert(0, str(YMM_SCRIPTS / "y_gate"))
-    import y_mm_units
-    sp = importlib.util.spec_from_file_location("create_cases_b105", CASE / "scripts" / "create_cases.py")
-    gen = importlib.util.module_from_spec(sp)
-    sp.loader.exec_module(gen)
-    kids = {c["child_id"]: c for c in controls_children()}
-    arch = json.loads((CASE / "archive" / "retiredChildren.json").read_text())
-    # the reference cards are the ARCHIVED clot children of BATCH 104 (the archive's record of that batch names them; found by batch number and by G0, never spelt: a retired id as a string constant is a guard finding)
-    cards = {cid: json.loads(next((c["text"] for c in arch["children"] if c["child_id"] == cid), None) or json.dumps(kids[cid])) for cid in arch["batches"]["104"]["children"]}      # W86_CA is ACTIVE since BATCH 105's W86_CAX restarts it (the archive holds the other)
-    base = next(c for c in cards.values() if c["G0_phys_pa"] == 13070.0)
-    t36 = next(c for c in cards.values() if c["G0_phys_pa"] == 36500.0)
-    base_id = base["child_id"]
-    assert len(cards) == 2 and base["series"] == "y_mca" and base["mm_role"] == "lt" and base["skeleton_law_coeffs"]["E2t_pa"] == gen.Y_MM_TENSION["e2t"] * 0.5 * base["skeleton_law_coeffs"]["E1_pa"] and base["movie_extra_fields"] == ["thetaNetRef"], base_id
-    s_r = 8.518253109789077e-4      # the series' stress ratio (y_mm_units.derive; W86_CA's G 11.133356814494324 = 13070 x s_r)
-
-    def card_ok(cid, c, g0):
-        diff = {k for k in set(c) | set(base) if c.get(k) != base.get(k)}
-        want = B105_TEXT_KEYS | (set(B105_DC_DECLARED) if cid == "W86_CA_DC" else {"G0_phys_pa", "skeleton_law_coeffs"})
-        assert diff <= want and B105_TEXT_KEYS <= diff, (cid, sorted(diff - want), sorted(B105_TEXT_KEYS - diff))
-        assert c["G0_phys_pa"] == g0, (cid, "G0_phys_pa is not", g0, "but", c["G0_phys_pa"])
-        if cid == "W86_CA_DC":
-            for k, v in B105_DC_DECLARED.items():
-                assert c[k] == v, (cid, k, c[k], v)
-            assert c["skeleton_law_coeffs"] == base["skeleton_law_coeffs"], (cid, "the law is not the baseline's")
-        k = c["skeleton_law_coeffs"]
-        assert all(x in k for x in ("E2t_pa", "D1t", "D2t")), (cid, "the tension-side law is not on the card")
-        assert k["E2t_pa"] == gen.Y_MM_TENSION["e2t"] * 0.5 * k["E1_pa"] and (k["D1t"], k["D2t"]) == (0.0883, 0.3251), (cid, "E2t is not 6.5256 G, or D1t / D2t are not the baseline's")
-        assert math.isclose(k["E1_pa"], 2.0 * g0 * s_r, rel_tol=1e-12) and math.isclose(k["E1_pa"], t36["skeleton_law_coeffs"]["E1_pa"] * g0 / 36500.0, rel_tol=1e-12) and math.isclose(k["E2_pa"], t36["skeleton_law_coeffs"]["E2_pa"] * g0 / 36500.0, rel_tol=1e-12), (cid, "E1 / E2 are not 2 G0 x the stress ratio / the 36.5 kPa child's times G0 / 36500")
-        assert (k["D1"], k["D2"], k["kappa"]) == (base["skeleton_law_coeffs"]["D1"], base["skeleton_law_coeffs"]["D2"], base["skeleton_law_coeffs"]["kappa"]), (cid, "the compression side moved")
-        assert B105_LAW_G[cid] in c["expectation"] and B105_LAW_G[cid] in c["_what_a_failing_run_looks_like"], (cid, "G2's G of the child is not in its feeds line and its failing text")
-        for key in ("U", "p"):
-            assert B105_SEED_SHA[key] in c["_every_number_and_its_source"]["seed"] and B105_SEED_SHA[key] in c["_what_a_failing_run_looks_like"] and B105_SEED_SHA[key] in c["expectation"], (cid, "the seed hash", key)
-        return sorted(diff - B105_TEXT_KEYS)
-    for cid, g0 in B105_G0.items():
-        print(f"   b105 card: {cid} equals the BATCH 104 baseline's archived card but for the text keys and {card_ok(cid, kids[cid], g0)}; G0 {g0:g}, E2t = 6.5256 G, D1t 0.0883, D2t 0.3251, E1 = 2 G0 x {s_r}; the seed hashes and G2's G are in its record")
-    plants = (("DC: the step cap 0.0011/117 (the looser one)", "W86_CA_DC", lambda c: c.__setitem__("max_delta_t_s", 0.0011 / 117)),
-              ("DC: end_time_s 0.008", "W86_CA_DC", lambda c: c.__setitem__("end_time_s", 0.008)),
-              ("DC: price_basis steps_upper 900 (the looser cap's)", "W86_CA_DC", lambda c: c["price_basis"].__setitem__("steps_upper", 900)),
-              ("M22: the tension keys dropped (a five-key law)", "W86_M22", lambda c: c["skeleton_law_coeffs"].pop("E2t_pa") and None),
-              ("M22: E2t_pa 1 % off 6.5256 G", "W86_M22", lambda c: c["skeleton_law_coeffs"].__setitem__("E2t_pa", c["skeleton_law_coeffs"]["E2t_pa"] * 1.01)),
-              ("M22: a seed hash altered in the record", "W86_M22", lambda c: c["_every_number_and_its_source"].__setitem__("seed", c["_every_number_and_its_source"]["seed"].replace(B105_SEED_SHA["U"], "0" + B105_SEED_SHA["U"][1:]))),
-              ("BM: a key outside the declared difference (platelet_bind_rate x1.1)", "W86_BM", lambda c: c.__setitem__("platelet_bind_rate", 1.1 * c["platelet_bind_rate"])),
-              ("BM: G0_phys_pa 3061 (a digit off the rule's row)", "W86_BM", lambda c: c.__setitem__("G0_phys_pa", 3061.0)),
-              ("BM: G0 21840 on BM's coefficients", "W86_BM", lambda c: c.__setitem__("G0_phys_pa", 21840.0)),
-              ("BM: the feeds line without BM's G", "W86_BM", lambda c: c.__setitem__("expectation", c["expectation"].replace(B105_LAW_G["W86_BM"], "2.6"))))
-    for label, cid, mut in plants:
-        bad = json.loads(json.dumps(kids[cid]))
-        mut(bad)
-        try:
-            card_ok(cid, bad, B105_G0[cid])
-        except (AssertionError, KeyError) as error:
-            print(f"   b105 card: the plant {label!r} is refused: {str(error)[:90]}")
-            continue
-        raise AssertionError(f"b105: the plant {label!r} was not refused (the card row cannot fail)")
-    # the rule: the rows, from the child's own onset, width and tear stretch; an unfitted row refused; the sensitivity values are no row
-    for cid, target in (("W86_CA_DC", 2303.6e3), ("W86_BM", 560.0e3)):
-        c = kids[cid]
-        got = y_mm_units.modulus_from_75pct(target, c["network_damage_onset_stretch"], c.get("network_damage_stretch_scale", 1.0), c["network_critical_stretch"])
-        assert got == B105_G0[cid] == c["G0_phys_pa"], (cid, got)
-        print(f"   b105 rule: {cid}'s G0 {got:g} Pa = y_mm_units.modulus_from_75pct({target:g}, onset {c['network_damage_onset_stretch']}, width {c.get('network_damage_stretch_scale', 1.0)}, tear {c['network_critical_stretch']})")
-    assert y_mm_units.modulus_from_75pct(1849.2e3, 1.30, 1.0, 1.55) == 11310.0
-    rows = {y_mm_units.modulus_from_75pct(k[0] * 1e3, k[1], k[2], v[3]) for k, v in y_mm_units.MODULUS_FIT.items()}
-    assert rows == {11310.0, 13070.0, 3060.0} and kids["W86_M22"]["G0_phys_pa"] not in rows and 36500.0 not in rows and "SENSITIVITY" in kids["W86_M22"]["_every_number_and_its_source"]["G0_phys_pa"], rows
-    for label, args in (("a target in no row (2000 kPa at 1.50)", (2.0e6, 1.50, 1.0, 1.80)), ("W86_M22's 21840 Pa as if it were a target", (21840.0, 1.50, 1.0, 1.80)), ("the 29.3 target at the 36.5 onset", (1849.2e3, 1.50, 1.0, 1.80)),
-                        ("half the onset width", (2303.6e3, 1.50, 0.5, 1.80)), ("a tear stretch below the row's minimum", (560.0e3, 1.50, 1.0, 1.50))):
-        try:
-            y_mm_units.modulus_from_75pct(*args)
-        except ValueError as error:
-            assert "y_mm_units modulus rule:" in str(error), error
-            print(f"   b105 rule: refused {label}: {str(error)[:110]}")
-            continue
-        raise AssertionError(f"b105: the rule accepted {label}")
-    print(f"   b105 rule: W86_M22's 21840 Pa and W86_TK44's 36500 Pa are labelled sensitivity values; the rows give {sorted(rows)}")
-    # the pipeline's own record of the seed, when a returned BATCH 104 run is on disk (it is not in a release package)
-    mm = CASE.parents[1] / "preflight" / "20261202-044825-am2020-main-case" / "case-after-run-AM2020_planar_mural_detachment" / "runs" / base_id / "log.mmStart"
-    if mm.is_file():
-        rec = json.loads(mm.read_text())
-        assert {k: v["sha256"] for k, v in rec["fields"].items()} == B105_SEED_SHA and rec["nCells"] == 140250 and rec["Vs"]["clot_cells_c_lt_0"] == 16920, rec["fields"]
-        print("   b105 seed: the returned BATCH 104 baseline's log.mmStart carries U / p sha256 equal to the recorded ones, 140250 cells, 16920 clot cells")
-    else:
-        print("   b105 seed: the returned BATCH 104 run is not on this disk; the recorded hashes are the literals above (read by b105_read.py G4 at the return)")
-    # the price of each child against its cap (probes/cb02_price.py): the generator's own y_wide_price on the real controls entry
-    ctl = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
-    for cid, lim in (("W86_CA_DC", 1.1), ("W86_M22", 4.4528), ("W86_BM", 4.4528)):
-        pr = gen.y_wide_price(kids[cid], ctl["series"]["y_mca"], 140250)
-        assert pr["gib"] < lim + 1e-4 and pr["gib"] < pr["child_cap_gib"] <= 4.5 and pr["gib_measured"] < pr["gib"], (cid, pr["gib"])
-        print(f"   b105 price: {cid} prices {pr['gib']:.4f} GiB upper, {pr['gib_measured']:.4f} measured, {pr['steps']} steps, {pr['n_full_writes']} full + {pr['n_movie_writes']} movie writes, {pr['clock_stop_sets']} clock-stop sets, under the child cap {pr['child_cap_gib']} GiB")
-    D, M, B = "W86_CA_DC", "W86_M22", "W86_BM"
-    cc_m, cc_b = kids[M]["skeleton_law_coeffs"], kids[B]["skeleton_law_coeffs"]
-    cases = (
-        ("R1 W86_CA_DC with max_delta_t_s 9.4e-6 (the cap that does not divide the write intervals)", D, _s34tt_edit(D, max_delta_t_s=9.4e-6), "not an integer multiple of dtMax"),
-        ("R2 W86_CA_DC with end_time_s 0.008 (past the last movie mark by 3e-4, over a tenth of an interval)", D, _s34tt_edit(D, end_time_s=0.008), "s past the last movie mark 0.0077; it must be in (max_delta_t_s/2, 0.1 x the movie interval]"),
-        ("R3 W86_CA_DC with a cap above the series' 5e-05", D, _s34tt_edit(D, max_delta_t_s=6e-5), "must be a positive number not above the series'"),
-        ("R4 W86_M22 with W86_BM's coefficients (3.06 kPa on 21.84 kPa)", M, _s34tt_edit(M, skeleton_law_coeffs=dict(cc_b)), "skeleton_law_coeffs.E1_pa (the child's own G0_phys_pa) is "),
-        ("R5 W86_BM with W86_M22's absolute E2t_pa (the 21.84 kPa tension slope on 3.06 kPa)", B, _s34tt_edit(B, skeleton_law_coeffs=dict(cc_b, E2t_pa=cc_m["E2t_pa"])), "skeleton_law_coeffs.E2t_pa (S42: 6.5256 x G0_sim; the child's own G0_phys_pa)"),
-        ("R6 W86_BM with only E2t_pa (a partial tension set)", B, _s34tt_edit(B, skeleton_law_coeffs={k: v for k, v in cc_b.items() if k not in ("D1t", "D2t")}), "or those and all three of E2t_pa, D1t, D2t (S42 section 9 item 1)"),
-        ("R7 W86_BM with G0_phys_pa 21840 (the modulus moved, the coefficients at 3.06 kPa)", B, _s34tt_edit(B, G0_phys_pa=21840.0), "skeleton_law_coeffs.E1_pa (the child's own G0_phys_pa) is "),
-    )
-    for label, cid, fn, why in cases:
-        rc, _built, last = _s33_generate([cid], mutate_controls=fn)
-        assert rc != 0 and why in last, (label, rc, last[:500], why)
-        print(f"   b105 refusals: refused {label}: ...{last[-110:]}")
-    for cid in (D, M, B):
-        rc, built, last = _s33_generate([cid])
-        assert rc == 0 and built == [cid], (cid, rc, last[:300])
-    print("   b105 refusals: the unmutated W86_CA_DC, W86_M22 and W86_BM each generate alone (each refusal above is its mutation's)")
-    rc, _built, last = _s33_generate([M, B])
-    assert rc != 0 and "GiB batch cap" in last, (rc, last[:400])
-    print(f"   b105 refusals: W86_M22 and W86_BM in ONE launch set are refused by the generator's cap (separate sessions are the design): ...{last[-130:]}")
-
-
-
-# ---- BATCH 105 launch 5, W86_BM21: W86_BM's twin at tear stretch 2.10 (design sec. 10, rev. 3) ----
-# Run alone: python3 -B -c "import dry_run; dry_run.s34tt_checks('bm21')"   (about 2 min: three generations)
-BM21_TEAR = 2.1
-BM21_G2 = {"sc": "4.5291658708378", "wT": "1.7419357267993", "spot07": "0.49928306660775", "spot10": "0.60306942912771", "spot13": "0.60306942912771", "spotEdge": "0.49928306660775"}      # 14 digits of the kernel's and the port's numbers (probes/ce07_g2_bm21.out.txt)
-
-
-def _b105_g2_port(coeffs: dict, lc: float) -> dict:
-    """WAY 2 of G2 for a tension-side law at tear stretch lc: a Python port of skeletonLawKernel.H makeLaw / tauHat / energy1 (l >= 1) / tensileCriticalStress / tensileThresholdEnergy / tensileState / tensileDriverRatio and of the uniaxial bisection;
-    the numbers the log echoes (PHASE_CLOT_S44: sc, wT, the four spots, Luniaxial). WAY 1 (written into the expectation) is ce06_g2_kernel.cpp compiled against the solver's own header (probes/ce07_g2_bm21.py); the two agree to 1.3e-15."""
-    E1, E2, D1, D2, kap, E2t, D1t, D2t = (coeffs[k] for k in ("E1_pa", "E2_pa", "D1", "D2", "kappa", "E2t_pa", "D1t", "D2t"))
-    e1 = 2.0; e2 = 2.0 * E2 / E1; e2t = 2.0 * E2t / E1
-    pq = (e2 - e1) / (2.0 * (D2 - D1)); qq = e1 - 2.0 * D1 * pq; rq = e1 * D1 - qq * D1 - pq * D1 * D1; gD2 = pq * D2 * D2 + qq * D2 + rq
-    pt = (e2t - e1) / (2.0 * (D2t - D1t)); qt = e1 - 2.0 * D1t * pt; rt = e1 * D1t - qt * D1t - pt * D1t * D1t; gD2t = pt * D2t * D2t + qt * D2t + rt
-    hi = [1.0 - D2, 1.0 - D1, 1.0 + D1t, 1.0 + D2t]
-    A = [-e2 * (1.0 - D2) - gD2, -(pq + qq + rq), -e1, pt - qt + rt, gD2t - e2t * (1.0 + D2t)]; B = [e2, 2.0 * pq + qq, e1, qt - 2.0 * pt, e2t]; C = [0.0, -pq, 0.0, pt, 0.0]
-
-    def tau(l):
-        k = next((i for i in range(4) if l < hi[i]), 4)
-        return A[k] + B[k] * l + C[k] * l * l
-
-    def w(l):
-        acc, x0 = 0.0, 1.0
-        for k in range(5):
-            lo_k = -math.inf if k == 0 else hi[k - 1]; hi_k = math.inf if k == 4 else hi[k]
-            if not (hi_k > x0) or not (lo_k < l):
-                continue
-            x1 = min(hi_k, l); acc += A[k] * math.log(x1 / x0) + B[k] * (x1 - x0) + C[k] * (x1 * x1 - x0 * x0) / 2.0; x0 = x1
-            if not x0 < l:
-                break
-        return acc
-    f = lambda x: (2.0 / 3.0) * (tau(x) - tau(1.0 / math.sqrt(x)))
-    sc, chi, phi0 = f(lc), 0.00022222, 0.45
-    ev = sorted([1.9 * 1.9, 1.05 * 1.05, 1.0 / (1.995 * 1.995)]); s3 = (ev[0] * ev[1] * ev[2]) ** (-1.0 / 3.0)
-    t = [tau(math.sqrt(v * s3)) for v in ev]; mean = sum(t) / 3.0
-    out = {"sc": sc, "wT": w(lc)}
-    for key, Ja, ref in (("spot07", 0.7, phi0), ("spot10", 1.0, phi0), ("spot13", 1.3, phi0), ("spotEdge", 0.7, chi * phi0)):
-        a = phi0 / Ja; pnU = kap * (1.0 - phi0) * (a - phi0) / (a * (1.0 - a)); X = Ja * min(ref / (chi * phi0), 1.0) * pnU
-        out[key] = (max(ti - mean for ti in t) - max(X, 0.0)) ** 2 / sc ** 2 if max(ti - mean for ti in t) - max(X, 0.0) > 0 else 0.0
-    lo, hi_ = 1.0, 4.0
-    for _ in range(200):
-        mid = 0.5 * (lo + hi_); lo, hi_ = (mid, hi_) if f(mid) < sc else (lo, mid)
-    out["Luniaxial"] = hi_
-    return out
-
-
-def _b105_bm21_section() -> None:
-    """BATCH 105 launch 5 (design sec. 10): W86_BM21 is W86_BM's card in the tear stretch, the text keys and nothing else (key by key); its modulus is the rule's row of W86_BM (tear 2.10 passes the row's check); G2's numbers at 2.10 written
-    in its expectation and failing text are the port's (way 2) to 14 digits, with W86_BM's law at 1.80 as the control reproducing BATCH 104's echoes and each plant (a digit, the 1.80 numbers) refused; the seed hashes and W86_BM's G are in its
-    record; its price equals W86_BM's; the child generates alone, its dictionaries equal W86_BM's in networkCriticalStretch only, and it and W86_BM in ONE launch set are refused by the cap (separate sessions)."""
-    sys.path.insert(0, str(YMM_SCRIPTS / "y_gate"))
-    import y_mm_units
-    gen = _b105cx_load("create_cases_bm21", CASE / "scripts" / "create_cases.py")
-    kids = {c["child_id"]: c for c in controls_children()}
-    B, T = kids["W86_BM"], kids["W86_BM21"]
-    def card(t: dict) -> set:
-        diff = {k for k in set(B) | set(t) if B.get(k) != t.get(k)}
-        assert diff == B105_TEXT_KEYS | {"network_critical_stretch"} and B["network_critical_stretch"] == 1.8 and t["network_critical_stretch"] == BM21_TEAR, (sorted(diff), B["network_critical_stretch"], t["network_critical_stretch"])
-        assert t["G0_phys_pa"] == B["G0_phys_pa"] == 3060.0 and t["skeleton_law_coeffs"] == B["skeleton_law_coeffs"] and t["price_basis"] == B["price_basis"] and t["wall_budget_h"] == B["wall_budget_h"] == 9.72, "the twin's modulus, law or price basis is not W86_BM's"
-        return diff
-    diff = card(T)
-    for label, mut in (("a key outside the declared difference (platelet_bind_rate x1.1)", lambda t: t.__setitem__("platelet_bind_rate", 1.1 * t["platelet_bind_rate"])), ("the tear stretch 2.2", lambda t: t.__setitem__("network_critical_stretch", 2.2)),
-                       ("the tear stretch left at W86_BM's 1.80", lambda t: t.__setitem__("network_critical_stretch", 1.8)), ("G0_phys_pa 3061", lambda t: t.__setitem__("G0_phys_pa", 3061.0)), ("the onset moved to 1.55", lambda t: t.__setitem__("network_damage_onset_stretch", 1.55))):
-        bad = json.loads(json.dumps(T))
-        mut(bad)
-        try:
-            card(bad)
-        except AssertionError as error:
-            print(f"   bm21 card: the plant {label!r} is refused: {str(error)[:80]}")
-            continue
-        raise AssertionError(f"bm21: the plant {label!r} was not refused (the card row cannot fail)")
-    print(f"   bm21 card: W86_BM21 equals W86_BM key by key but for {sorted(diff - B105_TEXT_KEYS)} (1.8 -> {T['network_critical_stretch']}) and the text keys {sorted(B105_TEXT_KEYS)}; G0 3060, the coefficients and the price basis are W86_BM's")
-    got = y_mm_units.modulus_from_75pct(560.0e3, T["network_damage_onset_stretch"], T.get("network_damage_stretch_scale", 1.0), T["network_critical_stretch"])
-    assert got == T["G0_phys_pa"] == 3060.0, got
-    print(f"   bm21 rule: y_mm_units.modulus_from_75pct(560000, onset {T['network_damage_onset_stretch']}, width {T.get('network_damage_stretch_scale', 1.0)}, tear {T['network_critical_stretch']}) = {got:g} Pa: W86_BM's row (560.0 kPa, 1.50); the tear stretch is checked, not fitted")
-    # the numbers: the port at 2.10, at 1.80 (control), and the text of the card
-    port = {lc: _b105_g2_port(T["skeleton_law_coeffs"], lc) for lc in (1.8, BM21_TEAR)}
-    for key, txt in {"sc": "3.1798767299439", "wT": "0.93438034932666", "spot07": "1.0128910180117", "spot10": "1.2234414680857", "spot13": "1.2234414680857", "spotEdge": "1.0128910180117"}.items():
-        assert abs(port[1.8][key] - float(txt)) <= 1e-12 * abs(float(txt)) + 1e-13, (key, port[1.8][key], txt)      # the control: BATCH 104's echoes
-    assert abs(port[1.8]["Luniaxial"] - 1.8) < 1e-12 and abs(port[BM21_TEAR]["Luniaxial"] - BM21_TEAR) < 1e-12, (port[1.8]["Luniaxial"], port[BM21_TEAR]["Luniaxial"])
-    for key, txt in BM21_G2.items():
-        assert abs(port[BM21_TEAR][key] - float(txt)) <= 0.5001 * 10.0 ** -len(txt.split(".")[1]), (key, port[BM21_TEAR][key], txt)      # the text is the port's number rounded to its last digit
-    assert "Luniaxial 2.1 (to 1e-12)" in T["expectation"] and "Luniaxial 2.1 (to 1e-12)" in T["_what_a_failing_run_looks_like"] and "networkCriticalStretch 2.1" in T["expectation"] and "criticalStretch=2.1" in T["expectation"], "G2's tear-stretch echoes"
-    feeds = T["expectation"].split("\n")[1]      # the design's 'All three' paragraph (verbatim, below it) still names BATCH 104's echoes; the twin's own numbers are in the feeds line and the failing text's G2 bullet
-    g2b = next(l for l in T["_what_a_failing_run_looks_like"].split("\n") if l.startswith("- G2:"))
-    assert all(txt not in feeds + g2b for txt in ("sc 3.1798767299439,", "spot07 1.0128910180117", "spot10 1.2234414680857")) and all(f"{k} {v}" in feeds and f"{k} {v}" in g2b for k, v in BM21_G2.items()), "G2's line of the twin: W86_BM's 1.80 numbers present, or its own absent"
-    print(f"   bm21 G2: the card's numbers at 2.10 equal the port's to 14 digits: " + ", ".join(f"{k} {port[BM21_TEAR][k]:.14g}" for k in BM21_G2) + f", Luniaxial {port[BM21_TEAR]['Luniaxial']:.12g}; the control at 1.80 reproduces BATCH 104's echoes (sc {port[1.8]['sc']:.14g}, wT {port[1.8]['wT']:.14g})")
-    for label, mut in (("a digit off sc", lambda t: t.replace("sc 4.5291658708378", "sc 4.5291658708379")), ("W86_BM's 1.80 sc", lambda t: t.replace("sc 4.5291658708378", "sc 3.1798767299439")),
-                       ("the wT of 1.80", lambda t: t.replace("wT 1.7419357267993", "wT 0.93438034932666")), ("spot10 off by 1e-9", lambda t: t.replace("spot10 0.60306942912771", "spot10 0.60306943012771"))):
-        bad = mut(T["expectation"])
-        assert bad != T["expectation"], label
-        try:
-            for key, txt in BM21_G2.items():
-                m = re.search(rf"{key} ([0-9.]+)", bad)
-                assert m and abs(port[BM21_TEAR][key] - float(m.group(1))) <= 0.5001 * 10.0 ** -len(m.group(1).split(".")[1]), (key, m and m.group(1))
-        except AssertionError as error:
-            print(f"   bm21 G2: the plant {label!r} is refused: {str(error)[:70]}")
-            continue
-        raise AssertionError(f"bm21: the plant {label!r} was not refused (the G2 row cannot fail)")
-    for key in ("U", "p"):
-        assert B105_SEED_SHA[key] in T["_every_number_and_its_source"]["seed"] and B105_SEED_SHA[key] in T["_what_a_failing_run_looks_like"] and B105_SEED_SHA[key] in T["expectation"], ("the seed hash", key)
-    assert B105_LAW_G["W86_BM"] in T["expectation"] and B105_LAW_G["W86_BM"] in T["_what_a_failing_run_looks_like"], "W86_BM's G (the twin's) is not in its record"
-    ctl = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
-    pr, pb = (gen.y_wide_price(kids[c], ctl["series"]["y_mca"], 140250) for c in ("W86_BM21", "W86_BM"))
-    assert pr == pb and pr["gib"] < 4.4528 + 1e-4 and pr["gib"] < pr["child_cap_gib"] <= 4.5, (pr["gib"], pb["gib"])
-    print(f"   bm21 price: W86_BM21 prices {pr['gib']:.4f} GiB upper, {pr['gib_measured']:.4f} measured, {pr['steps']} steps (= W86_BM's, the same write plan), under the child cap {pr['child_cap_gib']} GiB")
-    # the dictionaries: generated alone, the twin's differ from W86_BM's in networkCriticalStretch only
-    out = {}
-
-    def keep(cid):
-        def inspect(root: Path) -> None:
-            out[cid] = {f.relative_to(root / "runs" / cid).as_posix(): f.read_bytes() for f in (root / "runs" / cid).rglob("*") if f.is_file() and not f.name.startswith("log.") and f.name != "child.json"}
-        return inspect
-    for cid in ("W86_BM", "W86_BM21"):
-        rc, built, last = _s33_generate([cid], inspect=keep(cid))
-        assert rc == 0 and built == [cid], (cid, rc, last[:300])
-    assert sorted(out["W86_BM"]) == sorted(out["W86_BM21"]), "the twin writes other files"
-    changed = sorted(f for f in out["W86_BM"] if out["W86_BM"][f] != out["W86_BM21"][f])
-    assert changed == ["constant/phaseClotProperties"], changed
-    a, b = (out[c]["constant/phaseClotProperties"].decode().splitlines() for c in ("W86_BM", "W86_BM21"))
-    dl = [(x, y) for x, y in zip(a, b) if x != y]
-    assert len(a) == len(b) and all("networkCriticalStretch" in x and "networkCriticalStretch" in y for x, y in dl) and {y.strip().rstrip(";").split()[-1].rstrip(",") for _x, y in dl} == {"2.1"} and len(dl) == 1, dl
-    print(f"   bm21 dictionaries: W86_BM21 generates alone; against W86_BM {len(out['W86_BM'])} files are equal but constant/phaseClotProperties, whose {len(dl)} line differs, networkCriticalStretch (1.8 -> 2.1)")
-    rc, _b, last = _s33_generate(["W86_BM", "W86_BM21"])
-    assert rc != 0 and "GiB batch cap" in last, (rc, last[:300])
-    print(f"   bm21 refusals: W86_BM and W86_BM21 in ONE launch set are refused by the generator's cap (separate sessions are the design): ...{last[-110:]}")
-    for label, fn, why in (("the twin's tear stretch back at 1.80 beside the 2.10 text", _s34tt_edit("W86_BM21", network_critical_stretch=1.8), None), ("the tear stretch at or below the onset (1.5)", _s34tt_edit("W86_BM21", network_critical_stretch=1.5), "must exceed network_damage_onset_stretch")):
-        rc, _b, last = _s33_generate(["W86_BM21"], mutate_controls=fn)
-        if why is None:      # 1.80 generates (it is W86_BM's value): the row that refuses it is the card's key-by-key equality of 2.1 and the G2 text, above; shown here so the reader sees the generator is no judge of it
-            assert rc == 0, (label, rc, last[:300])
-            print(f"   bm21 refusals: {label}: GENERATES (the generator cannot tell; the card row above and the G2 echoes at run time are the guards)")
-            continue
-        assert rc != 0 and why in last, (label, rc, last[:400])
-        print(f"   bm21 refusals: refused {label}: ...{last[-110:]}")
-
-
-# ---- BATCH 105 launch 3, W86_CAX: the continuation of W86_CA's clock-stop write (design sec. 4 items 1, 2, 4, 6, 7) ----
-# Run alone: python3 -B -c "import dry_run; dry_run.s34tt_checks('cax')"   (about 6 min: one generation per refusal; the real-tarball row reads the 718 MB tarball of run 20261202-044825 when it is on this disk)
-CAX_SOURCE_RUN = "20261202-044825"
-CAX_STOP, CAX_INDEX = "0.04350573652", 1952
-CAX_DECLARED = {"child_id", "role", "expectation", "_what_a_failing_run_looks_like", "_every_number_and_its_source", "restart_kind", "restart_source_child", "restart_source_clock_stop", "price_basis"}
-
-
-def _b105cx_load(name: str, path: Path):
-    import importlib.util
-    sp = importlib.util.spec_from_file_location(name, path)
-    mod = importlib.util.module_from_spec(sp)
-    sys.modules[name] = mod
-    sp.loader.exec_module(mod)
-    return mod
-
-
-def _b105cx_source(rd, crd, gen_root: Path, X: str, A: str, dest: Path, *, log: str | None = None, full=((CAX_STOP, CAX_INDEX),)) -> Path:
-    """The source state W86_CAX restarts, built from the GENERATED W86_CA (its real dictionaries) plus a full write at the stop and a log of the shape of run 20261202-044825's end (check_restart_driver.cs_log)."""
-    shutil.copytree(gen_root / "runs" / A, dest, ignore=shutil.ignore_patterns("0", "child.json", "log.*", "postProcessing"))
-    for name, idx in full:
-        crd.make_full(dest, name, idx)
-    (dest / "log.phaseClotAxisymmetricFluid").write_text(crd.cs_log() if log is None else log)
-    return dest
-
-
-def _b105cx_generated(root: Path, X: str, A: str) -> None:
-    """Run on the generated tree of W86_CA and W86_CAX: child.json, the dictionaries against W86_CA's, and the driver on the REAL generated dictionaries (accepts the stop write on the log's evidence; refuses it without)."""
-    rd = _b105cx_load("restart_driver_b105cx", CASE / "scripts" / "restart_driver.py")
-    crd = _b105cx_load("check_restart_driver_b105cx", S262_REPO / "scripts" / "check_restart_driver.py")
-    cx, ca = root / "runs" / X, root / "runs" / A
-    spec = json.loads((cx / "child.json").read_text())
-    assert spec["restart_kind"] == "continuation" and spec["restart_source_clock_stop"] is True and spec["restart_source_child"] == A and spec["movie_extra_fields"] == ["thetaNetRef"], spec.get("restart_kind")
-    assert spec["write_plan"]["start_time_s"] == float(CAX_STOP) and spec["write_plan"]["restart_copy_sets"] == 1 and "restart_source_clock_stop" not in json.loads((ca / "child.json").read_text()), spec["write_plan"]
-    assert rd.compare_dictionaries(cx, ca, "continuation") == [] and rd.compare_dictionaries(cx, ca) == [], "W86_CAX's regenerated dictionaries are not W86_CA's"
-    same = sorted(f.relative_to(ca).as_posix() for f in ca.rglob("*") if f.is_file() and f.name != "child.json" and not f.name.startswith("log.") and (cx / f.relative_to(ca)).read_bytes() == f.read_bytes())
-    only = sorted(f.relative_to(ca).as_posix() for f in ca.rglob("*") if f.is_file() and f.name != "child.json" and not f.name.startswith("log.")) 
-    assert same == only, sorted(set(only) - set(same))
-    with tempfile.TemporaryDirectory(prefix="am2020-b105cx-") as t:
-        t = Path(t)
-        rec = rd.restart(cx, _b105cx_source(rd, crd, root, X, A, t / "ok"), False)
-        assert rec["chosen"] == CAX_STOP and rec["chosen_index"] == CAX_INDEX and rec["clock_stop"]["steps_after_stop"] == 1 and rec["dictionaries_differ_and_were_accepted"] == [], rec
-        for label, kw, code, text in (("no stopAtClockTime line", dict(log=crd.cs_log(stop_line=False, steps_after=0)), 4, "no `stopAtClockTime(...): stopping now after writing` line"),
-                                      ("a write that is not the log's last step", dict(full=(("0.0242", 957),)), 4, "not the log's last step")):
-            try:
-                rd.restart(cx, _b105cx_source(rd, crd, root, X, A, t / label.replace(" ", "_"), **kw), False)
-            except rd.RestartError as error:
-                assert error.code == code and text in str(error), (label, error)
-                print(f"   b105 cax driver: {label} on W86_CA's real generated dictionaries: exit {error.code}: {str(error)[:100]}")
-            else:
-                raise AssertionError(f"b105 cax driver: {label} was ACCEPTED")
-    print(f"   b105 cax driver: restart() of the generated W86_CAX from W86_CA's real generated dictionaries and a write {CAX_STOP} (index {CAX_INDEX}) accepted; the dictionaries compare equal with and without the kind")
-
-
-def _b105cx_section() -> None:
-    """BATCH 105 launch 3. (1) W86_CAX is W86_CA's card in every key but the declared ones; (2) it prices from the stop, far below the price from t = 0; (3) it generates beside its source, child.json carries the key and the
-    start time, the dictionaries are W86_CA's, and restart_driver accepts it on W86_CA's real generated dictionaries; (4) each generator negative of design sec. 4 item 4 (the key on a cold start, false, an end that is not the source's,
-    a movie set that differs, no start time, a start time outside the horizon, a physics key moved, the key dropped (the unchanged rules of every other continuation)) is refused for its own words, and the three guards that stand alone
-    generate the child when deleted in a patched copy; (5) the same on the REAL tarball of run 20261202-044825: extract, the stop evidence, the restart accepted with the real dictionaries, when that run is on this disk."""
-    gen = _b105cx_load("create_cases_b105cx", CASE / "scripts" / "create_cases.py")
-    kids = {c["child_id"]: c for c in controls_children()}
-    X = next(cid for cid, c in kids.items() if c.get("restart_source_clock_stop") is True)
-    A = kids[X]["restart_source_child"]
-    assert [cid for cid, c in kids.items() if "restart_source_clock_stop" in c] == [X] and X == "W86_CAX" and A == "W86_CA" and kids[X]["restart_kind"] == "continuation", (X, A)
-    diff = {k for k in set(kids[X]) | set(kids[A]) if kids[X].get(k) != kids[A].get(k)}
-    assert diff == CAX_DECLARED, (sorted(diff - CAX_DECLARED), sorted(CAX_DECLARED - diff))
-    assert kids[X]["end_time_s"] == kids[A]["end_time_s"] == 0.04845 and kids[X]["movie_extra_fields"] == kids[A]["movie_extra_fields"] == ["thetaNetRef"] and kids[X]["price_basis"]["start_time_s"] == float(CAX_STOP)
-    print(f"   b105 cax card: {X} equals {A}'s card but for {sorted(diff - {'role', 'expectation', '_what_a_failing_run_looks_like', '_every_number_and_its_source'})} and the text keys; end 0.04845 and movie_extra_fields equal the source's")
-    ctl = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
-    pr = gen.y_wide_price(kids[X], ctl["series"]["y_mca"], 140250)
-    cold = gen.y_wide_price({k: v for k, v in kids[X].items() if k != "restart_source_clock_stop"}, ctl["series"]["y_mca"], 140250)
-    assert pr["gib"] < 1.3 and pr["gib"] < 0.5 * cold["gib"] and pr["gib"] < pr["child_cap_gib"] and pr["n_full_writes"] == 2 and pr["n_movie_writes"] == 4 and pr["restart_copy_sets"] == 1 and cold["gib"] > 2.0, (pr, cold["gib"])
-    print(f"   b105 cax price: {X} prices {pr['gib']:.4f} GiB upper, {pr['gib_measured']:.4f} measured from its stop write ({pr['n_full_writes']} full + {pr['n_movie_writes']} movie writes after it, {pr['restart_copy_sets']} copied stop write, {pr['clock_stop_sets']} clock-stop set, {pr['steps']} steps); from t = 0 the same child prices {cold['gib']:.3f} GiB (the returned run is about 0.6 GB)")
-
-    def inspected(root: Path) -> None:
-        _b105cx_generated(root, X, A)
-    rc, built, last = _s33_generate([A, X], inspect=inspected)
-    assert rc == 0 and sorted(built) == sorted([A, X]), (rc, built, last[:400])
-    edit = _s34tt_edit
-    D = role_child("y_mca", mm_role="lt", lacks=("restart_source_child",), index=1)
-    assert D not in (A, X), D
-    G = role_child("y_mca", mm_role="gate")
-    pb = dict(kids[X]["price_basis"])
-    neg = (
-        # N1: the clot child must equal its gate in every physics key (y_mm_pairs_refusal runs first), so the SAME key and start time go on the gate too; the refusal is the generic one (restart_probe_refusal), and it names the first cold-start child it meets
-        ("N1 the key on cold-start children (the gate and its clot child; not a continuation)", [D], lambda c: [edit(i, restart_source_clock_stop=True, price_basis=dict(kids[i]["price_basis"], start_time_s=0.0035))(c) for i in (G, D)] and None, "is read only by a restart_kind continuation child"),
-        ("N2 the key on a child whose restart_kind is dropped", [A, X], edit(X, restart_kind=KeyError), "is read only by a restart_kind continuation child"),
-        ("N3 the key false", [A, X], edit(X, restart_source_clock_stop=False), "must be true"),
-        ("N4 end_time_s 0.04844 (not the source's own horizon)", [A, X], edit(X, end_time_s=0.04844), "must EQUAL its source's"),
-        ("N5 movie_extra_fields [Dg] (the source's set is [thetaNetRef])", [A, X], edit(X, movie_extra_fields=["Dg"]), "differs from its source W86_CA's"),
-        ("N6 movie_extra_fields dropped (a source that wrote a field, a child that does not)", [A, X], edit(X, movie_extra_fields=KeyError), "differs from its source W86_CA's"),
-        ("N7 price_basis without start_time_s", [A, X], edit(X, price_basis={k: v for k, v in pb.items() if k != "start_time_s"}), "price_basis must hold exactly"),
-        ("N8 price_basis.start_time_s past the source's end", [A, X], edit(X, price_basis=dict(pb, start_time_s=0.05)), "must be a number inside (0, the source's end"),
-        ("N9 a physics key moved (platelet_bind_rate x1.1): every other key stays equal", [A, X], edit(X, platelet_bind_rate=1.1 * kids[X]["platelet_bind_rate"]), "differs from its source W86_CA in ['platelet_bind_rate']"),
-        # N10: the price basis goes back to the source's as well (without start_time_s it would be refused first, by price_basis must hold exactly), so only the movie rule is left to refuse the plain continuation
-        ("N10 the key dropped and the price basis back to the source's (a plain continuation names no movie fields)", [A, X], edit(X, restart_source_clock_stop=KeyError, price_basis=dict(kids[A]["price_basis"])), "a restart's movie set is its source's"),
-        ("N11 the key dropped and the fields dropped: its end must still be LATER than its source's", [A, X], edit(X, restart_source_clock_stop=KeyError, movie_extra_fields=KeyError, price_basis=dict(kids[A]["price_basis"])), "must be later than its source's"),
-    )
-    for label, filt, fn, why in neg:
-        rc, _b, last = _s33_generate(filt, mutate_controls=fn)
-        assert rc != 0 and why in last, (label, rc, last[:600], why)
-        print(f"   b105 cax refusals: refused {label}: ...{last[-120:]}")
-    # the guards that stand alone: deleted in a patched copy, the negative's controls then generate (the negative can fail)
-    patched = (
-        ("N4's end guard", "        if not _is_number(et) or et != se:\n", "        if False:\n", [A, X], edit(X, end_time_s=0.04844)),
-        ("N3's true guard", "        if clock is not True:\n", "        if False:\n", [A, X], edit(X, restart_source_clock_stop=False)),
-        ("N8's start-time guard", "        if not _is_number(t0) or not 0.0 < t0 < se:\n", "        if False:\n", [A, X], edit(X, price_basis=dict(pb, start_time_s=0.05))),
-    )
-    for label, old, new, filt, fn in patched:
-        rc, built, last = _s33_generate(filt, mutate_controls=fn, patch_generator=(old, new))
-        assert rc == 0 and sorted(built) == sorted(filt), (label, rc, last[:400])
-        print(f"   b105 cax refusals: with {label} deleted in a copy of the generator the negative's child GENERATES (the refusal is what stops it)")
-    # the real tarball of the source run, when it is on this disk
-    tar = S262_REPO / "preflight" / f"{CAX_SOURCE_RUN}-am2020-main-case" / "case-after-run-AM2020_planar_mural_detachment.tar.gz"
-    if not tar.is_file():
-        print(f"   b105 cax real: SKIPPED (the returned run {CAX_SOURCE_RUN} is not on this disk); the same rule is run on its log and dictionaries by check_restart_driver and above")
-        return
-    rd = _b105cx_load("restart_driver_b105cxr", CASE / "scripts" / "restart_driver.py")
-
-    def real(root: Path) -> None:
-        with tempfile.TemporaryDirectory(prefix="am2020-b105cx-real-") as t:
-            dest = Path(t) / "dest"
-            ex = rd.extract_from_tarball(tar, [X], dest, CASE / "constant" / "mainCaseControls.json")
-            assert ex["restart_sources"] == {X: A} and ex["state_release"] == {X: True} and CAX_STOP in ex["children"][X], ex
-            assert ex["clock_stop"][X]["stop_line"] is True and ex["clock_stop"][X]["steps_after_stop"] == 1 and ex["clock_stop"][X]["last_time"] == float(CAX_STOP), ex["clock_stop"]
-            rec = rd.restart(root / "runs" / X, dest / X, False)
-            assert rec["chosen"] == CAX_STOP and rec["chosen_index"] == CAX_INDEX and rec["dictionaries_differ_and_were_accepted"] == [], rec
-            ut = rd._read_uniform_time(dest / X / CAX_STOP / "uniform" / "time")
-            assert float(ut["deltaT"]) == 3.4563879715847519e-06 and int(ut["index"]) == CAX_INDEX, ut
-            print(f"   b105 cax real: extract_from_tarball staged {A}'s real state under {X} ({ex['members_extracted']} members, writes {ex['children'][X]}); the stop evidence on the real log: {ex['clock_stop'][X]}; restart() of the regenerated {X} accepted from {rec['chosen']} "
-                  f"(uniform/time index {ut['index']}, deltaT {ut['deltaT']}) and the REAL returned dictionaries equal the regenerated ones")
-    rc, built, last = _s33_generate([A, X], inspect=real)
-    assert rc == 0, (rc, last[:400])
-
-
-def _halftol_refusals_section() -> None:
-    """RESTORED for BATCH 105 (OI-147; the section of BATCH 100's W86_H / W86_HC, aimed at W86_CAX, the continuation that is active again). The rules of create_cases' continuation kind that W86_CAX reaches but the clock-stop negatives of `cax`
-    (N1-N11) do not: the continuation passes the restart refusals on the REAL controls, and each planted defect is refused for its own words (the tolerance or a physics key off its source's, a library outside GATE_LIBRARIES or on a source that
-    names one, a source that is itself a restart, a source whose end is not on a write, a probe key). The pairs rule's be_accuracy_epsilon exemption (W86_H was a clot child under the pairs rule) is NOT restored: a continuation is outside that
-    rule (y_mm_pairs_refusal drops every child with restart_source_child) and no active continuation carries a tolerance of its own; the fixed_dt and adaptive_dt plants stay retired with their children (no active child reaches them)."""
-    import copy
-    cc = _b105cx_load("cc_halftol", CASE / "scripts" / "create_cases.py")
-    controls = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
-    by = {c["child_id"]: c for c in controls["children"]}
-    ser = controls["series"]["y_mca"]
-    X = next(cid for cid, c in by.items() if c.get("restart_source_clock_stop") is True)
-    A = by[X]["restart_source_child"]
-    assert X == "W86_CAX" and A == "W86_CA" and "solver_library" not in by[X] and "solver_library" not in by[A], (X, A)
-
-    def run(cid, mutate=None):
-        b = copy.deepcopy(by)
-        if mutate:
-            mutate(b)
-        cc.rt1_refusal(b[cid], ser, b)
-        cc.restart_probe_refusal(b[cid], ser, b)
-    run(X)
-    plants = [(lambda b: b[X].update(tau_v_s=0.003), "differs from its source"),
-              (lambda b: b[A].update(be_accuracy_epsilon=0.02), "differs from its source"),      # the step tolerance is the source's: a continuation carries it
-              (lambda b: b[X].update(solver_library="s36"), "a continuation may name solver_library only in"),
-              (lambda b: (b[A].update(solver_library="s37"), b[X].update(solver_library="s37")), "a continuation may name solver_library only in"),
-              (lambda b: b[A].update(solver_library="s37"), "differs from its source"),
-              (lambda b: b[A].update(write_interval_s=0.0100), "whole number of its write_interval_s"),
-              (lambda b: b[A].update(restart_kind="fixed_dt"), "is itself a restart"),
-              (lambda b: b[X].update(restart_probe_steps=60, restart_source_index=10, stop_after_step=70), "would make it a probe"),
-              (lambda b: b[X].update(restart_source_index=1952), "would make it a probe")]
-    for mut, words in plants:
-        try:
-            run(X, mut)
-        except ValueError as error:
-            assert words in str(error), (words, str(error)[:300])
-        else:
-            raise AssertionError(f"{X}: a planted defect was accepted (expected {words!r})")
-    cc.y_wide_child_refusal(copy.deepcopy(by[X]), ser)
-    libs = [(f"{X} without restart_kind continuation, naming s37", X, lambda c: c.update(solver_library="s37") or c.pop("restart_kind")), (f"{X} naming s36 (a step-count child's library, not a continuation's)", X, lambda c: c.update(solver_library="s36")),
-            (f"{A} (a production child) naming s37", A, lambda c: c.update(solver_library="s37"))]
-    for label, cid, mut in libs:
-        c = copy.deepcopy(by[cid])
-        mut(c)
-        try:
-            cc.y_wide_child_refusal(c, ser)
-        except ValueError as error:
-            assert "solver_library is not a wide-series key" in str(error), (label, str(error)[:300])
-        else:
-            raise AssertionError(f"{label}: accepted by y_wide_child_refusal")
-    print(f"   halftol refusals (restored for {X}): the continuation passes on the real controls; {len(plants)} plants refused for their own words; the library rule of the entry check refuses {len(libs)} plants")
-
-
 def s34tt_checks(only: str | None = None) -> None:
-    sections = (("expect", _s34tt_expect_section), ("refusals", _s34tt_refusals_section), ("patched", _s34tt_patched_section), ("units", _s34tt_units_section), ("s42", _s42_tension_section), ("b105", _b105_section), ("cax", _b105cx_section), ("halftol", _halftol_refusals_section), ("bm21", _b105_bm21_section))
+    sections = (("refusals", _s34tt_refusals_section), ("patched", _s34tt_patched_section), ("units", _s34tt_units_section), ("s42", _s42_tension_section))
     ran = 0
     for name, fn in sections:
         if only is not None and only != name:
@@ -2031,7 +1514,7 @@ def _s27_kernel_section() -> None:
     r = subprocess.run([sys.executable, "-B", str(ROOT_SCRIPTS_S26 / "s27_kernel_tests.py")], capture_output=True, text=True, env=env)
     m = re.search(r"^S27 KERNEL TESTS: (\d+) of (\d+) expectations met$", r.stdout, re.M)
     assert r.returncode == 0 and m and m.group(1) == m.group(2), \
-        f"s27_kernel_tests.py exit {r.returncode}: {(r.stdout + r.stderr)[-1500:]}"
+        f"s27_kernel_tests.py exit {r.returncode}: {'; '.join(l for l in r.stdout.splitlines() if l.startswith('BAD')) or (r.stdout + r.stderr)[-1500:]}"
     print(f"   s27 kernel: s27_kernel_tests.py exit 0, {m.group(1)} of {m.group(2)} expectations met (every planted negative FAILS)")
 
 
@@ -2888,8 +2371,9 @@ def s19_source_errors_are_case_relative() -> None:
 
 
 def reference_library_wiring() -> None:
-    """The reference-library arm, offline, for the PENDING batches: the notebook's pins and batch table agree with the generator's solver_library children, the build script's two release pins are still unique,
-    and the runner's start-of-session check refuses what child.env would refuse after a whole session (each case seen both ways)."""
+    """The reference-library arm, offline, for the PENDING batches: the notebook's release pins are consistent pairs, its batch table names exactly the libraries the pending batches' children need (read from the controls through the
+    runner's own function, never spelt), the runner and the generator know each of them, the build script's two release pins are still unique, the runner's start-of-session check refuses what child.env would refuse after a whole
+    session (each case seen both ways), and every pending launch's argv passes the library flags its children need and the thread flags of its own batch: --mkl-threads 1 for a ONE_CORE_BATCHES batch only (each plant seen to fail)."""
     import ast
     import importlib.util
     root = Path(__file__).resolve().parents[3]
@@ -2899,22 +2383,24 @@ def reference_library_wiring() -> None:
     text = nbsel.source_of(root / "notebooks" / "AM2020_main_case_colab.ipynb")
     batch, batches = nbsel.parse(text)
     res = active_set_result()
-    # the default is the newest entry, read from the notebook, never spelt; the selectable batches are exactly the pending ones (BATCH, STAGED, HOLD)
-    assert batch == max(batches) and sorted(batches) == sorted(res["pending"]) and tuple(nbsel.STAGED) == tuple(res["staged"]), (batch, sorted(batches), res["pending"], nbsel.STAGED)
+    # the default is the newest entry that is not STAGED (check_default_batch's rule 1), read from the notebook, never spelt; the selectable batches are exactly the pending ones (BATCH, STAGED, HOLD)
+    assert batch == max(b for b in batches if b not in nbsel.STAGED) and sorted(batches) == sorted(res["pending"]) and tuple(nbsel.STAGED) == tuple(res["staged"]), (batch, sorted(batches), res["pending"], nbsel.STAGED)
     assert nbsel.check_default_batch(text) == (batch, batches)
     # the build script re-pins by exactly these two patterns; a second match would break the release
     assert len(re.findall(r"EXPECTED_REPO_DIGEST = '[0-9a-f]{64}'", text)) == 1
     assert len(re.findall(r"EXPECTED_TAG = 'digest-[0-9a-f]{12}'", text)) == 1
-    pins = dict(re.findall(r"^(P2PRIME_TAG|P2PRIME_REPO_DIGEST|S22REF_TAG|S22REF_REPO_DIGEST|BASELINE_TAG|BASELINE_REPO_DIGEST|S26REF_TAG|S26REF_REPO_DIGEST|S36REF_TAG|S36REF_REPO_DIGEST|S37REF_TAG|S37REF_REPO_DIGEST) = '([^']+)'", text, re.M))
-    assert set(pins) == {"P2PRIME_TAG", "P2PRIME_REPO_DIGEST", "S22REF_TAG", "S22REF_REPO_DIGEST", "BASELINE_TAG", "BASELINE_REPO_DIGEST", "S26REF_TAG", "S26REF_REPO_DIGEST", "S36REF_TAG", "S36REF_REPO_DIGEST", "S37REF_TAG", "S37REF_REPO_DIGEST"}, pins
-    for t, d in (("P2PRIME_TAG", "P2PRIME_REPO_DIGEST"), ("S22REF_TAG", "S22REF_REPO_DIGEST"), ("BASELINE_TAG", "BASELINE_REPO_DIGEST"), ("S26REF_TAG", "S26REF_REPO_DIGEST"), ("S36REF_TAG", "S36REF_REPO_DIGEST"), ("S37REF_TAG", "S37REF_REPO_DIGEST")):
-        assert re.fullmatch(r"[0-9a-f]{64}", pins[d]) and pins[t] == "digest-" + pins[d][:12], (t, pins[t], pins[d])
+    # every release pin the notebook carries (X_TAG / X_REPO_DIGEST pairs, but not the shipped build's own EXPECTED_ pair, which the release re-pins): a tag is 'digest-' + the first 12 hex of its digest
+    pins = dict(re.findall(r"^([A-Z0-9]+_(?:TAG|REPO_DIGEST)) = '([^']+)'", text, re.M))
+    pairs = {t[:-len("_TAG")]: (v, pins[t[:-len("_TAG")] + "_REPO_DIGEST"]) for t, v in pins.items() if t.endswith("_TAG") and not t.startswith("EXPECTED_")}
+    assert pairs and {t for t in pins if t.endswith("_REPO_DIGEST") and not t.startswith("EXPECTED_")} == {p + "_REPO_DIGEST" for p in pairs}, pins
+    for p, (t, d) in pairs.items():
+        assert re.fullmatch(r"[0-9a-f]{64}", d) and t == "digest-" + d[:12], (p, t, d)
     # the s36 pin stays as it was released (release ee3551ab, tag digest-432d150d213f, design 2026-11-21-S37 rev. 2 section 7; the release build re-pins EXPECTED_* only); the s37 pin is release ce33af99's own and FIXED
-    # (tag digest-2d2108224161, the build BATCH 97 ran, S40 design Amendment 1): the reference arm of the digit gate. The batch table names it for the gate batch alone (the default, the newest entry) and no other.
+    # (tag digest-2d2108224161, the build BATCH 97 ran, S40 design Amendment 1). Both stay in the notebook as a mechanism; the batch table names a library for the batch whose children need it and no other.
     assert pins["S36REF_TAG"] == "digest-432d150d213f" and pins["S36REF_REPO_DIGEST"] == "432d150d213ff5f7d1deb4cca922353a4b5461eb0d2463ba6191815bd5a33e44", "the s36 library pin is release ee3551ab"
     assert pins["S37REF_TAG"] == "digest-2d2108224161" and pins["S37REF_REPO_DIGEST"] == "2d2108224161f0a9febf5e5a084387c8edb7e8c5fc3e4aac3646d51673e70427", "the s37 library pin is release ce33af99"
-    table = re.search(r"(?s)REFERENCE_LIBRARY_BY_BATCH = (\{.*?\n?\})", text).group(1)
-    assert eval(table, {"__builtins__": {}}, dict(pins)) == {}, f"the batch table names a reference library: BATCH {batch} builds none (no active child names solver_library; the S37REF pin stays as a mechanism): {table}"
+    cell = nbsel.launch_cell(root / "notebooks" / "AM2020_main_case_colab.ipynb")
+    names = nbsel.notebook_names(cell)      # the notebook's own tables, evaluated with its pins (a name without its pin is a NameError here)
     # the runner's functions, executed from source
     runner_src = (CASE / "scripts" / "run_main_case_colab.py").read_text()
     ns = {"json": json, "Path": Path}
@@ -2926,11 +2412,30 @@ def reference_library_wiring() -> None:
             exec(compile(ast.Module([node], []), "runner", "exec"), ns)
     assert set(ns) >= want | {"json", "Path"}
     controls = CASE / "constant" / "mainCaseControls.json"
-    need, check = ns["reference_libraries_needed"], ns["check_reference_libraries"]
-    assert need(batches[batch], controls) == set(), need(batches[batch], controls)
-    assert ns["REFERENCE_LIBRARIES"]["s36"][4] == "s36_solver" and ns["REFERENCE_LIBRARIES"]["s37"][4] == "s37_solver"
+    need, check, libs = ns["reference_libraries_needed"], ns["check_reference_libraries"], ns["REFERENCE_LIBRARIES"]
+    flag_of = lambda n: "--" + libs[n][4].replace("_", "-")
+    # the libraries each pending batch's children need (read from the controls through the runner's own function) and the notebook's batch table: it holds EXACTLY the batches whose children need one,
+    # naming exactly those libraries (the first and the extras), each with the notebook's own pin of that name, the runner's flag and a runner entry
+    by_batch, by_launch = names["REFERENCE_LIBRARY_BY_BATCH"], names["REFERENCE_LIBRARY_BY_LAUNCH"]
+    needed_by = {b: need(batches[b], controls) for b in batches}
+    assert set(by_batch) == {b for b, n in needed_by.items() if n}, f"the batch table names {sorted(by_batch)}; the batches whose children need a library are {sorted(b for b, n in needed_by.items() if n)}"
+    assert needed_by[batch], f"the default BATCH {batch} needs no reference library: this wiring check has nothing to hold (a retired library batch's table row would have to go with it)"
+    for b, entry in by_batch.items():
+        rows = (entry,) + tuple(entry[5] if len(entry) > 5 else ())
+        assert {row[0] for row in rows} == needed_by[b] and len({row[0] for row in rows}) == len(rows), (b, [row[0] for row in rows], needed_by[b])
+        for row in rows:
+            assert row[0] in libs and row[3] == flag_of(row[0]), (b, row[0], row[3])
+            assert (row[1], row[2]) == pairs[row[0].upper() + "REF"], f"BATCH {b}: the {row[0]} table row is not the notebook's {row[0].upper()}REF pin"
+    # (batch, launch) -> whether the launch clones the library: True exactly for a launch whose children need one
+    assert set(by_launch) == {(b, l) for b in by_batch for l in names["LAUNCHES"].get(b, {1: None})}, sorted(by_launch)
+    for (b, l), flag in by_launch.items():
+        kids_of = names["LAUNCHES"][b][l][0] if b in names["LAUNCHES"] else batches[b][0]
+        assert flag is bool(need(kids_of, controls)), (b, l, flag)
+    all_needed = set().union(*needed_by.values())
+    other = next(n for n in sorted(libs) if n not in all_needed)      # a runner library no pending child names
+    assert ns["REFERENCE_LIBRARIES"][other][4] == other + "_solver" and all(libs[n][4] == n + "_solver" for n in all_needed)
     # the generator's child.env library and the runner's variable are one name
-    var_of = {n: v[0] for n, v in ns["REFERENCE_LIBRARIES"].items()}
+    var_of = {n: v[0] for n, v in libs.items()}
     gsrc = (CASE / "scripts" / "create_cases.py").read_text()
     for n, v in var_of.items():
         assert f'"{n}": ("{v}",' in gsrc, (n, v)
@@ -2942,59 +2447,138 @@ def reference_library_wiring() -> None:
             assert why in str(error), (why, str(error))
             return
         raise AssertionError(f"accepted: {needed} {given}")
-    check(need(batches[batch], controls), {})
-    check({"s37"}, {"s37": "/x"})
-    check({"s36"}, {"s36": "/x"})
-    check(set(), {"s37": ""})
-    refused({"s37"}, {}, "--s37-solver was not passed")
-    refused({"s36"}, {"s36": ""}, "--s36-solver was not passed")
-    refused(set(), {"s37": "/x"}, "built for nothing")
+    path = lambda n: f"/x/{n}"
+    # the runner's start-of-session check, seen both ways: the default batch's whole set with every path is accepted, each missing path is refused for its own flag, a surplus path and an unknown name for theirs
+    check(needed_by[batch], {n: path(n) for n in needed_by[batch]})
+    check(set(), {n: "" for n in libs})
+    for n in sorted(needed_by[batch]):
+        refused(needed_by[batch], {m: path(m) for m in needed_by[batch] if m != n}, f"{flag_of(n)} was not passed")
+        refused(needed_by[batch], {**{m: path(m) for m in needed_by[batch]}, n: ""}, f"{flag_of(n)} was not passed")
+    refused(needed_by[batch], {**{n: path(n) for n in needed_by[batch]}, other: path(other)}, f"the {[other]} reference library was passed")
+    refused(set(), {other: path(other)}, "built for nothing")
     refused({"p3"}, {"p3": "/x"}, "cannot build")
     # each pending launch's exact runner argv (built by the notebook's own launch_plan / library_args / runner_argv, executed from its source) is parsed by the runner's own argparse and
-    # accepted by its own start-of-session check: only the launch whose children are pinned to a library passes its flag
-    cell = nbsel.launch_cell(root / "notebooks" / "AM2020_main_case_colab.ipynb")
+    # accepted by its own start-of-session check: only a launch whose children are pinned to a library passes its flag, and a 1-core batch is pinned to one MKL thread (no CNR pin) while a multi-core batch is not
     records = nbsel.check_launches(cell, controls, batch)
     assert records and {r["batch"] for r in records} == set(res["pending"]), (sorted({r["batch"] for r in records}), res["pending"])
     kids = {c["child_id"]: c for c in controls_children()}
-    pinned = {i for i, c in kids.items() if c.get("solver_library")}
-    assert library_shape_defects(kids, records, batch) == [], library_shape_defects(kids, records, batch)
-    assert not pinned, f"{sorted(pinned)} name solver_library: no active child may (BATCH {batch} builds no reference library)"
+    one_core = tuple(names["ONE_CORE_BATCHES"])
+    defects = launch_wiring_defects(kids, records, libs, one_core)
+    assert defects == [], defects
+    assert any(r["batch"] not in one_core for r in records) and any(r["batch"] in one_core for r in records), "the pending set has no multi-core and 1-core batch both: the thread rule is held on one side only"
     for r in records:
-        a = r["argv"]
-        assert "--mkl-cbwr" not in a and a[a.index("--mkl-threads") + 1] == "1", (r["batch"], r["launch"], a)       # the 1-core runtime: no CNR pin, one MKL thread
-        assert a[a.index("--only") + 1].split() == r["children"], (r["batch"], r["launch"], a)
-        assert not any(f.endswith("-solver") for f in a) and r["library_passed"] == [], (r["batch"], r["launch"], r["library_passed"], a)
-        assert need(" ".join(r["children"]), controls) == set(), (r["batch"], r["launch"])
-    # the shape rule can fail: each plant on a copy of the real controls / records is a defect
+        assert not [k for k, f in enumerate(r["argv"]) if f.endswith("-solver") and not r["argv"][k + 1].startswith("/")], r["argv"]
+    # the wiring rule can fail: each plant on a copy of the real controls / records is a defect
     import copy
     live_r = next(r for r in records if r["batch"] == batch)
+    multi = next(r for r in records if r["batch"] not in one_core)
+    lib_n = sorted(needed_by[batch])[0]
+    lib_kid = next(c for c in live_r["children"] if kids[c].get("solver_library") == lib_n)
 
     def plant(edit_kids, edit_records):
         k, rs = copy.deepcopy(kids), copy.deepcopy(records)
         edit_kids(k)
         edit_records(rs)
-        return library_shape_defects(k, rs, batch)
+        return launch_wiring_defects(k, rs, libs, one_core)
     same = lambda x: None
+    mine = lambda rs, r0: next(r for r in rs if (r["batch"], r["launch"]) == (r0["batch"], r0["launch"]))
+
+    def drop_flag(rs, r0, n):
+        r = mine(rs, r0)
+        k = r["argv"].index(flag_of(n))
+        del r["argv"][k:k + 2]
+        r["library_passed"] = [m for m in r["library_passed"] if m != n]
+
+    def add_flag(rs, r0, n):
+        r = mine(rs, r0)
+        r["argv"] += [flag_of(n), path(n)]
+        r["library_passed"] = r["library_passed"] + [n]
+
+    def drop_pair(a, flag):
+        k = a.index(flag)
+        del a[k:k + 2]
+
+    def argv_edit(rs, r0, fn):
+        fn(mine(rs, r0)["argv"])
     plants = (
-        (f"{live_r['children'][0]} names s37 (no reference library is built for this batch)", lambda k: k[live_r["children"][0]].update(solver_library="s37"), same),
-        (f"launch {live_r['launch']} passes s37 (built for nothing)", same, lambda rs: [r.update(library_passed=["s37"]) for r in rs if r["batch"] == batch and r["launch"] == live_r["launch"]]),
+        (f"{live_r['children'][0]} names {other} (no flag of the launch passes it: its child.env would refuse after a whole session)", lambda k: k[live_r["children"][0]].update(solver_library=other), same),
+        (f"BATCH {multi['batch']} launch {multi['launch']} passes {other} (no child of the launch names it: built for nothing)", same, lambda rs: add_flag(rs, multi, other)),
+        (f"BATCH {live_r['batch']} launch {live_r['launch']} loses {flag_of(lib_n)} ({lib_kid} names {lib_n})", same, lambda rs: drop_flag(rs, live_r, lib_n)),
+        (f"BATCH {live_r['batch']} launch {live_r['launch']} loses --mkl-threads (a 1-core batch runs one solver thread)", same, lambda rs: argv_edit(rs, live_r, lambda a: drop_pair(a, "--mkl-threads"))),
+        (f"BATCH {live_r['batch']} launch {live_r['launch']} pins an MKL CNR branch (a 1-core batch pins none)", same, lambda rs: argv_edit(rs, live_r, lambda a: a.extend(["--mkl-cbwr", "AVX2,STRICT"]))),
+        (f"BATCH {multi['batch']} launch {multi['launch']} is given the 1-core thread pin (a multi-core batch runs on its physical cores)", same, lambda rs: argv_edit(rs, multi, lambda a: a.extend(["--mkl-threads", "1"]))),
+        (f"BATCH {multi['batch']} launch {multi['launch']} loses --min-physical-cores (the multi-core arms could start on one core)", same, lambda rs: argv_edit(rs, multi, lambda a: drop_pair(a, "--min-physical-cores"))),
     )
     for label, ek, er in plants:
-        assert plant(ek, er), f"the library shape rule MISSED: {label}"
+        assert plant(ek, er), f"the library / thread wiring rule MISSED: {label}"
     seen = nbsel.negatives(cell, controls, batch)
-    print("   the reference-library wiring agrees: notebook pins, batch table, generator children, runner flags; "
-          f"8 start-of-session cases seen both ways; {len(records)} launch argvs accepted by the runner's own parser "
-          f"(none passes a library flag or --mkl-cbwr); {len(seen)} launch negatives each refused "
+    print(f"   the reference-library wiring agrees: {len(pairs)} notebook pins (tag = 'digest-' + digest[:12]), the batch table ({sorted(by_batch)}: {sorted(all_needed)} = what the children need), generator children, runner flags; "
+          f"{5 + 2 * len(needed_by[batch])} start-of-session cases seen both ways; {len(records)} launch argvs accepted by the runner's own parser "
+          f"(library flags only where a child needs one; --mkl-cbwr never; --mkl-threads 1 on the {len(one_core)} 1-core batches only); {len(plants)} plants refused; {len(seen)} launch negatives each refused "
           "for its stated reason")
 
 
-def library_shape_defects(kids: dict, records: list, batch: int) -> list:
-    """The reference-library shape of the default batch (BATCH 100: no reference library is built, design 2026-11-28-S41-revert-and-W86-half-tolerance.md sec. 2.2) against the controls `kids` (child_id -> child) and the
-    notebook's launch records (check_notebook_batch_selector.check_launches): no child names a solver_library and no launch of the batch passes a library flag. The S41 reference arm (W86_TC, the s37 library, the
-    twin rule) retired with its children; the batch that brings a library child back brings its shape rule back (OPEN_ITEMS OI-147; `retire_children.py revive`). [] = none."""
-    pinned = sorted(i for i, c in kids.items() if c.get("solver_library"))
-    out = [f"{i}: names solver_library {kids[i]['solver_library']!r}, but BATCH {batch} builds no reference library (its child.env would refuse after a whole session)" for i in pinned]
-    out += [f"BATCH {batch} launch {r['launch']} passes the library flag(s) {r['library_passed']}: no child names one, it would be built for nothing" for r in records if r["batch"] == batch and r["library_passed"]]
+def launch_wiring_defects(kids: dict, records: list, libs: dict, one_core: tuple) -> list:
+    """The reference-library and thread flags of every pending launch against the controls `kids` (child_id -> child) and the notebook's launch records (check_notebook_batch_selector.check_launches):
+    a launch passes the flag of exactly the solver_library names its children carry (no child names one the argv lacks: its child.env would refuse after the whole session; no flag for a library no child names: built
+    for nothing); a launch of a 1-core batch (`one_core`) is pinned to --mkl-threads 1 and no --mkl-cbwr; a launch of any other batch passes no --mkl-threads and no --mkl-cbwr, and --min-physical-cores >= 2 (the
+    multi-core cores test runs its arms on the machine's physical cores). `libs` is the runner's REFERENCE_LIBRARIES. [] = none."""
+    out = []
+    for r in records:
+        a, tag = r["argv"], f"BATCH {r['batch']} launch {r['launch']}"
+        named = {kids[c]["solver_library"] for c in r["children"] if kids[c].get("solver_library")}
+        flags = sorted(f for f in a if f.endswith("-solver"))
+        want = sorted("--" + libs[n][4].replace("_", "-") for n in named)
+        out += [f"{tag} passes {sorted(set(flags) - set(want))} but no child of it names that library (built for nothing)"] if set(flags) - set(want) else []
+        out += [f"{tag}: its children name {sorted(set(want) - set(flags))} and the argv lacks the flag (child.env would refuse it after a whole session)"] if set(want) - set(flags) else []
+        out += [f"{tag}: library_passed {sorted(r['library_passed'])} is not the children's {sorted(named)}"] if sorted(r["library_passed"]) != sorted(named) else []
+        out += [f"{tag} carries --mkl-cbwr (a CNR pin)"] if "--mkl-cbwr" in a else []
+        if a[a.index("--only") + 1].split() != r["children"]:
+            out.append(f"{tag}: --only is not the launch's children")
+        if r["batch"] in one_core:
+            if "--mkl-threads" not in a or a[a.index("--mkl-threads") + 1] != "1":
+                out.append(f"{tag} is a 1-core batch and its argv lacks --mkl-threads 1")
+        else:
+            if "--mkl-threads" in a:
+                out.append(f"{tag} is a multi-core batch and its argv carries --mkl-threads {a[a.index('--mkl-threads') + 1]}")
+            if "--min-physical-cores" not in a or int(a[a.index("--min-physical-cores") + 1]) < 2:
+                out.append(f"{tag} is a multi-core batch and its argv lacks --min-physical-cores >= 2")
+    return out
+
+
+def multi_core_batches(batches: dict, kids: dict, arm_rows: dict) -> set:
+    """The pending batches that need a MULTI-core runtime, derived from their children (never from ONE_CORE_BATCHES, which this judges). Design 2026-12-05-S47 section 2.5: `block_solver_threads` > 0 is used as given and
+    0 / absent reads MKL_NUM_THREADS and then the physical cores; a one-thread child in a batch that does not pin MKL carries an explicit 1, and a cores child omits the key. So a batch is multi-core exactly when its
+    children mix an explicit 1 with an omitting child (the cores arm runs on every physical core: BATCH 108's AB2). A batch whose children omit the key or give a count above 1 only (BATCH 107: GD's 2 threads fit the basic
+    runtime's two logical CPUs) is a 1-core batch: its omitting children are pinned to one thread by --mkl-threads 1. An s47_arm child's thread entry is read from create_cases' S47_ARM_ROWS (the design's row) and
+    must equal the child's own key. `batches` = batch -> its space-separated child ids, `kids` = child_id -> child."""
+    out = set()
+    for b, ids in batches.items():
+        asked = set()
+        for cid in ids.split():
+            c = kids[cid]
+            t = c.get("block_solver_threads")
+            if c.get("restart_kind") == "s47_arm":
+                row = arm_rows[c["s47_arm"]][3]
+                assert t == row, f"{cid}: block_solver_threads {t!r} is not its arm {c['s47_arm']}'s row {row!r} of S47_ARM_ROWS"
+            asked.add(t)
+        if 1 in asked and None in asked:
+            out.add(b)
+    return out
+
+
+def one_core_set_defects(one_core: tuple, pending: list, multi: set) -> list:
+    """ONE_CORE_BATCHES must be the pending batches that are not multi-core: a 1-core batch missing from it would run its omitting children on every physical core (no --mkl-threads 1), a multi-core batch in it would
+    run its cores arm on one thread. [] = equal."""
+    want = sorted(set(pending) - set(multi))
+    got = sorted(one_core)
+    out = []
+    if sorted(set(want) - set(got)):
+        out.append(f"ONE_CORE_BATCHES {got} lacks {sorted(set(want) - set(got))}: the children of those batches name no cores arm, so their launch must pin one MKL thread")
+    if sorted(set(got) - set(want)):
+        out.append(f"ONE_CORE_BATCHES {got} holds {sorted(set(got) - set(want))}: their children include a cores arm (an explicit 1 beside a child that omits block_solver_threads), which a one-thread pin would void")
+    if len(set(got)) != len(got):
+        out.append(f"ONE_CORE_BATCHES {got} repeats a batch")
     return out
 
 
@@ -3309,7 +2893,7 @@ def main() -> int:
     run_direct("s19_generator_refuses_bad_keys_on_the_active_series", s19_generator_negatives)
     run_direct("s22_generator_refuses_bad_solver_keys", s22_generator_negatives)
     run_direct("s23_generator_refuses_bad_tear_ratio", s23_generator_negatives)
-    run_direct("s46_generator_refuses_bad_gate3_arm", s46_generator_negatives)
+    run_direct("s47_arm_children_construct_restart_and_refuse", s47_arm_children_checks)
     run_direct("clot_override_refusals_and_the_three_gate_children", clot_override_checks)
     run_direct("ymca_series_refusals_restart_source_rule_and_stray_arm_keys", ymca_series_refusal_checks)
     run_direct("r5_interval_pin_map_is_empty_and_closed", r5_pin_checks)
@@ -4097,9 +3681,33 @@ def main() -> int:
     def one_core_launch():
         # the 1-core runtime batches (ONE_CORE_BATCHES): the notebook's own launch_plan runs on each pending one (the runner's argparse parses the exact argv, which
         # carries --mkl-threads 1 and NO --mkl-cbwr, design section 12.1), and a filter generates by itself, as the cell hands it to Allrun.
-        argvs = nbsel.check_one_core(nbsel.launch_cell(
-            Path(__file__).resolve().parents[3] / "notebooks" / "AM2020_main_case_colab.ipynb"), nbsel.CONTROLS)
-        assert sorted(argvs) == sorted(_pending), (sorted(argvs), _pending)
+        cell = nbsel.launch_cell(Path(__file__).resolve().parents[3] / "notebooks" / "AM2020_main_case_colab.ipynb")
+        one_core = tuple(nbsel.notebook_names(cell)["ONE_CORE_BATCHES"])      # a multi-core pending batch (BATCH 108, the S47 cores test) is not one of them
+        # which pending batches are legitimately multi-core is READ from their children (multi_core_batches), and ONE_CORE_BATCHES must be exactly the rest: a 1-core batch dropped from it (its argv would lose
+        # --mkl-threads 1 and its omitting children would run on every physical core) is a defect here, whatever the notebook's own checks of the batches it still lists say
+        import importlib.util
+        _sp = importlib.util.spec_from_file_location("create_cases_one_core", CASE / "scripts" / "create_cases.py")
+        _cc = importlib.util.module_from_spec(_sp)
+        _sp.loader.exec_module(_cc)
+        _kids = {c["child_id"]: c for c in controls_children()}
+        _multi = multi_core_batches(_batches, _kids, _cc.S47_ARM_ROWS)
+        assert _multi and _multi < set(_pending) and set(one_core) & _multi == set(), (sorted(_multi), one_core, _pending)
+        _defects = one_core_set_defects(one_core, _pending, _multi)
+        assert _defects == [], _defects
+        for _label, _oc, _pend, _mc, _why in (
+                ("a 1-core batch (the default) dropped from ONE_CORE_BATCHES", tuple(b for b in one_core if b != _batch), _pending, _multi, "lacks"),
+                ("the multi-core batch added to ONE_CORE_BATCHES", one_core + tuple(sorted(_multi)), _pending, _multi, "holds"),
+                ("a batch listed twice", one_core + one_core[:1], _pending, _multi, "repeats"),
+                ("the multi-core batch not recognised (its children declare no explicit 1)", one_core, _pending, set(), "lacks")):
+            _got = one_core_set_defects(_oc, _pend, _mc)
+            assert any(_why in d for d in _got), f"the ONE_CORE_BATCHES rule MISSED: {_label}: {_got}"
+        _no_one = {c: dict(v) for c, v in _kids.items()}
+        for _cid in _batches[next(iter(_multi))].split():
+            _no_one[_cid].pop("block_solver_threads", None)
+            _no_one[_cid].pop("restart_kind", None)
+        assert multi_core_batches(_batches, _no_one, _cc.S47_ARM_ROWS) == set(), "a batch whose children omit block_solver_threads everywhere must not read as multi-core"
+        argvs = nbsel.check_one_core(cell, nbsel.CONTROLS)
+        assert set(one_core) <= set(_pending) and sorted(argvs) == sorted(b for b in _pending if b in one_core), (sorted(argvs), one_core, _pending)
         filt = [lt_cold]
         rc, built, last = _filtered_generation(filt)
         assert rc == 0, f"the 1-core stand-in filter was refused: {last}"

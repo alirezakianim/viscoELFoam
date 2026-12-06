@@ -591,7 +591,7 @@ def self_test() -> int:
         print(("ok   " if ok else "FAIL ") + what)
         if not ok:
             bad.append(what)
-    hold, staged = {93: "2026-11-25 (hold)"}, ()
+    hold, staged = None, None      # the copied notebook's own HOLD_BATCHES and STAGED_BATCHES: a spelt pair went stale when BATCH 108 was staged (2026-12-05)
     with tempfile.TemporaryDirectory(prefix="retire-") as tmp:
         root = scratch_root(Path(tmp) / "w", full=True)
         c0 = (root / active_set.CONTROLS).read_bytes()

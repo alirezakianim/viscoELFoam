@@ -45,7 +45,7 @@ NUMERIC = {
     "networkDamageOnsetStretch": (2.105, 1e-12), "networkDamageStretchScale": (1.0, 1e-12), "DgDetach": (0.95, 1e-12),
     "etaRes": (1e-06, 1e-12), "qFloor": (1e-06, 1e-12), "penaltyExponent": (1.0, 0), "enhancementMax": (20.0, 1e-12),
     "fsiRelaxation": (0.5, 1e-12), "releaseSupportLimit": (0.5, 1e-12), "beCorrectors": (3.0, 0),
-    "nPhaseCorrectors": (2.0, 0),
+    "nPhaseCorrectors": (1.0, 0),      # D75 wrote 2; S47 (design 2026-12-05-S47-step-cost-savings-and-benchmark.md section 2.3) ships one phase pass in the template, so a revived 5a child reads 1
 }
 WORDS = {
     "skeletonLaw": "valanisLandelTrilinear", "elasticCourantModulus": "tangent", "coreShell": "no", "clipPhaseField": "no",
