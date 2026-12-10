@@ -1324,7 +1324,7 @@ def selected_child_ids(series_filter: str, controls: Path) -> list:
             if not tokens or k["child_id"] in tokens or k.get("series") in tokens]
 
 
-def stage_restart(restart_from: str, child_ids: list, driver_path: Path, dest: Path, build_key: dict = None) -> dict:
+def stage_restart(restart_from: str, child_ids: list, driver_path: Path, dest: Path, build_key: dict = None, resume: bool = False) -> dict:
     """S25 section 2C. `restart_from` is a previous session's case-after-run-*.tar.gz (its full writes and
     dictionaries are extracted into dest) or a directory laid out dest-style, <dir>/<child>/<time dirs>,
     constant/, system/. EVERY selected child must have a full intact write in it (restart_driver.choose;
@@ -1332,12 +1332,24 @@ def stage_restart(restart_from: str, child_ids: list, driver_path: Path, dest: P
     Exports AM2020_RESTART_FROM for Allrun, which stages the choice per child after regenerating the case
     and refuses regenerated dictionaries that differ from the writing session's. A selected child whose source state is of a release before S34, or of a release the state's own evidence
     (restart_driver.state_release: its solver log, or the record extracted from the tarball's) cannot decide, is refused here unless its restart_kind is fixed_dt (S34 design section 5) and it does not declare restart_state_release "s34" (then the markers are required).
-    S45 section 2.3: a directory that holds state-*.tar.gz is a backup directory (<run_drive>/checkpoint): pick_checkpoint_state refuses it under another `build_key`, takes the newest state whose sha256 holds on the local copy, and that copy goes down the tarball branch below."""
+    S45 section 2.3: a directory that holds state-*.tar.gz is a backup directory (<run_drive>/checkpoint): pick_checkpoint_state refuses it under another `build_key`, takes the newest state whose sha256 holds on the local copy, and that copy goes down the tarball branch below.
+    BATCH 111 (--resume, 57a items 2 and 5a): `resume` is the notebook's RESUME_FROM, the S45 resume of THIS launch's own earlier session. A case-after-run tarball is then refused unless its run folder's runner_result.json names this session's build (a backup directory already is), and
+    a continuation (a child with restart_source_child) is refused unless the extraction found the child's OWN run (RESUME_FILE): a tarball of the SOURCE run would repeat session 1. Without `resume`, a state that holds the child's own run in place of its source is refused (it would skip the build check)."""
     driver = load_module("restart_driver_for_runner", driver_path)
+    shutil.rmtree(dest, ignore_errors=True)      # a marker or write left by an earlier call (a reused runtime) must not be read as this call's
     src = Path(restart_from)
     state = None
     if src.is_dir() and any(src.glob("state-*.tar.gz")):
         state = src = pick_checkpoint_state(src, dest, build_key)
+    elif resume and src.is_file():
+        if build_key is None:
+            raise RuntimeError(f"S45 resume: {src} is a tarball and the caller gave no build key to compare")
+        try:
+            recorded = checkpoint_build_key(json.loads((src.parent / "artifacts" / "main_case_v1" / "runner_result.json").read_text()))
+        except (OSError, ValueError, KeyError, AttributeError) as error:
+            raise RuntimeError(f"S45 resume: {src.parent}/artifacts/main_case_v1/runner_result.json cannot be read ({error!r}): the build that wrote the tarball cannot be decided") from error
+        if recorded != build_key:
+            raise RuntimeError(f"S45 resume: {src} was written under build {recorded}, this session is {build_key}: a chain does not span builds")
     child_ids = driver.tarball_children(child_ids)     # every selected child restarts from the tarball (the fixed_dt readers too since rev. 3: the sibling-reader role is deleted)
     try:
         if src.is_file():
@@ -1347,6 +1359,12 @@ def stage_restart(restart_from: str, child_ids: list, driver_path: Path, dest: P
             extracted, source = None, src
         else:
             raise RuntimeError(f"--restart-from {restart_from!r} is neither a tarball nor a directory")
+        own = {c: (dest / c / driver.RESUME_FILE).is_file() for c in child_ids}      # the extraction found the child's OWN run (a tarball or state of its earlier session), not its source's
+        for child, source_child in driver.restart_sources(child_ids).items():
+            if resume and source_child != child and not own[child]:
+                raise RuntimeError(f"--resume: {restart_from} holds no run of {child!r} itself, only of its source {source_child!r}: that is the SOURCE run, and the session would repeat session 1 (RESUME_FROM names an earlier session of this launch)")
+            if not resume and own[child]:
+                raise RuntimeError(f"--restart-from {restart_from} holds the run of {child!r} itself, an earlier session of this launch: it is a RESUME and needs --resume (the build check)")
         chosen, kinds, declared, indexes = {}, driver.restart_kinds(child_ids), driver.restart_state_releases(child_ids), driver.restart_source_indexes(child_ids)
         for child in child_ids:
             if not (source / child).is_dir():
@@ -1674,6 +1692,13 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--resume", action="store_true",
+        help=(
+            "BATCH 111 (57a items 2 and 5a): --restart-from is the S45 resume of THIS launch's own earlier session (the notebook's RESUME_FROM), not a first restart of a source run. A tarball is then refused when its run folder's runner_result.json "
+            "names another build, and a continuation whose state holds only its source's run is refused. Needs --restart-from."
+        ),
+    )
+    parser.add_argument(
         "--restart-from", default="",
         help=(
             "S25 (OI-65): restart every selected child from its last FULL write (restart_driver.py; never "
@@ -1783,13 +1808,15 @@ def main() -> int:
         # S25 (OI-65): a restart is explicit. An inherited AM2020_RESTART_FROM must never restart a cold launch.
         os.environ.pop("AM2020_RESTART_FROM", None)
         restart_record = None
+        if args.resume and not args.restart_from:
+            raise RuntimeError("--resume needs --restart-from (the state of the earlier session)")
         if args.restart_from:
             restart_record = stage_restart(
                 args.restart_from,
                 selected_child_ids(series_filter, PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment"
                                    / "constant" / "mainCaseControls.json"),
                 PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment" / "scripts" / "restart_driver.py",
-                CONTENT / "restart_source", checkpoint_build_key(result))
+                CONTENT / "restart_source", checkpoint_build_key(result), resume=args.resume)
             result["restart"] = restart_record
             print(f"[main-case] S25: restarting from {restart_record['chosen']} ({restart_record['source']})", flush=True)
         # Y_MM: the seed of a clot child (a cold start from another child's last state), staged like a restart and refused where it would be inert (stage_seed)

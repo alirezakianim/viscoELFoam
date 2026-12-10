@@ -650,7 +650,12 @@ def notebook_refusals():
     # every live launch is tested: a probe launch and BATCH 93 refuse RESUME_FROM, only a seeded launch accepts it
     live = {(b, l) for b, ls in names["LAUNCHES"].items() for l in ls}
     assert live <= set(probes) | set(seeded) | {(93, 1)}, f"live launches with no RESUME_FROM case here: {sorted(live - set(probes) - set(seeded) - {(93, 1)})}"
-    rows = [(f"probe launch {b}/{l}", (lambda b=b, l=l: plan(b, l, *args, resume_from=res, **kw)), "PROBE") for b, l in probes if (b, l) in live]
+    rows = [(f"probe launch {b}/{l}", (lambda b=b, l=l: plan(b, l, *args, resume_from=res, **kw)), "PROBE") for b, l in probes if (b, l) in live and b != 111]
+    # BATCH 111 (a continuation's later session is the S45 resume of its own earlier session): a probe launch ACCEPTS RESUME_FROM of its own run, and REFUSES one that names the SOURCE run (57a item 2)
+    for b, l in probes:
+        if b == 111 and (b, l) in live:
+            source = fn["PROBE_RUNS"][(b, l)][2]
+            rows.append((f"{b}/{l} resumed from its SOURCE run {source}", lambda b=b, l=l, source=source: plan(b, l, *args, resume_from=f"/content/drive/MyDrive/x/{source}-am2020-main-case/case-after-run-AM2020_planar_mural_detachment.tar.gz", **kw), "names the SOURCE run"))
     rows.append(("BATCH 93", lambda: plan(93, 1, *args, resume_from=res, **kw), "RESUME_FROM must be empty"))
     for seeded_batch, seeded_launch in seeded:
         rows.append((f"RESTART_FROM {seeded_batch}/{seeded_launch}", lambda b=seeded_batch, l=seeded_launch: plan(b, l, *args, restart_from="/x/case-after-run-a.tar.gz", resume_from=res, **kw), "RESUME_FROM and RESTART_FROM"))
@@ -663,6 +668,10 @@ def notebook_refusals():
             refusals[label] = True
         else:
             raise AssertionError(f"RESUME_FROM was accepted with {label}")
+    for b, l in probes:      # the own-run resume of a BATCH 111 continuation: accepted, the same child, and (cell lines below) --restart-from RESUME_FROM
+        if b == 111 and (b, l) in live:
+            own = "/content/drive/MyDrive/x/20261211-010101-am2020-main-case/checkpoint"      # a session-1 run id of its own, not the source's
+            assert plan(b, l, *args, resume_from=own, **kw)["only"] == names["LAUNCHES"][b][l][0], (b, l)
     for seeded_batch, seeded_launch in seeded:
         got = plan(seeded_batch, seeded_launch, *args, resume_from=res, seed_from="", **kw)
         got2 = plan(seeded_batch, seeded_launch, *args, resume_from=res, seed_from="/c/20261112-121136-am2020-main-case/case-after-run-G.tar.gz", **kw)
@@ -672,13 +681,13 @@ def notebook_refusals():
     ns = {"_plan": {"runner_args": ["--mkl-threads", "1"]}, "RESTART_FROM": "", "RESUME_FROM": res, "SEED_FROM": "/seed.tar.gz", "CHECKPOINT_MINUTES": 30, "runner_args": []}
     for ln in lines if lines[0].startswith("SEED_FROM") else lines[::-1]:
         exec(ln, ns)
-    assert ns["runner_args"] == ["--mkl-threads", "1", "--restart-from", res, "--checkpoint-minutes", "30"], ns["runner_args"]
+    assert ns["runner_args"] == ["--mkl-threads", "1", "--restart-from", res, "--resume", "--checkpoint-minutes", "30"], ns["runner_args"]
     ns.update(RESUME_FROM="", SEED_FROM="/seed.tar.gz", runner_args=[])
     for ln in lines if lines[0].startswith("SEED_FROM") else lines[::-1]:
         exec(ln, ns)
     assert ns["runner_args"][-4:] == ["--seed-from", "/seed.tar.gz", "--checkpoint-minutes", "30"] and "--restart-from" not in ns["runner_args"], ns["runner_args"]
     acc = f"accepted on every live seeded launch {sorted(seeded)} with and without SEED_FROM" if seeded else "no seeded launch is live, so no live launch accepts it"
-    return f"refused on {', '.join(sorted(refusals))}; {acc}; argv has --restart-from <RESUME_FROM> and no --seed-from"
+    return f"refused on {', '.join(sorted(refusals))}; {acc}; argv has --restart-from <RESUME_FROM> --resume and no --seed-from"
 
 
 @case("RESUME_FROM under another build key is refused; the same repo_digest with a different zip sha is accepted")
@@ -710,6 +719,66 @@ def build_key():
         else:
             raise AssertionError(f"a resume under {bad} was accepted")
     return "github: same digest accepted whatever the zip sha, another digest refused, a zip key refused; zip: same sha accepted, another refused, no key refused"
+
+
+def _renamed_tarball(src_state: Path, out: Path, child: str) -> Path:
+    """A copy of a backup state with runs/<CHILD> renamed to runs/<child>: the layout of a returned run's case-after-run tarball for that child."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(src_state, "r:gz") as tin, tarfile.open(out, "w:gz") as tout:
+        for m in tin:
+            m.name = m.name.replace(f"/runs/{CHILD}", f"/runs/{child}", 1)
+            tout.addfile(m, tin.extractfile(m) if m.isfile() else None)
+    return out
+
+
+@case("BATCH 111 --resume: a tarball is build-checked from its run folder's runner_result.json; a continuation resumes its OWN run, never its source's; a first restart refuses an own-run tarball")
+def resume_flag():
+    root, r = _SHARED["root"], _SHARED["run"]
+    state = r.drive / r.states[-1]
+    cont, source = "W86_TK44_E", "W86_TK44"      # a continuation (restart_source_child W86_TK44 in the controls)
+    assert DRIVER.restart_sources([cont], nbsel.CONTROLS)[cont] == source, "the fixture child is not a continuation"
+
+    def run_folder(name, child, key):
+        folder = root / "runs" / name
+        tar = _renamed_tarball(state, folder / "case-after-run-AM2020_planar_mural_detachment.tar.gz", child)
+        if key is not None:
+            (folder / "artifacts" / "main_case_v1").mkdir(parents=True, exist_ok=True)
+            (folder / "artifacts" / "main_case_v1" / "runner_result.json").write_text(json.dumps(key))
+        return tar
+
+    def go(tar, child, resume, key=KEY, label=""):
+        os.environ.pop("AM2020_RESTART_FROM", None)
+        return NS["stage_restart"](str(tar), [child], DRIVER_PATH, root / f"dest_res_{label}", key, resume=resume)
+
+    def refused(call, word, label):
+        try:
+            call()
+        except RuntimeError as e:
+            assert word in str(e), (label, str(e)[:300])
+            return
+        raise AssertionError(f"{label}: accepted")
+    github = {"source": "github", "repo_digest": "d" * 64, "package_sha256": "z"}
+    own = run_folder("own", cont, github)
+    rec = go(own, cont, True, label="own")
+    assert rec["chosen"] == {cont: rec["chosen"][cont]} and (root / "dest_res_own" / cont / DRIVER.RESUME_FILE).is_file(), rec
+    refused(lambda: go(own, cont, False, label="own_noflag"), "needs --resume", "an own-run tarball without --resume")
+    refused(lambda: go(run_folder("other_build", cont, {"source": "github", "repo_digest": "e" * 64}), cont, True, label="ob"), "does not span builds", "a tarball written under another build")
+    refused(lambda: go(run_folder("no_result", cont, None), cont, True, label="nr"), "cannot be read", "a tarball whose run folder has no runner_result.json")
+    src_tar = run_folder("source", source, github)
+    go(src_tar, cont, False, label="src_first")      # a FIRST session restarts the source's run: accepted, as before
+    refused(lambda: go(src_tar, cont, True, label="src_resume"), "SOURCE run", "RESUME of the source run's tarball")
+    # a child with no source (MCA_STEADY, a seeded cold start's session 2): the build check alone
+    cold = run_folder("cold", CHILD, github)
+    go(cold, CHILD, True, label="cold_ok")
+    refused(lambda: go(run_folder("cold_other", CHILD, {"source": "github", "repo_digest": "f" * 64}), CHILD, True, label="co"), "does not span builds", "a cold child's tarball under another build")
+    go(cold, CHILD, False, label="cold_first")      # without the flag, as before
+    # the marker of an earlier call must not be read by the next one (57a item 2, stale marker)
+    shared = root / "dest_stale"
+    NS["stage_restart"](str(own), [cont], DRIVER_PATH, shared, KEY, resume=True)
+    assert (shared / cont / DRIVER.RESUME_FILE).is_file()
+    NS["stage_restart"](str(src_tar), [cont], DRIVER_PATH, shared, KEY, resume=False)
+    assert not (shared / cont / DRIVER.RESUME_FILE).exists(), "the stale RESUME_FILE survived a second staging into the same folder"
+    return "own-run tarball: accepted with --resume, refused without; another build / no runner_result.json refused; the source's tarball refused with --resume, accepted without; a cold child checked by build only; no stale marker"
 
 
 @case("--checkpoint-minutes: parsed (30 default, 0 off), negative refused; run_children_and_archive starts the threads only when given a store, and ends them")

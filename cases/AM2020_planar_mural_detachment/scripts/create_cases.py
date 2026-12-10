@@ -2255,7 +2255,7 @@ def s47_arm_stray_refusal(child: dict) -> None:
     """The s47_arm keys are read only by an s47_arm child (restart_driver.py's declared differences, the runner's request thread, the S47 readers): anywhere else they would be silently inert."""
     if child.get(RESTART_KIND_KEY) in (S47_ARM_KIND, S48_ARM_KIND):
         return          # an s48_arm child declares the phase passes too (s48_arm_refusal holds its row); the other two keys are refused there
-    stray = [k for k in (S47_ARM_KEY, S47_PASSES_KEY, S47_DUMP_KEY) if k in child]
+    stray = [k for k in (S47_ARM_KEY, S47_PASSES_KEY, S47_DUMP_KEY) if k in child and not (k == S47_PASSES_KEY and child.get(RESTART_KIND_KEY) == CONTINUATION_KIND)]      # BATCH 111: a continuation of a pre-S47 source declares the pass count (continuation_refusal holds its value and source)
     if stray:
         raise ValueError(f"{child['child_id']}: {', '.join(stray)} is read only by a restart_kind {S47_ARM_KIND} child (the S47 arms); here it would be silently inert")
 
@@ -2442,7 +2442,7 @@ def movie_extra_list_refusal(child: dict, series: dict) -> None:
 def movie_extra_refusal(child: dict, series: dict) -> None:
     """S44 (BATCH 103, W86_FS: thetaNetRef in every movie frame, OI-158): movie_extra_fields on a child that is not a probe_arm child (that kind's own rules are probe_arm_refusal's). It is read by y_wide_function_objects
     for a COLD-START child of a wide series only: a restart child's movie set is its source's (restart_driver.py declares the probe_arm difference and no other), so a restart or continuation naming it is refused."""
-    if "movie_extra_fields" not in child or child.get(RESTART_KIND_KEY) in (PROBE_ARM_KIND, S46_ARM_KIND, S47_ARM_KIND, S48_ARM_KIND) or CLOCK_STOP_KEY in child:      # a clock-stop continuation names it EQUAL to its source's: continuation_refusal holds that
+    if "movie_extra_fields" not in child or child.get(RESTART_KIND_KEY) in (PROBE_ARM_KIND, S46_ARM_KIND, S47_ARM_KIND, S48_ARM_KIND, CONTINUATION_KIND) or CLOCK_STOP_KEY in child:      # a continuation (a clock-stop one since BATCH 105, any since BATCH 111: the six BATCH 111 continuations restart thetaNetRef sources) names it EQUAL to its source's: continuation_refusal holds that
         return
     cid = child["child_id"]
     if child["series"] not in Y_WIDE_SERIES:
@@ -2667,7 +2667,11 @@ CONTINUATION_KIND = "continuation"
 # writes, then stops), so its last write is at the stop, not at a scheduled time, and its horizon was never reached: the child finishes the SOURCE'S OWN horizon (end_time_s EQUAL to the source's), carries the source's movie set (movie_extra_fields EQUAL), and is
 # priced from the stop write (price_basis.start_time_s). restart_driver.py accepts the stop write only on the source log's own evidence (the stopAtClockTime line, then the one step it wrote) and refuses it otherwise (exit 4).
 CLOCK_STOP_KEY = "restart_source_clock_stop"
-CONTINUATION_FREE = {"child_id", "role", "expectation", "end_time_s", "write_interval_s", "write_schedule", "wall_budget_h", RESTART_KIND_KEY, "restart_source_child", CLOCK_STOP_KEY}
+# BATCH 111 (design 2026-12-10 DESIGN sections 1-2, docket research/investigations/20261210-1008-he-three-outcomes/): the free keys of a continuation grow by four, each read: price_basis (a continuation prices its output from the write it restarts, price_basis.start_time_s, as the
+# clock-stop continuation does; without start_time_s it is priced from t = 0 as before), child_cap_gib (the output cap of a run that extends its source by up to 3.5 times), n_phase_corrector_count (OI-181: the declared pass count, below) and restart_chain (item 2, below).
+CHAIN_KEY = "restart_chain"
+PRE_S47_SOURCES = ("W86_TK44", "W86_M22", "W86_CAX", "W86_BM", "W86_BM21")      # the sources whose returned runs hold nPhaseCorrectors 2 (builds 31a7c662, cc191c2c, cc191c2c, e8ed9d27, e8ed9d27: all before S47, release 5c9cb17e, which writes 1; research/investigations/20261210-1008-he-three-outcomes/51-restart-and-cost.md section 1, OI-181)
+CONTINUATION_FREE = {"child_id", "role", "expectation", "end_time_s", "write_interval_s", "write_schedule", "wall_budget_h", RESTART_KIND_KEY, "restart_source_child", CLOCK_STOP_KEY, "price_basis", "child_cap_gib", S47_PASSES_KEY, CHAIN_KEY}      # "child_cap_gib" = WIDE_CHILD_CAP_KEY (defined below)
 
 
 def continuation_refusal(child: dict, series: dict, by_id: dict) -> None:
@@ -2681,8 +2685,17 @@ def continuation_refusal(child: dict, series: dict, by_id: dict) -> None:
     src = by_id.get(src_id) if isinstance(src_id, str) else None
     if src is None or src_id == cid or src.get("series") != child["series"] or child["series"] not in Y_WIDE_SERIES:
         raise ValueError(f"{cid}: restart_source_child {src_id!r} must be another child_id of the same wide series")
-    if any(k in src for k in (RESTART_KIND_KEY, "restart_source_child", "stop_after_step", "restart_from_child")):
-        raise ValueError(f"{cid}: its source {src_id} is itself a restart or a step-stopped child; a continuation restarts a production child's end write")
+    # BATCH 111 item 2 (R15): the source may itself be a continuation (W86_CAX, a continuation of W86_CA's clock stop), exactly one deep: the chain [root, source] is recorded in the child (restart_chain) and must be the one the controls hold.
+    src_is_cont = src.get(RESTART_KIND_KEY) == CONTINUATION_KIND
+    root = by_id.get(src.get("restart_source_child")) if src_is_cont else None
+    if any(k in src for k in ("stop_after_step", "restart_from_child")) or (not src_is_cont and any(k in src for k in (RESTART_KIND_KEY, "restart_source_child"))) \
+            or (src_is_cont and (root is None or root.get("series") != child["series"] or any(k in root for k in (RESTART_KIND_KEY, "restart_source_child", "stop_after_step", "restart_from_child")))):
+        raise ValueError(f"{cid}: its source {src_id} is itself a restart (other than a continuation of a production child) or a step-stopped child; a continuation restarts a production child's end write, or the end write of a continuation of one (a chain of two)")
+    chain = child.get(CHAIN_KEY, _MISSING)
+    if src_is_cont and chain != [src["restart_source_child"], src_id]:
+        raise ValueError(f"{cid}: its source {src_id} is a continuation of {src.get('restart_source_child')!r}: the child records the chain as {CHAIN_KEY} {[src.get('restart_source_child'), src_id]!r}; got {None if chain is _MISSING else chain!r}")
+    if not src_is_cont and chain is not _MISSING:
+        raise ValueError(f"{cid}: {CHAIN_KEY} is read only by a continuation of a continuation (BATCH 111, R15); its source {src_id} is a production child, so the key would be silently inert")
     se, sw, et = src.get("end_time_s"), src.get("write_interval_s", series.get("write_interval_s")), child.get("end_time_s")
     dtm = src.get("max_delta_t_s", series.get("max_delta_t_s"))
     k = math.floor(se / sw + 1e-9) if _is_number(se) and _is_number(sw) and sw > 0 else 0
@@ -2705,12 +2718,22 @@ def continuation_refusal(child: dict, series: dict, by_id: dict) -> None:
             raise ValueError(f"{cid}: price_basis.start_time_s {t0!r} must be a number inside (0, the source's end {se!r}): the time of the source's clock-stop write, which the output is priced from (restart_driver.py refuses any other chosen write)")
     elif not et > se:
         raise ValueError(f"{cid}: end_time_s {et!r} must be later than its source's {se!r} (nothing to run)")
+    else:
+        # BATCH 111: a plain continuation may name price_basis.start_time_s, the write it restarts (the source's last scheduled write, k x its write_interval_s), and is then priced from it (y_wide_price)
+        pb = child.get("price_basis")
+        t0 = pb.get("start_time_s") if isinstance(pb, dict) else None
+        if t0 is not None and (not _is_number(t0) or not math.isclose(float(t0), k * sw, rel_tol=1e-9, abs_tol=0.0)):
+            raise ValueError(f"{cid}: price_basis.start_time_s {t0!r} must be the source's last scheduled write {k * sw!r} (k = {k} x its write_interval_s {sw!r}): the write the continuation restarts and is priced from")
+    # BATCH 111 item 1 (OI-181): a continuation of a PRE-S47 source declares the pass count it runs (1; the source's returned dictionaries hold 2) as a stated difference, which restart_driver.py masks and ties to the written case
+    if S47_PASSES_KEY in child:
+        if child[S47_PASSES_KEY] != 1 or type(child[S47_PASSES_KEY]) is not int or src_id not in PRE_S47_SOURCES:
+            raise ValueError(f"{cid}: {S47_PASSES_KEY} {child[S47_PASSES_KEY]!r} on a continuation of {src_id}: it is read only as the integer 1 and only for a source whose returned run holds 2 passes ({', '.join(PRE_S47_SOURCES)}); a source of the S47 build or later has nothing to declare and the key would be silently inert")
     # S41 probe W86_TC (design 2026-11-28-S41-rest-probe-W86_TC.md sec. 2): a continuation may run TODAY's solver on its source's state, i.e. name solver_library in GATE_LIBRARIES while its source runs the live build.
     # The key picks the binary (child.env), not the physics: no dictionary reads it. Any other library, or a source that names one itself, stays under the equality rule below.
     lib = child.get("solver_library", _MISSING)
     if lib is not _MISSING and (lib not in GATE_LIBRARIES or "solver_library" in src):
         raise ValueError(f"{cid}: a continuation may name solver_library only in {list(GATE_LIBRARIES)} and only when its source {src_id} names none (today's solver on the source's state); got {lib!r}, source {src.get('solver_library', 'none')!r}")
-    free = CONTINUATION_FREE | ({"price_basis"} if clock is not _MISSING else set())      # the output of a continuation of a clock stop is priced from the stop (y_wide_price), not on the source's whole run
+    free = CONTINUATION_FREE      # price_basis is free for every continuation (BATCH 111): a clock stop and a start_time_s price from the restart write (y_wide_price)
     diff = sorted(k for k in set(child) | set(src) if k not in free and (k != "solver_library" or lib is _MISSING) and not k.startswith("_") and child.get(k, _MISSING) != src.get(k, _MISSING))
     if diff:
         raise ValueError(f"{cid}: differs from its source {src_id} in {diff}; a continuation carries the source's physics unchanged (free: {sorted(free - {'child_id'})}, solver_library as above, and underscore notes)")
@@ -3738,7 +3761,9 @@ WIDE_OUTPUT_BOUND_RATIO = 146.5 / 104.6
 # the cadence is kept and the cap is raised for that child alone); never above Y_MM_LT_CAP_GIB; the series cap (3.0, L3164) and the batch cap (8.0) are not touched.
 WIDE_CHILD_CAP_KEY = "child_cap_gib"
 # the lt child's ceiling per series: y_mm 4.0 (DECISIONS D3 of 2026-11-09); y_mca 4.4 (design 2026-11-12 Amendment 1.1: MCA_S29's 44 frames, 4.321 GiB on the write plan).
-Y_MM_LT_CAP_GIB = {"y_mm": 4.0, "y_mca": 4.5, "y_mcu": 4.45}    # y_mca 4.5 (S44, W86_FS: the 4.321 GiB write plan plus thetaNetRef in the 43 movie frames priced at 24 B a cell, 4.453 GiB; the 4.4 of design 2026-11-12 Amendment 1.1 is exceeded by 0.053); y_mcu: 4.45 (design 2026-11-12-case-y-mcu Amendment 2.1: MCU_S29's 44 frames price at 4.401 GiB on 142,860 cells, 0.001 over y_mca's 4.4)
+# BATCH 111 (docket research/investigations/20261210-1008-he-three-outcomes/, 56-build.md section 3): y_mca 8.0 = the launch cap OUTPUT_BUDGET_GB (y_wide_launch_refusal), up from 4.5: a run to 0.1694 s sim on R13's schedule (154 movie frames of 33.5 MB at the 24 B bound, 7 full writes) prices at 5-7 GiB; each BATCH 111 launch runs ONE child
+# so the launch cap still holds it. A child that names no child_cap_gib keeps the series' own cap, so no existing child moves.
+Y_MM_LT_CAP_GIB = {"y_mm": 4.0, "y_mca": 8.0, "y_mcu": 4.45}    # y_mca 4.5 (S44, W86_FS: the 4.321 GiB write plan plus thetaNetRef in the 43 movie frames priced at 24 B a cell, 4.453 GiB; the 4.4 of design 2026-11-12 Amendment 1.1 is exceeded by 0.053); y_mcu: 4.45 (design 2026-11-12-case-y-mcu Amendment 2.1: MCU_S29's 44 frames price at 4.401 GiB on 142,860 cells, 0.001 over y_mca's 4.4)
 WIDE_MOVIE_REQUIRED = ("q", "thetaC", "thetaH", "Vs", "U", "p", "clotDrag", "poroPerm", "Gfield")      # design section 6: the renderer's set (+ Gfield) and the scorer's
 WIDE_ZONE_FLUX_OBJECTS = ("outletFlux1", "outletFlux2")                                                  # surfaceFieldValue orientedSum(phi) on the plane faceZone of daughter 1 / 2
 # The 55 field files the solver writes (the B84/B85 full write); a write set naming anything else would be silently empty (writeObjects autoWrite writes only what the solver writes).
@@ -4107,7 +4132,7 @@ def y_wide_price(child: dict, series: dict, cells: int) -> dict:
     mv = y_wide_marks(win.get("movie", []), end_eff) - fulls
     bw = y_wide_marks(win.get("be", []), end_eff) - fulls
     copy_sets = 0
-    if CLOCK_STOP_KEY in child:
+    if CLOCK_STOP_KEY in child or (child.get(RESTART_KIND_KEY) == CONTINUATION_KIND and "start_time_s" in child["price_basis"]):
         # BATCH 105 (design sec. 4 item 7): a continuation of a clock stop writes only what lies after the stop write, plus that write copied into the case (it rides in the tarball: one full set); priced from t = 0 it was 2.5 GiB for about 0.6 GB
         t0 = float(child["price_basis"]["start_time_s"])
         later = lambda marks: {t for t in marks if t > t0 + 1e-9}
@@ -4143,7 +4168,7 @@ def y_wide_write_plan(child: dict, series: dict, cells: int) -> dict:
     """child.json `write_plan`: what the child writes if it survives, with the marks it is priced on (the same y_wide_price the output guard and the batch cap use)."""
     plan = y_wide_price(child, series, cells)
     plan["form"] = ("fixed_dt: the copied start write + " + ("the last purgeWrite per-step writes of a reading child" if is_fixed_dt_reader(child) else "one stop write of the warm-up") + " + constant/ + the log, on the measured sizes of the returned run it restarts from" if child.get(RESTART_KIND_KEY) == "fixed_dt"
-                    else "continuation of a clock stop: the writes after the stop write (price_basis.start_time_s), the stop write copied into the case, the clock-stop restart sets and the log" if CLOCK_STOP_KEY in child
+                    else "continuation of a clock stop or of an end write: the writes after the restart write (price_basis.start_time_s), that write copied into the case, the clock-stop restart sets and the log" if CLOCK_STOP_KEY in child or (child.get(RESTART_KIND_KEY) == CONTINUATION_KIND and "start_time_s" in child["price_basis"])
                     else "restart probe: restart_probe_steps steps from the source's write; the upper bound of marks inside steps x dtMax, plus the copied restart write" if "restart_source_child" in child
                     else "dry run: the stop's full write plus the marks reached within stop_after_step x dtMax" if "stop_after_step" in child
                     else "per-child schedule: main (full) writes + movie and be windows + restart sets + log, priced on the B85 S1 returned run")
@@ -4249,8 +4274,9 @@ def wide_schedule_refusal(child: dict, series: dict, stadium: bool) -> None:
     dry = "stop_after_step" in child
     wh = child.get("wall_budget_h")
     if dry:
-        if not _plain_int(child["stop_after_step"]) or child["stop_after_step"] < 1:
-            raise ValueError(f"{cid}: stop_after_step {child['stop_after_step']!r} must be an integer >= 1 (the dry-run child stops after that many steps)")
+        import step_stop_watcher as _ssw      # THE bound of a step stop (BATCH 111): the watcher refuses less, so the generator may not admit less (docket 20261207-0910 report 03: S48_AR at 1 never armed its stop)
+        if not _plain_int(child["stop_after_step"]) or child["stop_after_step"] < _ssw.MIN_STOP_AFTER_STEP:
+            raise ValueError(f"{cid}: stop_after_step {child['stop_after_step']!r} must be an integer >= {_ssw.MIN_STOP_AFTER_STEP} (the dry-run child stops after that many steps; scripts/step_stop_watcher.py MIN_STOP_AFTER_STEP: it refuses less and the stop is never armed)")
         wall_max = restart_probe_wall_max_h(child) if ("restart_source_child" in child or reader) else S25_RT1_WALL_BUDGET_MAX_H     # a restart probe's own cap (restart_probe_refusal holds the same number; its kind's when it names one)
         if isinstance(wh, bool) or not isinstance(wh, (int, float)) or not 0 < wh <= wall_max:
             raise ValueError(f"{cid}: a dry-run wide child needs wall_budget_h in (0, {wall_max}] h (the backstop; got {wh!r})")
@@ -4260,9 +4286,9 @@ def wide_schedule_refusal(child: dict, series: dict, stadium: bool) -> None:
         if isinstance(wh, bool) or not isinstance(wh, (int, float)) or not 0 < wh <= 11.0:
             raise ValueError(f"{cid}: a wide-series child needs wall_budget_h in (0, 11] h (the stopAtClockTime backstop inside one Colab session); got {wh!r}")
         pb = child.get("price_basis")
-        want_pb = sorted(WIDE_PRICE_KEYS + (("start_time_s",) if CLOCK_STOP_KEY in child else ()))      # start_time_s: a clock-stop continuation is priced from the stop write (y_wide_price)
+        want_pb = sorted(WIDE_PRICE_KEYS + (("start_time_s",) if CLOCK_STOP_KEY in child or (child.get(RESTART_KIND_KEY) == CONTINUATION_KIND and isinstance(pb, dict) and "start_time_s" in pb) else ()))      # start_time_s: a clock-stop continuation is priced from the stop write (y_wide_price)
         if not isinstance(pb, dict) or sorted(k for k in pb if not k.startswith("_")) != want_pb:
-            raise ValueError(f"{cid}: price_basis must hold exactly {want_pb} (the steps and the clock-stop restart sets the output is priced on{', and the stop write the continuation is priced from' if CLOCK_STOP_KEY in child else ''}); got {pb!r}")
+            raise ValueError(f"{cid}: price_basis must hold exactly {want_pb} (the steps and the clock-stop restart sets the output is priced on{', and the write the continuation is priced from' if "start_time_s" in want_pb else ''}); got {pb!r}")
         if not _plain_int(pb["steps_upper"]) or pb["steps_upper"] < 1 or not _plain_int(pb["clock_stop_sets"]) or pb["clock_stop_sets"] < 0:
             raise ValueError(f"{cid}: price_basis.steps_upper must be an integer >= 1 and clock_stop_sets an integer >= 0 (got {pb!r})")
     et = child.get("end_time_s")
@@ -4667,13 +4693,56 @@ Y_MM_STEADY_KEYS = ("series", "child_id", "mm_role", "steady", "role", "expectat
 Y_MM_MATERIAL_MAP = (("k0p_m2", "k_sim_m2"), ("time_scale", "time_ratio"))     # Gc_j_m2 is compared with the CHILD's own derivation (y_mm_child_gc)
 # the keys by which an lt child may differ from its gate besides the free keys of y_mm_pairs_refusal (S33 case design 4.1): the two rupture stretches and the toughness (physical, and its case-unit derivation);
 # the flat-fork tip-tear series (design 2026-11-19-case-fork-tip-tear section 3) adds the stiffness: G0_phys_pa and the LT coefficients it derives (skeleton_law_coeffs: y_mm_child_refusal pins every one of the five numbers)
-Y_MM_LT_CLOT_KEYS = frozenset({"network_critical_stretch", "network_damage_onset_stretch", "Gc_phys_j_m2", "Gc_j_m2", "G0_phys_pa", "skeleton_law_coeffs", "k_phys_m2", "k0p_m2"})
+Y_MM_LT_CLOT_KEYS = frozenset({"network_critical_stretch", "network_damage_onset_stretch", "Gc_phys_j_m2", "Gc_j_m2", "G0_phys_pa", "skeleton_law_coeffs", "k_phys_m2", "k0p_m2", "drive_override"})
+# BATCH 111 item 3 (docket research/investigations/20261210-1008-he-three-outcomes/, DESIGN sections 1-2; 56-build.md section 1): the drive of N1, N2 and N3 differs from the series' (P* 7.91 kPa behind R*A 2.247e4 Pa s/m): a child names `drive_override`
+# {P_star_phys_pa, RA_phys_pa_s_per_m} and it is admitted ONLY as one of these rows, by value (a row is the drive and the stiffness it was set against), with R*A re-derived so that the OPEN-VESSEL OPERATING POINT of the seed is R13's: the seed
+# (MCA_GATE's last write, run 20261112-121136) holds an inlet flow Q = SEED_OPEN_FLOW_RATIO x the recipe's Q0 (y_mm_units.SEED_OPEN_FLOW_RATIO), where R13's reservoir drop P* - R*A v is D_op; a child with another P* and R*A = (P* - D_op)/(v SEED_OPEN_FLOW_RATIO)
+# has the same inlet pressure at the seed's state and the same open-fork flow as R13 (the recipe's own R*A = (P* - 181 Pa)/0.344 would shift the open flow by about +1 %: 56-build.md section 1). Each row: (P*, R*A, the 75 % target of the stiffness it is set against, why).
+DRIVE_KEY = "drive_override"
+Y_DRIVE_ROWS = (
+    (2533.4, 6912.3, 2070.0, "N1, R13's twin: P* = 11690 Pa x 7910 / 36500 (drive / G0 = R13's 0.21671), R*A seed-anchored"),
+    (2759.8, 7567.3, 2070.0, "N2 and N3: P* = (56.7 - 2 x 18.0) mmHg x 0.133322 = 2.7598 kPa (Sorimachi 2011 Table 1, the good-outcome group mean - 2 SD, source 162 p.44), R*A seed-anchored"),
+)
 
 
 def y_mm_derived(series: dict) -> dict:
     """Every derived number of the series (units map, P, R, material in simulation units) from its `y_mm` block: scripts/y_gate/y_mm_units.derive. Pure arithmetic."""
     import y_mm_units
     return y_mm_units.derive(series["y_mm"])
+
+
+def y_mm_drive_refusal(child: dict, series: dict) -> None:
+    """The drive_override of a clot child (BATCH 111): exactly P_star_phys_pa and RA_phys_pa_s_per_m, finite numbers, equal (1e-9) to a row of Y_DRIVE_ROWS; R*A equal (5e-5) to y_mm_units.seed_anchored_ra(P*) (so a row whose R*A was not
+    derived is refused); the child's G0_phys_pa is the fitted G0 of the row's 75 % target at the child's own onset stretch, onset width and tear stretch (y_mm_units.modulus_from_75pct: the row the P* was set against); a cold lt child of the
+    series (no restart kind: a restart's dictionaries are its source's)."""
+    cid = child["child_id"]
+    if DRIVE_KEY not in child:
+        return
+    if child.get("mm_role") != "lt" or RESTART_KIND_KEY in child or child["series"] not in Y_MM_SERIES:
+        raise ValueError(f"{cid}: {DRIVE_KEY} is read only by a cold clot (lt) child of {', '.join(Y_MM_SERIES)}; here it would be silently inert or would change a restart's physics")
+    dv = child[DRIVE_KEY]
+    if not isinstance(dv, dict) or sorted(k for k in dv if not k.startswith("_")) != ["P_star_phys_pa", "RA_phys_pa_s_per_m"] or not all(_is_number(dv[k]) and math.isfinite(dv[k]) and dv[k] > 0 for k in ("P_star_phys_pa", "RA_phys_pa_s_per_m")):
+        raise ValueError(f"{cid}: {DRIVE_KEY} {dv!r} must hold exactly P_star_phys_pa and RA_phys_pa_s_per_m, positive finite numbers")
+    import y_mm_units
+    row = next((r for r in Y_DRIVE_ROWS if math.isclose(dv["P_star_phys_pa"], r[0], rel_tol=1e-9) and math.isclose(dv["RA_phys_pa_s_per_m"], r[1], rel_tol=1e-9)), None)
+    if row is None:
+        raise ValueError(f"{cid}: {DRIVE_KEY} (P* {dv['P_star_phys_pa']!r} Pa, R*A {dv['RA_phys_pa_s_per_m']!r} Pa s/m) is not one of the admitted drives {[(r[0], r[1]) for r in Y_DRIVE_ROWS]}; a drive is admitted by name, never interpolated")
+    ra = y_mm_units.seed_anchored_ra(dv["P_star_phys_pa"], series["y_mm"])
+    if not math.isclose(dv["RA_phys_pa_s_per_m"], ra, rel_tol=5e-5):
+        raise ValueError(f"{cid}: {DRIVE_KEY} R*A {dv['RA_phys_pa_s_per_m']!r} Pa s/m is not the seed-anchored value {ra!r} for P* {dv['P_star_phys_pa']!r}: the open-fork flow would differ from R13's")
+    want_g0 = y_mm_units.modulus_from_75pct(row[2] * 1e3, child.get("network_damage_onset_stretch"), child.get("network_damage_stretch_scale"), child.get("network_critical_stretch"))
+    if not _is_number(child.get("G0_phys_pa")) or not math.isclose(child["G0_phys_pa"], want_g0, rel_tol=1e-12):
+        raise ValueError(f"{cid}: {DRIVE_KEY} P* {dv['P_star_phys_pa']!r} is set against the stiffness of the {row[2]} kPa row (G0 {want_g0!r} Pa at its onset stretch, width and tear stretch); the child's G0_phys_pa is {child.get('G0_phys_pa')!r}")
+
+
+def y_mm_child_drive(child: dict, series: dict, d: dict) -> dict:
+    """`d` (y_mm_derived) with the child's own P and R when it names a drive_override (y_mm_units.drive_from_pair: the same unit map, P* and R*A given); `d` itself otherwise (every existing child)."""
+    if DRIVE_KEY not in child:
+        return d
+    import y_mm_units
+    u = series["y_mm"]["units"]
+    um = {k: d[k] for k in ("length_ratio", "velocity_ratio", "time_ratio", "stress_ratio")}
+    return dict(d, **y_mm_units.drive_from_pair(um, child[DRIVE_KEY]["P_star_phys_pa"], child[DRIVE_KEY]["RA_phys_pa_s_per_m"], u["rho_sim_kg_m3"], u["D0_sim_m"], u["depth_sim_m"]))
 
 
 def y_mm_child_gc(child: dict, series: dict, d: dict) -> float:
@@ -4904,6 +4973,9 @@ def y_mm_child_refusal(child: dict, series: dict) -> None:
         raise ValueError(f"{cid}: the gate is clot-free: clot_override must be {{\"shape\": \"none\"}} (got {child.get('clot_override')!r})")
     if role == "lt":
         y_mm_lt_clot_refusal(child, series)
+        y_mm_drive_refusal(child, series)
+    elif DRIVE_KEY in child:
+        raise ValueError(f"{cid}: {DRIVE_KEY} is read only for an lt child; the {role} child has the series' drive and the key would be silently inert")
     elif Y_MM_LT_CLOT_LENGTH_KEY in child:
         raise ValueError(f"{cid}: {Y_MM_LT_CLOT_LENGTH_KEY} is read only for an lt child; the gate is clot-free and the key would be silently inert")
     d = y_mm_derived(series)
@@ -6135,7 +6207,7 @@ def main() -> int:
             (case / "system" / "blockMeshDict").write_text(mural_gen.planar_mesh(g))
         mm_fan = None                            # Y_MM: (P, R) of the resistive inlet, derived from the series block (y_mm_units); None for every other series
         if child["series"] in Y_MM_SERIES:
-            _dm = y_mm_derived(series)
+            _dm = y_mm_child_drive(child, series, y_mm_derived(series))      # BATCH 111: a child that names a drive_override has its own P and R (y_mm_drive_refusal admitted it)
             mm_fan = (_dm["P_m2_s2"], _dm["R_fan"])
         _configure_fields = mural_gen.configure_fields if ext is None else y_gate_configure_fields
         _configure_fields(case, u_mean, {
@@ -7755,7 +7827,7 @@ def main() -> int:
                 json.dumps(_sd, indent=1) + "\n")
             spec["seed_theta_peak"] = _sd
         # S25 B76-RT: what Allrun, restart_driver.py and step_stop_watcher.py read from child.json (only a child that names them).
-        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY, CLOCK_STOP_KEY) + PROBE_ARM_ONLY_KEYS + (S46_PROBE_KEY, S46_ARM_KEY, S47_ARM_KEY, S47_PASSES_KEY, S47_DUMP_KEY, S48_ARM_KEY, TEAR_MEASURE_KEY) + ("movie_extra_fields",):       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
+        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY, CLOCK_STOP_KEY) + PROBE_ARM_ONLY_KEYS + (S46_PROBE_KEY, S46_ARM_KEY, S47_ARM_KEY, S47_PASSES_KEY, S47_DUMP_KEY, S48_ARM_KEY, TEAR_MEASURE_KEY, CHAIN_KEY, DRIVE_KEY) + ("movie_extra_fields",):       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
             if _k in child:
                 spec[_k] = child[_k]
         if child.get(RESTART_KIND_KEY) == PROBE_ARM_KIND and child.get("tau_v_s") != spec_by_id[child["restart_source_child"]].get("tau_v_s"):
@@ -7783,7 +7855,7 @@ def main() -> int:
                                 "outlet_planes": [dict(pl, flux_object=pl["flux_object"], n_faces_replica=n["n_faces"]) for pl, n in zip(y_wide_planes(ext), y_wide_plane_counts(ext))]}
         if mm_fan:      # Y_MM: the role, the seed and the drive as written (child.json `mm`); NO per-child inlet pressure exists for a fanPressure child (RT08 #2)
             spec["mm_role"], spec[Y_MM_SEED_KEY] = child["mm_role"], child[Y_MM_SEED_KEY]
-            spec["mm"] = y_mm_child_json(series, y_mm_derived(series), child["mm_role"], child[Y_MM_SEED_KEY])
+            spec["mm"] = y_mm_child_json(series, y_mm_child_drive(child, series, y_mm_derived(series)), child["mm_role"], child[Y_MM_SEED_KEY])
         dictionary_key_refusal(case / "constant" / "phaseClotProperties")
         if child.get("solver_library") in SOLVER_LIBRARIES:
             # S22 section 7 arm A0 / S23 section 7 arm (1'): Allrun sources this before foamRun.

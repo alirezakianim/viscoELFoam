@@ -154,6 +154,13 @@ def synthesise_child(case: Path, spec: dict, *args, **kwargs) -> None:
     if stop is None:
         return
     stop = stop["leg2"] if isinstance(stop, dict) and (case / "restart.json").is_file() else stop["leg1"] if isinstance(stop, dict) else stop
+    # BATCH 111: what the REAL watcher does with this child.json (its own stop_step_of: a stop below MIN_STOP_AFTER_STEP is refused before any `start` line, as run 20261207-121742 showed), not a fixture that says it touched step 0
+    import step_stop_watcher as _ssw
+    try:
+        _ssw.stop_step_of(case)
+    except SystemExit as _refusal:
+        (case / "log.stepWatcher").write_text(f"{_refusal.code}\n")
+        return
     text = f"step_stop_watcher: start case=runs/{spec.get('child_id')} stop_after_step={stop} deadline=3600 s (stopTime 3000 from system/controlDict + margin 600 s)\n"
     if not kwargs.get("short"):
         text += f"step_stop_watcher: touched stopAfterStep at PHASE_CLOT_DT step={int(stop) - 1}\n"
@@ -431,34 +438,27 @@ def s23_generator_negatives(only: str | None = None) -> None:
     series_generator_negatives(S23_REFUSALS, "S23", only)
 
 
-def s48_tear_total_refusals(only: str | None = None) -> None:
-    """S46 stage 2 (design 2026-12-06-S46-stage2-fibre-network-production.md 4.3, decision D6): every refusal of the `tear_stretch_measure` key, each seen on its own child (a mutated copy of the live controls, the generator run on that child) and refused with its own words:
-    an unknown word, `total` missing on AT and on G4S and G4P, `total` present on A' (AP) and on a today's-law arm (B1: the solver's own refusal, repeated here) and on G4C, and `total` on an older release's library. The pristine AT and G4S must generate (a negative that always
-    fails proves nothing). Run alone:  python3 -B -c "import dry_run; dry_run.s48_tear_total_refusals('missing')". The whole set of cards, the be write times of rule 4.10 and the restarts are scripts/check_s48_arm_children.py's (the build runs it)."""
-    sc = _Scratch("s48tear")
+def tear_measure_refusals(only: str | None = None) -> None:
+    """The `tear_stretch_measure` refusals an ACTIVE child still reaches (BATCH 111 retire tail, docket 20261210-1008 D7): an unknown word and `total` under today's law, each seen on its own child (W86_BM, an active
+    today's-law child: a mutated copy of the live controls, the generator run on that child) and refused with its own words. The pristine W86_BM must generate with no `tearStretchMeasure` line (a negative that always fails proves
+    nothing). The fibreNetwork-only rows (`total` missing on / present on the S48 arms and Gate 4 children, the older release's library) retired with those children: no active child reaches them. Run alone:
+    python3 -B -c "import dry_run; dry_run.tear_measure_refusals('unknown')"."""
+    sc = _Scratch("tearm")
     try:
-        key = "tear_stretch_measure"
-        gate = "a cold-start child of skeleton_law fibreNetwork is the Gate 4 card (design 10.2)"
+        lts = [c["child_id"] for c in controls_children() if c["series"] == "y_mca" and c.get("mm_role") == "lt"]
+        cid, clot = "W86_BM", (role_child("y_mca", mm_role="gate"),) + tuple(lts)      # the gate and every clot child carry the key: a clot child that differs from its gate in a physics key is refused first
         rows = (
-            ("an unknown word on AT", lambda c: _child(c, "S48_AT").__setitem__(key, "Total"), ["S48_AT"], "must be one of isochoric, total"),
-            ("total missing on AT", lambda c: _child(c, "S48_AT").pop(key), ["S48_AT"], "is carried by arm AT alone"),
-            ("total missing on G4S", lambda c: _child(c, "S48_G4S").pop(key), ["S48_G4S"], gate),
-            ("total missing on G4P", lambda c: _child(c, "S48_G4P").pop(key), ["S48_G4P"], gate),
-            ("an unknown word on G4S", lambda c: _child(c, "S48_G4S").__setitem__(key, "both"), ["S48_G4S"], gate),
-            ("total present on A' (AP)", lambda c: _child(c, "S48_AP").__setitem__(key, "total"), ["S48_AP"], "is carried by arm AT alone"),
-            ("total under today's law (B1)", lambda c: _child(c, "S48_B1").__setitem__(key, "total"), ["S48_B1"], "tearStretchMeasure total requires skeletonLaw fibreNetwork"),
-            ("total on G4C (today's-law control)", lambda c: _child(c, "S48_G4C").__setitem__(key, "total"), ["S48_G4C"], "differs from its gate"),
-            ("total on an older release's library (AT, solver_library s47)", lambda c: _child(c, "S48_AT").__setitem__("solver_library", "s47"), ["S48_AT"], "that release predates the key"),
+            ("an unknown word on the gate and the clot children", _edit_children(clot, tear_stretch_measure="Total"), "must be one of isochoric, total"),
+            ("total under today's law (the gate and the clot children)", _edit_children(clot, tear_stretch_measure="total"), "tearStretchMeasure total requires skeletonLaw fibreNetwork"),
         )
-        for label, mutate, filt, want in rows:
+        for label, mutate, want in rows:
             if only is None or only in label:
-                sc.refuse(label, mutate, filt, want, "s48 tear")
+                sc.refuse(label, mutate, None, want, "tear measure")
         assert sc.refused > 0, f"no row matches {only!r}"
-        for cid in ("S48_AT", "S48_G4S"):
-            runs = sc.generate([cid])
-            text = (runs / cid / "constant" / "phaseClotProperties").read_text()
-            assert re.search(r"(?m)^tearStretchMeasure\s+total;", text), f"{cid}: the pristine child's phaseClotProperties carries no `tearStretchMeasure total;`"
-        print(f"   {sc.refused} tear_stretch_measure refusals seen on their own child; the pristine AT and G4S generate with `tearStretchMeasure total;`")
+        runs = sc.generate([cid])
+        text = (runs / cid / "constant" / "phaseClotProperties").read_text()
+        assert not re.search(r"(?m)^\s*tearStretchMeasure\b", text), f"{cid}: the pristine child's phaseClotProperties carries a tearStretchMeasure line"
+        print(f"   {sc.refused} tear_stretch_measure refusals seen on their own child; the pristine {cid} generates with no `tearStretchMeasure` line")
     finally:
         sc.close()
 
@@ -1258,7 +1258,7 @@ def _s34tt_patched_section() -> None:
     rc, built, last = _s33_generate([D], patch_generator=[series_g, s25_rb, y_rb], inspect=keep)
     assert rc == 0 and built == [D] and re.search(r"(?m)^G 24\.958481611681997;", written["props"]) and "G 31.09" not in written["props"], (rc, last[:300])
     print("   s34tt patched: can fail: with both read-backs removed the same writer ACCEPTS and the written phaseClotProperties holds G 24.958481611681997 (the defect the two layers catch)")
-    keys = 'Y_MM_LT_CLOT_KEYS = frozenset({"network_critical_stretch", "network_damage_onset_stretch", "Gc_phys_j_m2", "Gc_j_m2", "G0_phys_pa", "skeleton_law_coeffs", "k_phys_m2", "k0p_m2"})'
+    keys = 'Y_MM_LT_CLOT_KEYS = frozenset({"network_critical_stretch", "network_damage_onset_stretch", "Gc_phys_j_m2", "Gc_j_m2", "G0_phys_pa", "skeleton_law_coeffs", "k_phys_m2", "k0p_m2", "drive_override"})'
     for label, new, frag in (
             ("skeleton_law_coeffs out of the exempt keys", keys.replace(', "skeleton_law_coeffs"', ""), f"{D} differs from its gate {gate} in ['skeleton_law_coeffs']"),
             ("G0_phys_pa out of the exempt keys", keys.replace(', "G0_phys_pa"', ""), f"{D} differs from its gate {gate} in ['G0_phys_pa']"),
@@ -2666,6 +2666,43 @@ def r5_pin_defects(generator_text: str) -> list:
     return defects
 
 
+def b111_admission_refusals(only: str | None = None) -> None:
+    """BATCH 111 admissions (docket 20261210-1008-he-three-outcomes, build report 56 section 9): each refusal seen on its own child (a mutated copy of the live controls, the generator run on that child) with its own words, and each child pristine
+    first (a negative that always fails proves nothing). Guards: the pass count a continuation declares (`n_phase_corrector_count`: the integer 1, only for a pre-S47 source), the chain of a continuation of a continuation (`restart_chain`), the
+    drive of a clot child (`drive_override`: a named row only; read only by a cold clot child; its G0 the fit of the row's target at the child's own tear stretch) and the clot length pin (N4: length_D0 x D0). Run alone:
+    python3 -B -c "import dry_run; dry_run.b111_admission_refusals('P3')"  (a row's tag is the start of its label)."""
+    def edit(cid, **kw):
+        return lambda c: _child(c, cid).update(kw)
+
+    def drive(cid, **kw):
+        return lambda c: _child(c, cid)["drive_override"].update(kw)
+    n1_ra = 6912.3
+    rows = (
+        ("P1 pass count 2 on W86_TK44_E (a pre-S47 source declares 1)", "W86_TK44_E", edit("W86_TK44_E", n_phase_corrector_count=2), "read only as the integer 1"),
+        ("P2 pass count 1 on S5_2_E (a post-S47 source has nothing to declare)", "S5_2_E", edit("S5_2_E", n_phase_corrector_count=1), "silently inert"),
+        ("C1 the wrong chain on W86_CAX_E (the source before the root)", "W86_CAX_E", edit("W86_CAX_E", restart_chain=["W86_CAX", "W86_CA"]), "records the chain as"),
+        ("C2 a chain on a continuation of a production child (W86_TK44_E)", "W86_TK44_E", edit("W86_TK44_E", restart_chain=["W86_CA", "W86_TK44"]), "silently inert"),
+        ("D1 drive P* 2600 Pa (no admitted row)", "W86_N1", drive("W86_N1", P_star_phys_pa=2600.0), "not one of the admitted drives"),
+        ("D2 drive R*A 7000 with N1's P* (not the row's R*A)", "W86_N1", drive("W86_N1", RA_phys_pa_s_per_m=7000.0), "not one of the admitted drives"),
+        ("D3 N2's drive P* with N1's R*A (a mixed pair)", "W86_N2", edit("W86_N2", drive_override={"P_star_phys_pa": 2759.8, "RA_phys_pa_s_per_m": n1_ra}), "not one of the admitted drives"),
+        ("D4 G0 11100 Pa on N1 against the 2070 kPa row's fit", "W86_N1", edit("W86_N1", G0_phys_pa=11100.0), "is set against the stiffness"),
+        ("D5 N3 tear stretch 1.79 (the row's G0 is fitted at 1.80)", "W86_N3", edit("W86_N3", network_critical_stretch=1.79), "is below the row's checked minimum"),
+        ("D6 a drive on a restart child (W86_TK44_E)", "W86_TK44_E", edit("W86_TK44_E", drive_override={"P_star_phys_pa": 2533.4, "RA_phys_pa_s_per_m": n1_ra}), "read only by a cold clot"),
+        ("L1 N4 clot length 5.5 mm against length_D0 1.72 (5.16 mm)", "W86_N4", edit("W86_N4", clot_length_phys_m=0.0055), "clot_override.length_D0"),
+    )
+    sc = _Scratch("b111adm")
+    try:
+        want_rows = [r for r in rows if only is None or only in r[0]]
+        assert want_rows, f"no row matches {only!r}"
+        for cid in sorted({r[1] for r in want_rows}):
+            sc.generate([cid])
+        for label, cid, mutate, want in want_rows:
+            sc.refuse(label, mutate, [cid], want, "b111")
+        print(f"   {sc.refused} BATCH 111 admission refusals seen on their own child; each of their children generates pristine")
+    finally:
+        sc.close()
+
+
 def r5_pin_checks() -> None:
     gtext = (Path(__file__).resolve().parent / "create_cases.py").read_text()
     assert r5_pin_defects(gtext) == [], r5_pin_defects(gtext)
@@ -2939,9 +2976,10 @@ def main() -> int:
     run_direct("s19_generator_refuses_bad_keys_on_the_active_series", s19_generator_negatives)
     run_direct("s22_generator_refuses_bad_solver_keys", s22_generator_negatives)
     run_direct("s23_generator_refuses_bad_tear_ratio", s23_generator_negatives)
-    run_direct("s48_tear_stretch_measure_total_refusals", s48_tear_total_refusals)      # S47 arm children (BATCH 108) retired; the S48 cards, rule 4.10 and the restarts are scripts/check_s48_arm_children.py
+    run_direct("tear_stretch_measure_refusals_on_todays_law_child", tear_measure_refusals)      # the S48 arm children (BATCH 109/110) retired: their fibreNetwork-only rows went with them (docket 20261210-1008 D7)
     run_direct("clot_override_refusals_and_the_three_gate_children", clot_override_checks)
     run_direct("ymca_series_refusals_restart_source_rule_and_stray_arm_keys", ymca_series_refusal_checks)
+    run_direct("b111_admissions_pass_count_chain_drive_clot_length", b111_admission_refusals)
     run_direct("r5_interval_pin_map_is_empty_and_closed", r5_pin_checks)
     run_direct("s251_restart_phiskel_refusal_and_old_time_primes", s251_checks)
     run_direct("s261_scorer_self_test_kept", s261_checks)

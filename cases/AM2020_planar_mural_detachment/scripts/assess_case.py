@@ -1333,13 +1333,18 @@ TABLED_LAWS = ("valanisLandelTrilinear", "fibreNetwork")
 S46_RESIDUAL_TOL = 1e-4   # the solver refuses the t* table above it (s46FibreRule); the printed residual must be at or below it
 
 
-def s46_check(text: str, d: dict) -> str | None:
+# BATCH 111 (carried over from docket 20261207-0910-b109-b110-first-return report 01 section 4: S48_A0 on release 34e5121e failed G-S46 for a PHASE_CLOT_S46_COST line that binary cannot print): the REFERENCE releases (create_cases.SOLVER_LIBRARIES) built
+# before the cost line existed (release 42405285, S46 stage 2). A child pinned to one of them need not print it; if it prints any, every line is still held to the rule. Read from child.json solver_library in s34_report, so a live-build child is not exempt.
+S46_COST_ABSENT_LIBRARIES = ("s45", "s46", "s47")
+
+
+def s46_check(text: str, d: dict, cost_exempt: bool = False) -> str | None:
     """G-S46 (design 2026-12-04-S46 rev. 3 section 9 G9): PHASE_CLOT_S46_CONFIG prints under fibreNetwork only, once per PHASE_CLOT_S25_CONFIG (one per
     construction), with skeletonLaw=fibreNetwork, rule=S20, directions=1200, pole=1, form=kirchhoffOneWeight, tangentSlack=lBelow1 (rev. 4 K1, K7, K8), validationResidual <= S46_RESIDUAL_TOL and kappa = the dictionary's
     skeletonLawCoeffs kappa (%.17g, rel. 1e-12). Under every other law: no such line (Gate 2b: an existing child prints nothing new). None = pass."""
     lines = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S46_CONFIG (.*)$", text, re.M)]
     if d["law"] != "fibreNetwork":
-        return (f"{len(lines)} PHASE_CLOT_S46_CONFIG line(s) under skeletonLaw {d['law']} (printed under fibreNetwork only)" if lines else None) or s46_step_check(text, d) or s46_total_check(text, d, lines)
+        return (f"{len(lines)} PHASE_CLOT_S46_CONFIG line(s) under skeletonLaw {d['law']} (printed under fibreNetwork only)" if lines else None) or s46_step_check(text, d, cost_exempt) or s46_total_check(text, d, lines)
     n25 = len(re.findall(r"^PHASE_CLOT_S25_CONFIG ", text, re.M))
     if not lines or len(lines) != max(n25, 1):
         return f"{len(lines)} PHASE_CLOT_S46_CONFIG line(s) for {n25} PHASE_CLOT_S25_CONFIG line(s) under fibreNetwork (one each)"
@@ -1356,20 +1361,20 @@ def s46_check(text: str, d: dict) -> str | None:
             return f"PHASE_CLOT_S46_CONFIG validationResidual={res!r} > {S46_RESIDUAL_TOL}"
         if kd is None or not abs(kap - kd) <= 1e-12 * abs(kd):
             return f"PHASE_CLOT_S46_CONFIG kappa={kap!r}, the dictionary's skeletonLawCoeffs kappa is {kd!r}"
-    return s46_step_check(text, d) or s46_total_check(text, d, lines)
+    return s46_step_check(text, d, cost_exempt) or s46_total_check(text, d, lines)
 
 
 S46_STEP_KEYS = ("memoHits", "memoMisses", "waveHits", "waveMisses", "lambdaNonPos", "negInPlane")
 
 
-def s46_step_check(text: str, d: dict) -> str | None:
+def s46_step_check(text: str, d: dict, cost_exempt: bool = False) -> str | None:
     """G-S46 step line (rev. 4 K6/K9, solver .C PHASE_CLOT_S46_STEP): printed under fibreNetwork only, once per PHASE_CLOT_COST (the same function, after it,
     no return between). Each line: the six keys as integers; the four memo counts >= 0 (this step's, then reset); waveHits + waveMisses <= memoHits + memoMisses
     (every wave-tangent call follows a cell response of the same cell, .C S26 site); lambdaNonPos, negInPlane >= -1 (-1 before the first bound). Their
     sizes are information. None = pass."""
     lines = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S46_STEP (.*)$", text, re.M)]
     if d["law"] != "fibreNetwork":
-        return (f"{len(lines)} PHASE_CLOT_S46_STEP line(s) under skeletonLaw {d['law']} (printed under fibreNetwork only)" if lines else None) or s46_cost_check(text, d, [])
+        return (f"{len(lines)} PHASE_CLOT_S46_STEP line(s) under skeletonLaw {d['law']} (printed under fibreNetwork only)" if lines else None) or s46_cost_check(text, d, [], cost_exempt)
     ncost = len(re.findall(r"^PHASE_CLOT_COST ", text, re.M))
     if len(lines) != ncost:
         return f"{len(lines)} PHASE_CLOT_S46_STEP line(s) for {ncost} PHASE_CLOT_COST line(s) under fibreNetwork (one each)"
@@ -1382,7 +1387,7 @@ def s46_step_check(text: str, d: dict) -> str | None:
             return f"PHASE_CLOT_S46_STEP time={ln.get('time')}: a negative count {v}"
         if v["waveHits"] + v["waveMisses"] > v["memoHits"] + v["memoMisses"]:
             return f"PHASE_CLOT_S46_STEP time={ln.get('time')}: {v['waveHits'] + v['waveMisses']} wave-tangent calls > {v['memoHits'] + v['memoMisses']} cell responses"
-    return s46_cost_check(text, d, lines)
+    return s46_cost_check(text, d, lines, cost_exempt)
 
 
 S46_COST_WINDOWS = ("prePredictor", "block", "predictor", "diagnostic", "other")
@@ -1390,13 +1395,15 @@ S46_COST_KEYS = ("cellMisses", "cellHits", "faceMisses", "faceHits", "faceDirect
                  "fieldCallsPf")
 
 
-def s46_cost_check(text: str, d: dict, steps: list) -> str | None:
+def s46_cost_check(text: str, d: dict, steps: list, cost_exempt: bool = False) -> str | None:
     """G-S46 cost line (design 2026-12-06-S46-stage2 rev. 1 section 4.2, solver .C PHASE_CLOT_S46_COST): printed under fibreNetwork only, once per
     PHASE_CLOT_S46_STEP (right after it, same time). Per window (S46_COST_WINDOWS) each key of S46_COST_KEYS an integer >= 0 (other = the step's rest:
     a negative value is an overlap of windows) and kernelTime finite; faceDirect = 0 in every window (C2: every patch face goes through the memo; G5);
     the windows close against the step line: sum of cell + face misses = memoMisses, of cell + face hits = memoHits, of waveExact = waveHits +
     waveMisses. steps: the parsed PHASE_CLOT_S46_STEP lines. None = pass."""
     lines = [dict(re.findall(r"(\w+)=(\S+)", m)) for m in re.findall(r"^PHASE_CLOT_S46_COST (.*)$", text, re.M)]
+    if cost_exempt and not lines:
+        return None      # a reference release that predates the line (S46_COST_ABSENT_LIBRARIES): no line is not a defect; a line it does print is checked below
     if d["law"] != "fibreNetwork":
         return f"{len(lines)} PHASE_CLOT_S46_COST line(s) under skeletonLaw {d['law']} (printed under fibreNetwork only)" if lines else None
     if len(lines) != len(steps):
@@ -2031,7 +2038,11 @@ def s34_report(text: str, case: Path) -> dict:
     hc_gated_why = why_hc if s36 else None
     why_lt = s42_lt_check(text, d)
     out["lt_tension"] = {"ok": why_lt is None, "why": why_lt}
-    why_s46 = s46_check(text, d)
+    try:
+        _lib = json.loads((case / "child.json").read_text()).get("solver_library")
+    except (OSError, ValueError, AttributeError):
+        _lib = None
+    why_s46 = s46_check(text, d, cost_exempt=_lib in S46_COST_ABSENT_LIBRARIES)
     out["s46"] = {"ok": why_s46 is None, "why": why_s46}
     why_s43, out["s43"] = s43_check(text, d, out["config"])
     out["s43"]["ok"], out["s43"]["why"] = why_s43 is None, why_s43
@@ -9672,6 +9683,11 @@ def step_watcher_defect(case: Path, spec: dict) -> str | None:
     the log is absent or empty ('empty is not absent': an empty file is the old build's silence), has no `start` line, or says GAVE UP (the deadline passed before the stop step was reached)."""
     if spec.get("stop_after_step") is None:
         return None
+    import step_stop_watcher as _ssw      # the ONE bound of a step stop (BATCH 111): a stop below it was never armed, whatever the log says
+    _s = spec["stop_after_step"]
+    for _v in ((_s["leg1"], _s["leg2"]) if isinstance(_s, dict) and set(_s) == {"leg1", "leg2"} else (_s,)):
+        if isinstance(_v, bool) or not isinstance(_v, int) or _v < _ssw.MIN_STOP_AFTER_STEP:
+            return f"watcher: child.json stop_after_step {_s!r} is below the watcher's minimum {_ssw.MIN_STOP_AFTER_STEP} (scripts/step_stop_watcher.py MIN_STOP_AFTER_STEP): the watcher refused it and the step stop was never armed"
     log = case / "log.stepWatcher"
     if not log.is_file():
         return "watcher: log.stepWatcher is absent: nothing shows that the step watcher ran for this stop_after_step child"

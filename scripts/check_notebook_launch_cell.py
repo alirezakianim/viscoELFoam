@@ -284,8 +284,13 @@ def self_test(repo: Path) -> int:
                 refused = lambda r: bool(r[2]) and "SEEDED COLD start" in r[2][0] and "ValueError" in r[2][0]
                 r = run_batch(ns, cell, SB, SL[:1], env, td, planted, **kw)[0]
                 expect(f"BATCH {SB} launch {SL[0]} with a cold-start input that breaks {name}: the cell STOPS with the SEEDED COLD start refusal", refused(r), str(r))
-                assert cell.count(drop) == 1, f"self-test: the cell no longer holds the cold-start clause {drop!r} once"
-                r = run_batch(ns, cell.replace(drop, keep), SB, SL[:1], env, td, planted, **kw)[0]
+                # the clause is read in the seeded batch's OWN branch: a later branch (the retired 109/110 text still in the cell) carries the same words
+                m_branch = re.search(rf"^    if batch (?:==|in) \(?[\d, ]*\b{SB}\b[\d, ]*\)?:$", cell, re.M)
+                assert m_branch, f"self-test: the cell has no `if batch == {SB}:` branch"
+                b_start = m_branch.start()
+                b_end = (lambda e: e.start() if e else len(cell))(re.compile(r"^    if batch ", re.M).search(cell, m_branch.end()))
+                assert cell[b_start:b_end].count(drop) == 1, f"self-test: BATCH {SB}'s branch no longer holds the cold-start clause {drop!r} once"
+                r = run_batch(ns, cell[:b_start] + cell[b_start:b_end].replace(drop, keep) + cell[b_end:], SB, SL[:1], env, td, planted, **kw)[0]
                 expect(f"a cell without {name} in that refusal ACCEPTS the same launch (the negative can fail)", not refused(r), str(r))
         assert cell_s.count(SEED_ASSEMBLY) == 1, "self-test: the cell no longer appends --seed-from as SEED_ASSEMBLY, once"
         r = run_batch(ns_s, cell_s.replace(SEED_ASSEMBLY, "[]"), SB, SL[:1], env, td, planted)[0]

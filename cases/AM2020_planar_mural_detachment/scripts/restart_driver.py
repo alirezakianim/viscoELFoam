@@ -363,6 +363,7 @@ PROBE_ARM_DECLARED = ("functions/movieSet0/objects", "networkViscosityTau", "tea
 PROBE_ARM_TEAR_VALUE = 0.5
 # a READING child of fixed_dt (a tarball restart of the warm-up's returned write, child.json write_every_step true) differs from the warm-up in its write schedule too: a full write every step, purgeWrite 10.
 KIND_READER_KEYS = {"fixed_dt": {"system/controlDict": ("writeControl", "writeInterval", "purgeWrite")}}
+RESUME_FILE = "resume_own_run.json"      # BATCH 111: written by extract_from_tarball into dest/<child> when a continuation's tarball holds the child's OWN run (a resume), read by restart()
 CONTINUATION_TIME_RTOL = 1e-9       # the chosen write's time against the source controlDict's endTime: the time name has timePrecision 10 digits, so a write at endTime reads back within 1e-10 relative
 LOWER_ONLY = ("step_halved",)      # (fixed_dt and adaptive_dt: no numeric ordering, the values are the case's own declaration)
 KIND_FREE_VALUE = "<declared-step-key>"
@@ -730,6 +731,11 @@ def mask_declared(rel: str, ta: str, tb: str, kind: str, reading: bool = False, 
     if kind == "continuation" and rel == "system/controlDict":
         ta, tb, more = _mask_write_windows(ta, tb)
         seen.update(more)
+    if kind == "continuation" and probe and "n_phase_corrector_count" in probe:
+        # BATCH 111 (OI-181): a continuation of a PRE-S47 source declares the pass count it runs (child.json n_phase_corrector_count, written by the generator only for the sources of create_cases.PRE_S47_SOURCES); _mask_s47_arm
+        # ties it to the case (`nPhaseCorrectors` must be that number: exit 3 otherwise) and masks it only where the source's differs. Nothing else of the s47_arm kind is read: the probe handed on holds this one key.
+        ta, tb, more = _mask_s47_arm(rel, ta, tb, {"n_phase_corrector_count": probe["n_phase_corrector_count"]})
+        seen.update(more)
     return ta, tb, seen
 
 
@@ -950,7 +956,7 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
             fixed_dt = _spec.get("fixed_delta_t_s")
             reading_child = _spec.get("write_every_step") is True
             declared_release = _spec.get(STATE_RELEASE_KEY)
-            probe = _spec if kind in ("probe_arm", "s46_arm", "s47_arm", "s48_arm") else None      # the declarations _mask_probe_arm ties the dictionary differences to
+            probe = _spec if kind in ("probe_arm", "s46_arm", "s47_arm", "s48_arm") or (kind == "continuation" and "n_phase_corrector_count" in _spec) else None      # the declarations _mask_probe_arm ties the dictionary differences to (a continuation: OI-181's pass count)
             clock_stop = _spec.get(CLOCK_STOP_KEY)
             start_time = (_spec.get("write_plan") or {}).get("start_time_s")
         except (OSError, ValueError, AttributeError) as error:
@@ -958,6 +964,11 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     # a fixed_dt READING child is told by child.json `write_every_step` (the generator refuses it on a warm-up and demands it on a reader), NOT by a sibling source: the sibling-reader role is deleted, every
     # fixed_dt child restarts from a tarball write named by restart_source_index (rev. 3, R3.5 row 10).
     reading = kind == "fixed_dt" and reading_child
+    # BATCH 111 (the S45 resume of a CONTINUATION, DESIGN section 4: a run's later sessions): a source that extract_from_tarball marked RESUME_FILE is the child's OWN earlier session (its tarball held runs/<child>, not the source child's run), not another run's
+    # end write. It is then a plain in-run restart: the kind and its masks are dropped, the dictionaries must be EQUAL, and the write is the newest full intact one (not the source's last scheduled write). A clock-stop continuation is excluded.
+    resume = kind == "continuation" and not clock_stop and src != case and want_index is None and (src / RESUME_FILE).is_file()
+    if resume:
+        kind, probe = None, None
     if kind == "continuation" and want_index is not None:
         raise RestartError(4, f"{spec_path} restart_kind continuation names restart_source_index {want_index!r}: a continuation restarts the source's END write, not an indexed probe write")
     if clock_stop is not None and (clock_stop is not True or kind != "continuation" or src == case):
@@ -1014,7 +1025,7 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
         if differing and not accept_differences:
             raise RestartError(3, f"the regenerated case differs from the session that wrote {chosen.name} in "
                                   f"{', '.join(differing)}; a restart under other dictionaries is another experiment")
-    record = {"chosen": chosen.name, "chosen_index": int(_read_uniform_time(chosen / "uniform" / "time")["index"]),
+    record = {"resume_of_continuation": resume, "chosen": chosen.name, "chosen_index": int(_read_uniform_time(chosen / "uniform" / "time")["index"]),
               "requested_index": index, "sibling": sibling, "source": str(src), "in_place": src == case,
               "end_time": end.group(1), "directories": verdicts, "applied": apply,
               "dictionaries_differ_and_were_accepted": differing if src != case and accept_differences else []}
@@ -1170,7 +1181,7 @@ def extract_from_tarball(tarball: Path, children: list[str], dest: Path, control
     reads names only). Members are written one at a time to explicit paths; no member may leave dest."""
     pat = re.compile(r"^[^/]+/runs/([^/]+)/(.+)$")
     source_of = restart_sources(children, controls)
-    seen: dict[str, dict[str, set]] = {src: {} for src in set(source_of.values())}
+    seen: dict[str, dict[str, set]] = {src: {} for src in set(source_of.values()) | set(source_of)}      # BATCH 111: the child itself too (a RESUMED continuation: below)
     with tarfile.open(tarball, "r:*") as tf:
         for m in tf:
             hit = pat.match(m.name)
@@ -1182,6 +1193,10 @@ def extract_from_tarball(tarball: Path, children: list[str], dest: Path, control
     full_src: dict[str, set] = {}
     for c, dirs in seen.items():
         full_src[c] = {d for d, have in dirs.items() if have == {"w", "uniform/time"} and _positive(d)}
+    # BATCH 111 (the S45 resume of a CONTINUATION): a continuation's later session restarts from its OWN earlier session, whose tarball (or backup state) holds runs/<child>, not runs/<restart_source_child>. Own run present and the source's absent = a resume; a
+    # first session's tarball is the source's run and holds no run of the continuation, so it is read as before.
+    source_of = {c: (c if source_of[c] != c and full_src.get(c) and not full_src.get(source_of[c]) else source_of[c]) for c in children}
+    resumed = [c for c in children if source_of[c] == c and restart_sources([c], controls)[c] != c]
     full = {c: full_src[source_of[c]] for c in children}
     missing = [f"{c}" + (f" (as {source_of[c]})" if source_of[c] != c else "") for c, s in full.items() if not s]
     if missing:
@@ -1232,6 +1247,8 @@ def extract_from_tarball(tarball: Path, children: list[str], dest: Path, control
                 else:
                     found, n = scan_release(fh)
             releases[hit.group(1)] = {"log": hit.group(2), "s34_marker": found, "markers": [m_.decode() for m_ in S34_LOG_MARKERS], "bytes_scanned": n}
+    for child in resumed:
+        (dest / child / RESUME_FILE).write_text(json.dumps({"resume_of": child, "tarball": str(tarball)}) + "\n")
     for child in children:
         if source_of[child] in releases:
             (dest / child / STATE_RELEASE_FILE).write_text(json.dumps(releases[source_of[child]], indent=1) + "\n")

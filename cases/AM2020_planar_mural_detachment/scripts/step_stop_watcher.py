@@ -52,6 +52,11 @@ class Tail:
         return [int(m.group(1)) for m in (RECORD.match(ln) for ln in lines) if m]
 
 
+# THE bound of a step stop, ONE constant (BATCH 111, carried over from docket 20261207-0910-b109-b110-first-return report 03 section 2): stopAtFile acts one step late and the first PHASE_CLOT_DT record is step 1, so a stop after step 1
+# cannot be armed. create_cases.py (wide_schedule_refusal), assess_case.py (step_watcher_defect) and dry_run.py (synthesise_child) read THIS name; they carry no number of their own.
+MIN_STOP_AFTER_STEP = 2
+
+
 def stop_step_of(case: Path) -> int:
     try:
         spec = json.loads((case / "child.json").read_text())
@@ -64,8 +69,8 @@ def stop_step_of(case: Path) -> int:
         if set(s) != {"leg1", "leg2"}:
             raise SystemExit(f"step_stop_watcher: stop_after_step {s!r} must be an integer or exactly {{leg1, leg2}}")
         s = s["leg2"] if (case / "restart.json").is_file() else s["leg1"]
-    if isinstance(s, bool) or not isinstance(s, int) or s < 2:
-        raise SystemExit(f"step_stop_watcher: stop_after_step {s!r} must be an integer >= 2")
+    if isinstance(s, bool) or not isinstance(s, int) or s < MIN_STOP_AFTER_STEP:
+        raise SystemExit(f"step_stop_watcher: stop_after_step {s!r} must be an integer >= {MIN_STOP_AFTER_STEP}")
     return s
 
 

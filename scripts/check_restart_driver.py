@@ -1626,6 +1626,78 @@ def stage_restart_s34(tmp: Path) -> None:
     print("  stage_restart (the session's start): a directory or a tarball whose log is pre-S34, or that carries no log, is refused for SYN_BASE (no kind); the fixed_dt warm-up SYN_FD is admitted from both, and its reader SYN_RD (declares restart_state_release s34) is admitted only from a state whose log carries the S34 markers")
 
 
+# BATCH 111 (docket 20261210-1008-he-three-outcomes DESIGN section 4): a CONTINUATION's later session is the S45 resume of its OWN earlier session. extract_from_tarball reads a tarball that holds runs/<child> (and not the source's run) as that resume and marks
+# the extracted directory RESUME_FILE; restart() then drops the kind and restarts from the newest full write under EQUAL dictionaries.
+RS_WRITE = "0.0300"      # a backup's write: not a multiple of the 0.0242 writeInterval, so the scheduled-write rule would refuse it
+
+
+def resume_cases(mod, tmp: Path) -> None:
+    ctl = cont_control("0.04845", "0.0242", CONT_CASE_WINDOWS)
+    child = {"child_id": "SYN_C", "restart_kind": "continuation"}
+
+    def pair(label, mark, want_code, want_text, src_control=None, write=RS_WRITE):
+        root = tmp / f"rs_{len(list(tmp.iterdir()))}"
+        root.mkdir()
+        case, src = make_case(root / "a", control=ctl), make_case(root / "b", control=src_control or ctl)
+        make_full(src, write, 7)
+        (case / "child.json").write_text(json.dumps(child))
+        if mark:
+            (src / mod.RESUME_FILE).write_text("{}\n")
+        (src / "log.phaseClotAxisymmetricFluid").write_text(cs_log())
+        return s34_expect(mod, f"resume of a continuation, {label}", want_code, want_text, case, src)
+
+    rec = pair("marked, equal dictionaries, an off-schedule write", True, None, "")
+    assert rec["chosen"] == RS_WRITE and rec["resume_of_continuation"] is True and "restart_kind" not in rec, rec
+    pair("NOT marked: the same off-schedule write is not the source's last scheduled write", False, 4, "not the source session's last scheduled write")
+    pair("marked, a dictionary differs (maxCo)", True, 3, "in system/controlDict", src_control=cont_control("0.04845", "0.0242", CONT_CASE_WINDOWS, top="maxCo 0.15;\n"))
+    pair("marked, the write is at the end (nothing to run)", True, 4, "not before endTime", write="0.04845")
+    root = tmp / "rs_extract"
+    root.mkdir()
+    for name, run in (("own", "CX"), ("source", "SRC")):
+        src = make_case(root / f"src_{name}", control=ctl)
+        make_full(src, RS_WRITE, 7)
+        (src / "log.phaseClotAxisymmetricFluid").write_text(cs_log())
+        shutil.copytree(src, root / name / "case-after-run-X" / "runs" / run)
+        tar = root / f"{name}.tar.gz"
+        with tarfile.open(tar, "w:gz") as tf:
+            tf.add(root / name / "case-after-run-X", arcname="case-after-run-X")
+    shutil.copytree(root / "own" / "case-after-run-X" / "runs" / "CX", root / "source" / "case-after-run-X" / "runs" / "CX")      # a tarball that holds BOTH runs: the source's wins (a stray own run is not a resume)
+    with tarfile.open(root / "both.tar.gz", "w:gz") as tf:
+        tf.add(root / "source" / "case-after-run-X", arcname="case-after-run-X")
+    controls = root / "controls.json"
+    controls.write_text(json.dumps({"children": [{"child_id": "SRC"}, {"child_id": "CX", "restart_source_child": "SRC", "restart_kind": "continuation"}]}))
+    both = mod.extract_from_tarball(root / "both.tar.gz", ["CX"], root / "d_both", controls)
+    assert not (root / "d_both" / "CX" / mod.RESUME_FILE).exists() and both["restart_sources"] == {"CX": "SRC"}, both
+    own = mod.extract_from_tarball(root / "own.tar.gz", ["CX"], root / "d_own", controls)
+    assert (root / "d_own" / "CX" / mod.RESUME_FILE).is_file() and "restart_sources" not in own, own
+    first = mod.extract_from_tarball(root / "source.tar.gz", ["CX"], root / "d_first", controls)
+    assert not (root / "d_first" / "CX" / mod.RESUME_FILE).exists() and first["restart_sources"] == {"CX": "SRC"}, first
+    print("  resume of a continuation: a marked own-run source restarts from an off-schedule write under equal dictionaries; unmarked, with a differing dictionary or at the end it is refused; extraction marks only a tarball that holds the child's OWN run")
+
+
+def resume_mutants(tmp: Path) -> None:
+    text = DRIVER.read_text()
+    edits = (("the marker read", " and (src / RESUME_FILE).is_file()\n", "\n"),
+             ("the own-run switch", "    source_of = {c: (c if source_of[c] != c and full_src.get(c) and not full_src.get(source_of[c]) else source_of[c]) for c in children}\n", ""),
+             ("the marker write", "        (dest / child / RESUME_FILE).write_text(", "        (dest / child / 'x').write_text("),
+             ("the 'source holds no run' condition", "and full_src.get(c) and not full_src.get(source_of[c])", "and full_src.get(c)"),
+             ("the kind drop", "    if resume:\n        kind, probe = None, None\n", "    if resume:\n        pass\n"))
+    for what, old, new in edits:
+        assert text.count(old) == 1, f"the resume rule text for {what} moved: {old!r}"
+        name = what.replace(" ", "_").replace("'", "")
+        scratch = tmp / f"driver_rs_no_{name}.py"
+        scratch.write_text(text.replace(old, new))
+        mod = load(scratch, f"restart_driver_rs_no_{name}")
+        root = tmp / f"mrs_{name}"
+        root.mkdir()
+        try:
+            resume_cases(mod, root)
+        except (AssertionError, mod.RestartError, KeyError, FileNotFoundError, TypeError) as failure:
+            print(f"  can fail: without {what}, the resume cases fail: {str(failure)[:110]!r}")
+        else:
+            raise AssertionError(f"the resume cases still passed without {what}")
+
+
 def main() -> int:
     driver = load(DRIVER, "restart_driver")
     with tempfile.TemporaryDirectory(prefix="restart-driver-check-") as t:
@@ -1664,6 +1736,9 @@ def main() -> int:
         clock_stop_cases(driver, tmp)
         clock_stop_extract(driver, tmp)
         clock_stop_mutants(tmp)
+        print("a continuation's later session is the S45 resume of its own earlier session (BATCH 111):")
+        resume_cases(driver, tmp)
+        resume_mutants(tmp)
         print("the runner's stage_restart applies the same rule at the session's start:")
         stage_restart_s34(tmp)
         print("the guards can fail:")

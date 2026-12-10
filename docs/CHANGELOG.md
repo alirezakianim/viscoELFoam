@@ -3,6 +3,33 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release 16e93470 (2026-12-10): longer runs and four new cases for the three outcomes at the fork; safer resumes; BATCH 111
+
+### Cases
+
+- **BATCH 111, six continuations** on today's build, each from its last full
+  write. The clot still held in the parent runs to 0.169 s; the clots that
+  enter one daughter or drape over the tip run to 0.073 s (simulated time).
+  Each continuation's first steps must reproduce its source's logged steps
+  before it is read.
+- **Four new cases,** each to 0.169 s:
+  - at the stiffest measured clot stiffness (G0 11.7 kPa), a twin of the
+    retained case at 19 mmHg, and a pair at 20.7 mmHg with tear stretches
+    2.27 and 1.80;
+  - the retained case with a 5.16 mm clot instead of 8.0 mm.
+- BATCH 109 and 110 retired.
+
+### Runner and notebook
+
+- **Resuming a continuation:** `RESUME_FROM` passes `--resume`. The runner
+  restarts from the newest full write of the child's own run, refuses a state
+  that holds only the source run, and checks a resumed tarball's build key,
+  as it already did for a checkpoint folder. The launch cell refuses a
+  `RESUME_FROM` that names the launch's source run.
+- New cases for the resume path in `check_restart_driver.py`,
+  `check_checkpoint.py`, `check_notebook_batch_selector.py` and
+  `check_notebook_launch_cell.py`; each fails without its fix.
+
 ## Release 42405285 (2026-12-06): the fibre-network law made production-ready (S46 stage 2), a tear measure on the total stretch, a fibrin-rich clot type; BATCH 109 and 110
 
 ### Solver

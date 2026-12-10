@@ -58,6 +58,28 @@ def drive(units: dict, p_star_phys: float, dp_dom_phys: float, dyn_head_phys: fl
             "R_fan": ra_phys * (units["stress_ratio"] / units["velocity_ratio"]) / rho_sim / area, "A_patch_m2": area}
 
 
+# BATCH 111 (N1-N3, docket research/investigations/20261210-1008-he-three-outcomes/ 56-build.md section 1): the drive of a child that is not R13's, with R*A re-derived so that the seed's open-vessel operating point stays R13's.
+# The seed (MCA_GATE's last full write 0.0174 of run 20261112-121136, tarball sha256 d1eb45fe5a95...e927eb) holds the inlet flux sum(phi) = -5.88449444595212e-13 m3/s over the 100 inlet faces (MEASURED: 0.0174/phi, boundaryField inlet),
+# the recipe's Q0 = v_bar_sim x D0_sim x depth_sim = 5.856666666666666e-13: the ratio below. The recipe's R*A = (P* - dP_dom - dyn_head) / v_bar_phys holds only if the domain's real drop at the flow is the recipe's 181 Pa; the gate's own
+# state says P* - R*A v is 144.3 Pa at Q = 1.00475 Q0 (D_op below). A child with P*' and R*A' = (P*' - D_op) / (v_bar_phys x ratio) has P*' - R*A' v_seed = P* - R*A v_seed: the same inlet pressure at the seed's state, the same equilibrium open flow.
+SEED_OPEN_FLOW_RATIO = 1.0047514705666682
+
+
+def seed_anchored_ra(p_star_phys: float, ymm: dict) -> float:
+    """R*A (Pa s/m, physical, per unit mean inlet speed) of a drive P*' that keeps the seed's operating point: (P*' - D_op) / (v_bar_phys x SEED_OPEN_FLOW_RATIO), D_op = P* - R*A_recipe v_bar_phys x ratio of the series' own drive (`ymm`: the series block y_mm)."""
+    d, v = ymm["drive"], ymm["units"]["v_bar_phys_m_s"]
+    ra_ref = (d["P_star_phys_pa"] - d["dP_dom_phys_pa"] - d["dynamic_head_phys_pa"]) / v
+    d_op = d["P_star_phys_pa"] - ra_ref * v * SEED_OPEN_FLOW_RATIO
+    return (p_star_phys - d_op) / (v * SEED_OPEN_FLOW_RATIO)
+
+
+def drive_from_pair(units: dict, p_star_phys: float, ra_phys: float, rho_sim: float, d0_sim: float, depth_sim: float) -> dict:
+    """drive() with R*A given instead of derived: P and R of the inlet fanPressure in the kinematic simulation units (the same formulas, so that at P* 7910 and the recipe's R*A it equals drive())."""
+    area = d0_sim * depth_sim
+    p_sim = p_star_phys * units["stress_ratio"]
+    return {"RA_phys_pa_s_per_m": ra_phys, "P_sim_pa": p_sim, "P_m2_s2": p_sim / rho_sim, "R_fan": ra_phys * (units["stress_ratio"] / units["velocity_ratio"]) / rho_sim / area, "A_patch_m2": area}
+
+
 def derive(sc: dict) -> dict:
     """Every derived number of the series from the controls block `y_mm` (sc), the simulation D0 / v_bar / depth / rho / nu of the series. Pure arithmetic."""
     u = sc["units"]
@@ -116,6 +138,10 @@ MODULUS_FIT = {   # (75 % target in kPa, onset stretch lf, onset width dlf) -> (
     # the fourth row (BATCH 110, S5-2; design research/designs/2026-12-02-step4-clot-type-link.md rev. 3 R7 and R11, APPROVED by Alireza 2026-12-06: "Approve, keep per-type factors (Recommended)"): the fibrin-rich clot on Boodt's line, 75 % target 1150 kPa (figure read, SUSPECTED), onset 1.50,
     # lowest tear stretch 2.27 (source 206 p.5, mixes 9-10: 2.36, 2.20, SUSPECTED); the three rows above and their per-type factors are unchanged, so no existing child moves.
     (1150.0, 1.50, 1.0): (6.331, 181.7, None, 2.27, "step 4 docket probes/pa02e_n_target.out.txt L63 (1150.0 kPa lf 1.5: G0 6.331 kPa N 181.7; the fibrin-rich Boodt line, S5-2)"),
+    # the fifth row (BATCH 111, N1-N3 of docket 20261210-1008-he-three-outcomes DESIGN section 1 and 2 item 3): Boodt's STIFFEST measured clot, 75 % target 2070 kPa (figure read +-50, source 119 notes L49-50; research/investigations/20261210-1008-he-three-outcomes/53-retention-conditions.md section 3),
+    # onset 1.50, width 1.0, lowest tear stretch 1.80 (R13's, N1 and N3; N2 uses 2.27): fitted by the SAME tool and call as the 1150 row (pa02e's `fixpt(r_fit(medians, (Et40, Et75, Sec)))`, G0 start target/170), gated on the 560 and 1150 rows in the same run (3.060020 and 6.330524 kPa):
+    # G0 11.691151 kPa, N 177.057 (the same G0 at lc 1.80, 2.0 and 2.27); research/investigations/20261210-1008-he-three-outcomes/56-build.md section 1, scratch probe fit2070_digits.out lines 56-61. No other row moves.
+    (2070.0, 1.50, 1.0): (11.691, 177.1, None, 1.80, "docket 20261210-1008-he-three-outcomes 56-build.md section 1 (2070.0 kPa lf 1.5: G0 11.691 kPa N 177.1; Boodt's stiffest, N1-N3)"),
 }
 MODULUS_RULE_DIGITS = 4     # the digits of the approved values (11.31, 13.07 and 3.06 kPa; the controls carry 13070 for the W86 clot)
 
@@ -159,7 +185,7 @@ def modulus_rule_self_test() -> None:
     for key, (g0, n_printed, old, lc_min, _src) in MODULUS_FIT.items():
         got = modulus_from_75pct(key[0] * 1e3, key[1], key[2], lc_min)
         want = float(f"{g0 * 1e3:.{MODULUS_RULE_DIGITS - 1}e}")
-        if not (got == want and math.isclose(got, {(1849.2, 1.30, 1.0): 11310.0, (2303.6, 1.50, 1.0): 13070.0, (560.0, 1.50, 1.0): 3060.0, (1150.0, 1.50, 1.0): 6331.0}[key], rel_tol=1e-12)):
+        if not (got == want and math.isclose(got, {(1849.2, 1.30, 1.0): 11310.0, (2303.6, 1.50, 1.0): 13070.0, (560.0, 1.50, 1.0): 3060.0, (1150.0, 1.50, 1.0): 6331.0, (2070.0, 1.50, 1.0): 11690.0}[key], rel_tol=1e-12)):
             raise ValueError(f"y_mm_units modulus rule: row {key}: G0 {got!r} Pa, the fit carries {g0} kPa (approved {want!r} Pa)")
         if not math.isclose(modulus_ratio(key[0] * 1e3, key[1], key[2]), n_printed, abs_tol=0.05 + n_printed * 0.0005 / g0):      # N printed to 0.1 (+-0.05) and the fit's G0 to 0.001 kPa (+-0.0005 kPa, which moves target / G0 by N x 0.0005 / G0: 0.014 for the fourth row)
             raise ValueError(f"y_mm_units modulus rule: N {modulus_ratio(key[0] * 1e3, key[1], key[2])!r} does not print as the report's {n_printed} for row {key}")
@@ -168,8 +194,8 @@ def modulus_rule_self_test() -> None:
                 raise ValueError(f"y_mm_units modulus rule: the 75 % target {key[0]!r} kPa of row {key} is not 63.112 x the old G0 {old} kPa")      # because target / (target / G0) returns G0 for ANY table target (verification 07 m1)
             if not math.isclose(g0 / old, {(1849.2, 1.30, 1.0): 0.3859, (2303.6, 1.50, 1.0): 0.3581}[key], abs_tol=5e-5):      # the factors on today's 29.3 and 36.5 kPa (report 04 table: 0.3859, 0.3581)
                 raise ValueError(f"y_mm_units modulus rule: the factor {g0 / old!r} is not the report's for row {key}")
-        elif not any(math.isclose(key[0], tgt, rel_tol=1e-12) for tgt in (560.0, 1150.0)):      # the third row's target is Boodt's median 75 % stiffness, 560.0 kPa (step 4 report 02); the fourth's is the fibrin-rich Boodt-line value 1150.0 kPa (figure read, step 4 design R3): neither a derived one
-            raise ValueError(f"y_mm_units modulus rule: the 75 % target {key[0]!r} kPa of row {key} is not Boodt's median 560.0 kPa or the fibrin-rich line's 1150.0 kPa")
+        elif not any(math.isclose(key[0], tgt, rel_tol=1e-12) for tgt in (560.0, 1150.0, 2070.0)):      # the third row's target is Boodt's median 75 % stiffness, 560.0 kPa (step 4 report 02); the fourth's is the fibrin-rich Boodt-line value 1150.0 kPa (figure read, step 4 design R3): neither a derived one
+            raise ValueError(f"y_mm_units modulus rule: the 75 % target {key[0]!r} kPa of row {key} is not Boodt's median 560.0 kPa, the fibrin-rich line's 1150.0 kPa or Boodt's stiffest 2070.0 kPa")
     # the tear stretch is only checked, not a key: any tear stretch from the row's minimum up gives the same G0
     if modulus_from_75pct(1849.2e3, 1.30, 1.0, 2.0) != 11310.0 or modulus_from_75pct(560.0e3, 1.50, 1.0, 1.80) != modulus_from_75pct(560.0e3, 1.50, 1.0, 2.5):
         raise ValueError("y_mm_units modulus rule: the tear stretch moved G0 (it is only checked)")
@@ -181,6 +207,8 @@ def modulus_rule_self_test() -> None:
                         ("an onset stretch 1.5001 (off by 6.7e-5 relative)", (2303.6e3, 1.5001, 1.0, 1.80)),
                         ("a tear stretch below row 2's minimum (1.55)", (2303.6e3, 1.50, 1.0, 1.55)), ("a tear stretch below row 3's minimum (1.55)", (560.0e3, 1.50, 1.0, 1.55)), ("a tear stretch below row 4's minimum (2.26)", (1150.0e3, 1.50, 1.0, 2.26)),
                         ("row 4's target at row 3's onset (1150 kPa at lf 1.30: fitted at 6.969, not a row)", (1150.0e3, 1.30, 1.0, 2.27)),
+                        ("row 5's target at row 3's onset (2070 kPa at lf 1.30: not a fitted row)", (2070.0e3, 1.30, 1.0, 1.80)), ("a target 1 % off row 5", (2070.0e3 * 1.01, 1.50, 1.0, 1.80)),
+                        ("a tear stretch below row 5's minimum (1.79)", (2070.0e3, 1.50, 1.0, 1.79)), ("a target between rows 4 and 5 (1600 kPa, lf 1.50: never interpolated)", (1600.0e3, 1.50, 1.0, 2.27)),
                         ("a tear stretch below row 1's minimum (1.50)", (1849.2e3, 1.30, 1.0, 1.50)), ("a tear stretch at the onset", (560.0e3, 1.50, 1.0, 1.50)),
                         ("a tear stretch as a string", (2.3036e6, 1.50, 1.0, "1.80")), ("a tear stretch NaN", (2303.6e3, 1.50, 1.0, float("nan"))), ("a tear stretch True", (2303.6e3, 1.50, 1.0, True)),
                         ("an onset width as a string", (2303.6e3, 1.50, "1.0", 1.80)), ("an onset width True (== 1.0: only the bool refusal sees it)", (2303.6e3, 1.50, True, 1.80)), ("an onset stretch NaN", (2303.6e3, float("nan"), 1.0, 1.80)),
@@ -192,8 +220,9 @@ def modulus_rule_self_test() -> None:
             continue
         raise ValueError(f"y_mm_units modulus rule: the negative {label!r} was not refused (the self-test cannot fail)")
     # a row against a literal, so a changed table value shows: row 3 is 560.0 kPa / 183.0 = 3.06 kPa; the three rows give three different G0
-    if modulus_from_75pct(560.0e3, 1.50, 1.0, 1.80) != 3060.0 or modulus_from_75pct(1150.0e3, 1.50, 1.0, 2.27) != 6331.0 or len({modulus_from_75pct(k[0] * 1e3, k[1], k[2], v[3]) for k, v in MODULUS_FIT.items()}) != 4:
-        raise ValueError("y_mm_units modulus rule: the 560 kPa row does not give 3060 Pa, the 1150 kPa row 6331 Pa, or two rows give one G0 (the rows were merged)")
+    if modulus_from_75pct(560.0e3, 1.50, 1.0, 1.80) != 3060.0 or modulus_from_75pct(1150.0e3, 1.50, 1.0, 2.27) != 6331.0 or modulus_from_75pct(2070.0e3, 1.50, 1.0, 1.80) != 11690.0 or modulus_from_75pct(2070.0e3, 1.50, 1.0, 2.27) != 11690.0 \
+            or len({modulus_from_75pct(k[0] * 1e3, k[1], k[2], v[3]) for k, v in MODULUS_FIT.items()}) != 5:
+        raise ValueError("y_mm_units modulus rule: the 560 kPa row does not give 3060 Pa, the 1150 kPa row 6331 Pa, the 2070 kPa row 11690 Pa (at tear stretch 1.80 and 2.27), or two rows give one G0 (the rows were merged)")
     for sens in (36500.0, 21840.0):      # the sensitivity values (W86_TK44's, W86_M22's) are not rows of the rule
         if any(modulus_from_75pct(k[0] * 1e3, k[1], k[2], v[3]) == sens for k, v in MODULUS_FIT.items()):
             raise ValueError(f"y_mm_units modulus rule: the sensitivity value {sens} Pa is a rule row")
@@ -269,6 +298,32 @@ def self_test() -> None:
             continue
         raise ValueError(f"y_mm_units: the negative {label!r} was not refused (the self-test cannot fail)")
     modulus_rule_self_test()
+    drive_pair_self_test(sc, got)
+
+
+def drive_pair_self_test(sc: dict, got: dict) -> None:
+    """The seed-anchored drive (BATCH 111): at the series' own P* it IS the recipe's R*A; drive_from_pair at that pair IS drive(); the two N rows' R*A print to 0.1; the seed ratio is the measured flux over the recipe's Q0; and the negatives."""
+    ymm = {"drive": sc["drive"], "units": sc["units"]}
+    if not math.isclose(seed_anchored_ra(7910.0, ymm), got["RA_phys_pa_s_per_m"], rel_tol=1e-12):
+        raise ValueError(f"y_mm_units: the seed-anchored R*A at the series' own P* is {seed_anchored_ra(7910.0, ymm)!r}, the recipe's {got['RA_phys_pa_s_per_m']!r}")
+    um = {k: got[k] for k in ("length_ratio", "velocity_ratio", "time_ratio", "stress_ratio")}
+    u = sc["units"]
+    same = drive_from_pair(um, 7910.0, got["RA_phys_pa_s_per_m"], u["rho_sim_kg_m3"], u["D0_sim_m"], u["depth_sim_m"])
+    if any(not math.isclose(same[k], got[k], rel_tol=1e-12) for k in ("P_m2_s2", "R_fan", "P_sim_pa", "A_patch_m2")):
+        raise ValueError("y_mm_units: drive_from_pair at the series' own pair is not drive()")
+    q0 = u["v_bar_sim_m_s"] * u["D0_sim_m"] * u["depth_sim_m"]
+    if not math.isclose(5.88449444595212e-13 / q0, SEED_OPEN_FLOW_RATIO, rel_tol=1e-12):
+        raise ValueError(f"y_mm_units: SEED_OPEN_FLOW_RATIO {SEED_OPEN_FLOW_RATIO!r} is not the seed's measured inlet flux 5.88449444595212e-13 over Q0 {q0!r}")
+    # the operating point is kept: P*' - R*A' v ratio = P* - R*A v ratio, for each admitted P*
+    v = u["v_bar_phys_m_s"]
+    for p_new, ra_print in ((2533.4, 6912.3), (2759.8, 7567.3)):
+        ra = seed_anchored_ra(p_new, ymm)
+        if abs(ra - ra_print) > 0.05 or not math.isclose(p_new - ra * v * SEED_OPEN_FLOW_RATIO, 7910.0 - got["RA_phys_pa_s_per_m"] * v * SEED_OPEN_FLOW_RATIO, rel_tol=1e-9):
+            raise ValueError(f"y_mm_units: the seed-anchored R*A of P* {p_new} is {ra!r}, the table prints {ra_print} (or the seed's operating point moved)")
+    # the negatives: the recipe's own R*A (the 181 Pa form) for a lower P* moves the operating point by about 25 Pa, and a ratio of 1 is the same slip
+    recipe_n1 = (2533.4 - 106.0 - 75.0) / v
+    if abs(recipe_n1 - seed_anchored_ra(2533.4, ymm)) < 50.0 or abs(2533.4 - recipe_n1 * v * SEED_OPEN_FLOW_RATIO - (7910.0 - got["RA_phys_pa_s_per_m"] * v * SEED_OPEN_FLOW_RATIO)) < 10.0:
+        raise ValueError("y_mm_units: the recipe's R*A for a lower P* is not told apart from the seed-anchored one (the self-test cannot fail)")
 
 
 if __name__ == "__main__":
