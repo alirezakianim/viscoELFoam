@@ -122,7 +122,7 @@ def p_isskel_rule(t):
 
 def p_irreversible(t):
     # probe rev. 1a: key absent -> tearGate_ false -> max(ds, dsLaw) (check_probe_tear_gate_wiring.py holds the ctor)
-    return "constbooltearGated=tearGate_&&indI[celli]<tearIndicatorMin_;constscalardsNew=tearGated?ds:max(ds,dsLaw);" in body(t, RUP)
+    return "constbooltearGated=tearGate_&&indI[celli]<tearIndicatorMin_;constscalarsLayer=tl.stretchTear&&!volTear&&!tearGated?tearLayerShare(celli):1.0;constscalardsLawL=sLayer<1?1.0-(1.0-ds)*(1.0-sLayer):dsLaw;constscalardsNew=tearGated?ds:max(ds,dsLawL);" in body(t, RUP)
 
 
 def p_r_logged_before_a1(t):
@@ -180,7 +180,7 @@ def p_torn_set(t):
     return ("constscalarS=pI[celli]+(pP[celli]+pB[celli]);" in tb
             and "constscalards=S>0?(pP[celli]+pB[celli])/S:0.0;" in tb
             and "constscalarthrT=damagePartitionKernel::tornThreshold(progressiveDamageCeiling());" in tb
-            and "torn[celli]=damagePartitionKernel::tornMember(isSkelC,ds,thrT);" in tb
+            and "torn[celli]=damagePartitionKernel::tornMember(isSkelC,ds,tearLayerThreshold(celli,thrT));" in tb
             and "if(dStar){(*dStar)[celli]=ds;}" in tb
             and "returnisSkel&&dStar>=thr;" in kbody(t, "inline bool tornMember")
             and "==1" not in tb and "present" not in tb and "residualContent" not in tb)
@@ -387,7 +387,7 @@ def p_pi_logging(t):
             and "damagePartitionKernel::pointRings(mesh.cellPoints(),mesh.pointCells(),seedL,piRings,ringL);" in c
             and "if(!(isSkelB[i]>0.5)){continue;}constscalarmagVs=mag(Vs_[i]);if(ringL[i]<=piRings)"
                 "{++nPiL;if(magVs>piVsL){piVsL=magVs;piCellL=i;}}elseif(magVs>outPiVsL)"
-                "{outPiVsL=magVs;outPiCellL=i;}if(dsL[i]>dpL&&dsL[i]<thrL&&magVs>mVsL){mVsL=magVs;mCellL=i;}" in c
+                "{outPiVsL=magVs;outPiCellL=i;}if(dsL[i]>dpL&&dsL[i]<tearLayerThreshold(i,thrL)&&magVs>mVsL){mVsL=magVs;mCellL=i;}" in c
             and '<<"piCells="<<nPiL' in line and '<<"piMaxVsCell="<<piCellL' in line
             and "(piCellL>=0?mag(Vs_[piCellL]-U[piCellL]):-1.0)" in line
             and "for(intk=1;k<=nRings;++k)" in k and "if(ring[m]>k){ring[m]=k;nextFront.push_back(m);}" in k
@@ -567,7 +567,7 @@ MUTATIONS = (
     ("N", "    return isSkel && ref >= Rc*theta;", "    return ref >= Rc*theta;", 1),
     ("C", "              ? indI[celli] - 0.5*residualChi_ >= 0\n              : phiSkelI[celli]",
      "              ? indI[celli] - residualChi_ >= 0\n              : phiSkelI[celli]", 2),
-    ("C", "const scalar dsNew = tearGated ? ds : max(ds, dsLaw);", "const scalar dsNew = tearGated ? ds : dsLaw;", 3),
+    ("C", "const scalar dsNew = tearGated ? ds : max(ds, dsLawL);", "const scalar dsNew = tearGated ? ds : dsLawL;", 3),
     ("C", '<< " R=" << (theta > 0 ? refI[celli]/theta : -1.0)', '<< " R=" << refI[celli]/theta', 4),
     ("C", "                            volTear, pIOldD74, pI[celli], refI[celli], theta\n",
      "                            volTear, 1.0, 0.0, refI[celli], theta\n", 5),
@@ -575,7 +575,7 @@ MUTATIONS = (
      "        if (returnReduce(true, orOp<bool>()))\n", 6),
     ("F", "    return stressTear ? lTear : stressRamp ? l1 : std::min(l1, lc);", "    return l1;", 7),
     # rev. 4.1: the majority threshold planted back to rev. 3's d* == 1
-    ("C", "        torn[celli] = damagePartitionKernel::tornMember(isSkelC, ds, thrT);",
+    ("C", "        torn[celli] =\n            damagePartitionKernel::tornMember\n            (\n                isSkelC, ds, tearLayerThreshold(celli, thrT)\n            );",
      "        torn[celli] = isSkelC && ds == 1;", 8),
     ("C", "        sTorn[celli] = (1.0 - ds) + ds*ind[celli];", "        sTorn[celli] = ind[celli];", 9),
     ("C", "        if (!(torn[o] || torn[n]))\n", "        if (!(torn[o] && torn[n]))\n", 10),
@@ -636,8 +636,8 @@ MUTATIONS = (
     ("C", "            if (!(isSkelB[i] > 0.5))\n            {\n                continue;\n            }\n"
           "            const scalar magVs = mag(Vs_[i]);\n            if (ringL[i] <= piRings)",
      "            const scalar magVs = mag(Vs_[i]);\n            if (ringL[i] <= piRings)", 24),
-    ("C", "            if (dsL[i] > dpL && dsL[i] < thrL && magVs > mVsL)",
-     "            if (dsL[i] < thrL && magVs > mVsL)", 24),
+    ("C", "                dsL[i] > dpL && dsL[i] < tearLayerThreshold(i, thrL)\n",
+     "                dsL[i] < tearLayerThreshold(i, thrL)\n", 24),
     ("K", "    for (int k = 1; k <= nRings; ++k)", "    for (int k = 1; k < nRings; ++k)", 26),
     # F1' as ONE-site mutations: w = 0 at builder 0 (before the record, and after it), the
     # (1 - d) weight at builder 1 (applyTornStressWeight dropped there), Pt not captured

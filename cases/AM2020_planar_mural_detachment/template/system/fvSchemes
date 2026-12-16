@@ -58,7 +58,7 @@ divSchemes
     // subtracts c*div(phiReleased), which the masked flux needs because it
     // is not divergence-free.
     div(phiReleased,c) bounded Gauss vanLeer;
-    div(phi,be)     Gauss limitedLinear 1;
+    div(phi,be)     Gauss upwind;
     // Passive displacement diagnostic, Eulerian path only. Limited here: this
     // case carries real flow and the field is reported, not measured against
     // a reference, so boundedness is worth more than the order.

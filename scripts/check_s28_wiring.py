@@ -149,12 +149,27 @@ def s46_ctf(txt: str) -> str:
     return txt
 
 
+# S50 (design 2026-12-15-S50-intact-flank-layer.md rev. 2.2 section 5, membership rule (iii); report 42): tornNetworkCells reads the per-cell threshold
+# thr min(1, w/h_P) (tearLayerThreshold, thr itself bit for bit with the option off). The rest of the function is unchanged: the backup's text with
+# exactly this edit must equal live.
+S50_TNC_EDITS = [("torn[celli]=damagePartitionKernel::tornMember(isSkelC,ds,thrT);",
+                  "torn[celli]=damagePartitionKernel::tornMember(isSkelC,ds,tearLayerThreshold(celli,thrT));")]
+
+
+def s50_tnc(txt: str) -> str:
+    for a, b in S50_TNC_EDITS:
+        if txt.count(a) != 1:
+            raise AssertionError(f"S50 edit anchor occurs {txt.count(a)} times in the backup's tornNetworkCells: {a}")
+        txt = txt.replace(a, b)
+    return txt
+
+
 def derived_pins(c: Src) -> dict[str, str]:
     """the pre-S28 facts this guard compares against, derived from a (backup) .C."""
     r, init = bound_rate(c)
     return {"rate27": init, "rate27Uses": digest("\n".join(sorted(rate_uses(c, r)))),
             "whole:correctTornFaces": digest(s46_ctf(s32_ctf(whole(c, "correctTornFaces")))),
-            "whole:tornNetworkCells": digest(whole(c, "tornNetworkCells"))}
+            "whole:tornNetworkCells": digest(s50_tnc(whole(c, "tornNetworkCells")))}
 
 
 # Recorded from ../OpenFoam_blood_archive/solver_backups/2026-10-21_pre_S28/phaseClotAxisymmetricFluid.C (sha256
@@ -163,7 +178,7 @@ PINS = {
     "rate27": "phiSc*iASS25*slopeS25*sqr(maxDCS25[celli])/rhoS25",
     "rate27Uses": "93d1e48ff6f4ccf5",
     "whole:correctTornFaces": "5b4fde9ceea76889",   # S32 + S46 rev. 4: the backup's text with S32_CTF_EDITS, S46_CTF_EDITS (was 6e67b037c4565dbf)
-    "whole:tornNetworkCells": "c79eb9a0674b3d89",
+    "whole:tornNetworkCells": "3071ad056a78f402",   # S50: the backup's text with S50_TNC_EDITS (was c79eb9a0674b3d89)
 }
 
 

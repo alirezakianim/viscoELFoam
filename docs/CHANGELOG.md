@@ -3,6 +3,39 @@
 Newest first. Stage labels (S19a, S21, ...) are the development stages named
 in the source comments and in some log keys.
 
+## Release f9ab8633 (2026-12-16): all six pending-fibre components carried with a planar rotation (S49), an optional tear layer that leaves the flank of a cell intact (S50), strict-bounds transport of the elastic memory (S39); BATCH 114 staged
+
+This entry covers three releases: b236f408 (S39), fb30a5fd (S49) and
+f9ab8633 (S50).
+
+### Solver
+
+- **Strict-bounds transport of `be` (S39).** The transport of the elastic
+  memory keeps its bounds by construction; 53 of 53 kernel tests pass.
+- **Pending fibres carry all six components (S49).** On a planar mesh
+  OpenFOAM does not solve the two out-of-plane components of a symmetric
+  tensor, and the fibre rotation seeded them from face-area round-off. The
+  pending-fibre tensor now carries all six components and the rotation is
+  kept in the plane. A bit-gate application, `pendingFibreBitGate` (with
+  `-mutate`), runs the shipped `skippedComponentSolve.H`; guards
+  `check_s49_source.py` and `check_s49_assessor.py`.
+- **`tearLayerWidth` (S50, absent = the present tear rule).** A stretch tear
+  converts the share w/h of the cell's intact network instead of all of it,
+  with h the cell size normal to the tear; the converted share starts from
+  the identity as a named convention. Event keys `s50S`, `s50HP`, `s50Wall`,
+  `s50TornAfter`, `s50E1x`, `s50E1y` and a `PHASE_CLOT_S50_CONFIG` line;
+  guard `check_s50_source.py` (17 mutants), reader `scripts/s50_read.py`.
+
+### Cases
+
+- **BATCH 114 (staged):** the tear layer against the present rule on two
+  mesh sizes; four restarts from 24.2 ms and eight cold starts. Nine
+  returned children retired.
+- The coarse-mesh series `y_mca_2h` is active again, with its own refusal
+  scenario restored in `dry_run.py` and its synthesiser entry.
+- `dry_run.py`: three refusal checks no longer pre-empted by the tear-layer
+  check; each is refused for its own stated reason.
+
 ## Release 16e93470 (2026-12-10): longer runs and four new cases for the three outcomes at the fork; safer resumes; BATCH 111
 
 ### Cases

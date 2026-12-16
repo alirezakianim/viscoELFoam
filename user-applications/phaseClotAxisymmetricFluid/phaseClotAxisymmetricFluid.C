@@ -11,7 +11,9 @@
 #include "networkPressureKernel.H"
 #include "fibreReleaseKernel.H"
 #include "dtBoundKernel.H"     // S26: the elastic and be dt bounds
+#include "skippedComponentSolve.H"  // S49 F-A: the components a tensor solve skips
 #include "clotWallAdhesionFvPatchVectorField.H"
+#include "emptyPolyPatch.H"  // S50: the empty front/back pair of a cell
 #include <cmath>   // std::isfinite, for the skeleton divergence guard
 #include <algorithm>  // S23: nth_element, the R quantiles
 #include <chrono>  // per-phase wall clock; see tSkeleton_ et al. in the header
@@ -940,6 +942,9 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     beMaxStretch_(1.0),
     beDetError_(0.0),
     beDetErrorPost_(0.0),
+    beDCRate_(mesh.nCells(), Zero),
+    beDCLimited_(0),
+    beDCActive_(0),
 
     rho_(phaseClotProperties_.lookup("rho")),
     nu_(phaseClotProperties_.lookup("nu")),
@@ -2823,6 +2828,44 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
     s17bMaxLfTransport_ = 0;
     s17bMaxLfRotation_ = 0;
     s17bMaxLfLaw_ = 0;
+    // S49 F-C (design 2026-12-15-S49 section 5; logging only).
+    s49EventStretchMax_ = 0;
+    s49TiltCells_ = -1;
+    s49TiltBefore_ = 0;
+    s49TiltAfter_ = 0;
+    for (direction c = 0; c < tensor::nComponents; ++c)
+    {
+        s49DiscardedMax_[c] = 0;
+    }
+    {
+        // ONCE AT START: the face-area component in the empty direction,
+        // over the internal faces (report 12 F2: the seed's entry). `none`
+        // where z is a solved direction.
+        const vectorField& SfS49 = mesh.Sf().primitiveField();
+        const scalarField& magSfS49 = mesh.magSf().primitiveField();
+        scalar sfzS49 = 0;
+        label nSfzS49 = 0;
+        forAll(SfS49, facei)
+        {
+            const scalar zS49 = mag(SfS49[facei].z())/magSfS49[facei];
+            sfzS49 = max(sfzS49, zS49);
+            if (zS49 > 0) { ++nSfzS49; }
+        }
+        reduce(sfzS49, maxOp<scalar>());
+        reduce(nSfzS49, sumOp<label>());
+        Info<< "PHASE_CLOT_S49_MESH internalFaces="
+            << returnReduce(SfS49.size(), sumOp<label>());
+        if (mesh.solutionD()[vector::Z] == -1)
+        {
+            Info<< " sfzNonZeroFaces=" << nSfzS49
+                << " maxSfzOverSf=" << sfzS49;
+        }
+        else
+        {
+            Info<< " sfzNonZeroFaces=none maxSfzOverSf=none";
+        }
+        Info<< endl;
+    }
 
     // ---- S18, THE SOFT STAGE: NO FROZEN PRESSURE, THE WALL-PATCH SPLIT,
     //      THE CONTENT-WEIGHTED INTACT PRESSURE, ONE C+ ORDER ------------
@@ -3611,6 +3654,9 @@ Foam::solvers::phaseClotAxisymmetricFluid::phaseClotAxisymmetricFluid
             << tearIndicatorMin_
             << " (measuring instrument, not a model option)" << endl;
     }
+    // S50 (design 2026-12-15-S50 rev. 2.2; D10): the tearLayerWidth option,
+    // after the late-slide flag and tearTotal_, which it refuses.
+    readTearLayer();
     // ONE LINE: the S26 keys as the solver evaluates them.
     Info<< "PHASE_CLOT_S26_CONFIG"
         << " beAccuracyEpsilon=" << beAccuracyEpsilon_
@@ -4828,6 +4874,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
             tPn = networkPartialPressureUndamaged();
         }
         scalar transferB1 = 0;
+        scalar eventLES49 = 0;
         label nTransfer = 0, nReset = 0, nProj = 0, nRaised = 0, nTie = 0;
         scalar projExcess = 0;
         scalar lawRelease = 0;
@@ -4963,7 +5010,17 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
             // its pending share still releases on the old ds).
             const bool tearGated =
                 tearGate_ && indI[celli] < tearIndicatorMin_;
-            const scalar dsNew = tearGated ? ds : max(ds, dsLaw);
+            const scalar sLayer =
+                tl.stretchTear && !volTear && !tearGated
+              ? tearLayerShare(celli) : 1.0;
+            const scalar dsLawL =
+                sLayer < 1 ? 1.0 - (1.0 - ds)*(1.0 - sLayer) : dsLaw;
+            const scalar dsNew = tearGated ? ds : max(ds, dsLawL);
+            // S50 form G (design 2026-12-15-S50 section 5; D10): at a
+            // stretch tear (not volumetric, not gated) the law target is
+            // 1 - (1 - ds)(1 - s), s = w/h_P, ONLY if s < 1 (convex in
+            // [ds, 1]); otherwise today's dsLaw (= 1 at a tear), bit for
+            // bit. sLayer is 1 with the option off.
             // S23 section 2.5: ONE LINE PER EVENT (printed after the
             // partition rewrite, BEFORE the reference reset writes ref: the
             // C3 test and OI-55's metric read R before it). An event is a
@@ -5146,6 +5203,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                                         lTearR
                                     );
                                 transferB1 = max(transferB1, ev[0]/sqr(lE));
+                                eventLES49 = max(eventLES49, lE);
                                 ++nTransfer;
                                 const double nE[3] = {V[0][0], V[1][0], V[2][0]};
                                 double Bf[6];
@@ -5393,6 +5451,42 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                                 << lT;
                             Info<< osT.str().c_str();
                         }
+                        // S50 (design section 5, option on only): the share
+                        // applied (1 = today's rule: a volumetric event, R5),
+                        // h_P, the wall flag, membership (iii) after the
+                        // event, and be's major axis e1 (x, y) before the
+                        // layer reset below (R is the line's R=). On a
+                        // volumetric event be is already I: e1 is not read.
+                        if (tearLayer_)
+                        {
+                            const symmTensor& beS50 = bI[celli];
+                            double BbS50[3][3] =
+                            {
+                                {beS50.xx(), beS50.xy(), beS50.xz()},
+                                {beS50.xy(), beS50.yy(), beS50.yz()},
+                                {beS50.xz(), beS50.yz(), beS50.zz()}
+                            };
+                            double evS50[3], VS50[3][3];
+                            fibreReleaseKernel::eigSym(BbS50, evS50, VS50);
+                            Info<< " s50S=" << sLayer
+                                << " s50HP=" << tearLayerHP_[celli]
+                                << " s50Wall=" << tearLayerWall_[celli]
+                                << " s50TornAfter="
+                                << damagePartitionKernel::tornMember
+                                   (
+                                       isSkelC, dsNew,
+                                       tearLayerThreshold
+                                       (
+                                           celli,
+                                           damagePartitionKernel::tornThreshold
+                                           (
+                                               progressiveDamageCeiling()
+                                           )
+                                       )
+                                   )
+                                << " s50E1x=" << VS50[0][0]
+                                << " s50E1y=" << VS50[1][0];
+                        }
                         Info<< endl;
                         // S44 section 8: the per-event counters, on the
                         // same population as these lines.
@@ -5434,6 +5528,18 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
                         // follows at the cell's emptying.
                         ++nA1Deferred;
                     }
+                    // S50 R6 (design section 5, D-f (i); D10), A NAMED
+                    // CONVENTION, not a memory law: be := I at a layer event,
+                    // after the fibre above was frozen from be and after the
+                    // event line read e1. The kept share (1 - s) keeps its
+                    // content and its volumetric memory (ref_I scaled by
+                    // 1 - s, R not reset: R2) and loses its shear memory, so
+                    // the cell does not re-fire every step (sigE <= 0 < sc at
+                    // be = I). Only if s < 1; today's reset (pI == 0) is above.
+                    if (sLayer < 1 && stretchTear)
+                    {
+                        bI[celli] = symmTensor::I;
+                    }
                 }
             }
             // D74 rev. 3.1, EMPTYING: the partition rewrite above,
@@ -5465,7 +5571,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
             deltaD = max(deltaD, mag(dAfter - dOld));
             if (sC > 0)
             {
-                pendingAfter = max(pendingAfter, max(ds, dsLaw) - dAfter);
+                pendingAfter = max(pendingAfter, max(ds, dsLawL) - dAfter);
             }
             rupContent += dAfter*theta*vol[celli];
         }
@@ -5552,6 +5658,10 @@ void Foam::solvers::phaseClotAxisymmetricFluid::ruptureOverstretchedNetwork()
             reduce(nTie, sumOp<label>());
             reduce(projExcess, maxOp<scalar>());
             s17TransferB1Max_ = max(s17TransferB1Max_, transferB1);
+            // S49 F-C: the running maximum of the event stretch (never
+            // reset: the bound of every later pending stretch).
+            reduce(eventLES49, maxOp<scalar>());
+            s49EventStretchMax_ = max(s49EventStretchMax_, eventLES49);
             s17ProjExcessMax_ = max(s17ProjExcessMax_, projExcess);
             if (projSiteLog_)
             {
@@ -6449,6 +6559,21 @@ void Foam::solvers::phaseClotAxisymmetricFluid::rotatePendingFibres
     const scalarField& p3S = thetaBroken_.primitiveField();
     const scalarField& volS = mesh_.V();
     const scalarField& GI = GField_.primitiveField();
+    // S49 F-B (design 2026-12-15-S49 section 5): an entry of the velocity
+    // gradient in a direction the mesh does not solve is face-area
+    // round-off, not a gradient, and it seeded the out-of-plane tilt
+    // (docket 20261214-1228 report 12 F2). The rotation reads it as zero,
+    // by the mesh's own validComponents (z empty: xz, yz, zx, zy; zz
+    // kept): no threshold, those entries are identically zero in the
+    // planar problem. Here only: the gradient's construction and its
+    // other reader (beTransport) are unchanged.
+    // S49 F-C: the largest magnitude discarded, per component, over the
+    // rotated cells.
+    const pTraits<tensor>::labelType solvedL
+    (
+        mesh_.validComponents<tensor>()
+    );
+    scalar discardedL[tensor::nComponents] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     DynamicList<scalar> ratios;
     DynamicList<scalar> ldts;
     scalar eigMax = 0;
@@ -6463,7 +6588,15 @@ void Foam::solvers::phaseClotAxisymmetricFluid::rotatePendingFibres
         {
             continue;
         }
-        const tensor& g = gI[celli];
+        tensor g(gI[celli]);
+        for (direction c = 0; c < tensor::nComponents; ++c)
+        {
+            if (solvedL[c] == -1)
+            {
+                discardedL[c] = max(discardedL[c], mag(g[c]));
+                g[c] = 0;
+            }
+        }
         const double L[3][3] =
         {
             {g.xx(), g.yx(), g.zx()},
@@ -6645,6 +6778,11 @@ void Foam::solvers::phaseClotAxisymmetricFluid::rotatePendingFibres
     }
     reduce(lfMax, maxOp<scalar>());
     s17bMaxLfRotation_ = max(s17bMaxLfRotation_, lfMax);
+    for (direction c = 0; c < tensor::nComponents; ++c)
+    {
+        reduce(discardedL[c], maxOp<scalar>());
+        s49DiscardedMax_[c] = max(s49DiscardedMax_[c], discardedL[c]);
+    }
 }
 
 
@@ -7894,7 +8032,11 @@ Foam::label Foam::solvers::phaseClotAxisymmetricFluid::tornNetworkCells(
             residualChi_ > 0
           ? ind[celli] - 0.5*residualChi_ >= 0
           : phiSI[celli] - 0.5*residualPhiS_ >= 0;
-        torn[celli] = damagePartitionKernel::tornMember(isSkelC, ds, thrT);
+        torn[celli] =
+            damagePartitionKernel::tornMember
+            (
+                isSkelC, ds, tearLayerThreshold(celli, thrT)
+            );
         sTorn[celli] = (1.0 - ds) + ds*ind[celli];
         if (dStar)
         {
@@ -7906,6 +8048,173 @@ Foam::label Foam::solvers::phaseClotAxisymmetricFluid::tornNetworkCells(
         }
     }
     return returnReduce(nT, sumOp<label>());
+}
+
+
+Foam::scalar Foam::solvers::phaseClotAxisymmetricFluid::tearLayerShare(
+    const label celli
+) const
+{
+    // S50 form G: s = w/h_P. h_P > 0 in every cell (readTearLayer refuses
+    // otherwise), so the quotient is guarded at start, on every population.
+    return tearLayer_ ? tearLayerWidth_/tearLayerHP_[celli] : 1.0;
+}
+
+
+Foam::scalar Foam::solvers::phaseClotAxisymmetricFluid::tearLayerThreshold(
+    const label celli,
+    const scalar thr
+) const
+{
+    // S50 membership rule (iii) (D-e; report 37 L42): member iff
+    // d* >= thr min(1, w/h_P), today's majority rule written as a length
+    // (torn width d* h_P >= thr w). Bit for bit thr where s >= 1 or off.
+    if (tearLayer_)
+    {
+        const scalar s = tearLayerShare(celli);
+        if (s < 1)
+        {
+            return thr*s;
+        }
+    }
+    return thr;
+}
+
+
+void Foam::solvers::phaseClotAxisymmetricFluid::readTearLayer()
+{
+    // S50 (design 2026-12-15-S50-intact-flank-layer rev. 2.2 sections 5 and
+    // 8; OI-160 D10). Absent: nothing read, computed or printed.
+    tearLayer_ = phaseClotProperties_.found("tearLayerWidth");
+    tearLayerWidth_ = 0;
+    tearLayerHP_.clear();
+    tearLayerWall_.clear();
+    if (!tearLayer_)
+    {
+        return;
+    }
+    tearLayerWidth_ = phaseClotProperties_.lookup<scalar>("tearLayerWidth");
+    if (!std::isfinite(tearLayerWidth_) || !(tearLayerWidth_ > 0))
+    {
+        FatalErrorInFunction
+            << "phaseClotProperties key `tearLayerWidth` = "
+            << tearLayerWidth_ << " is refused: w is a physical width in m, "
+            << "finite and > 0, with no default (design 2026-12-15-S50 "
+            << "section 8)." << exit(FatalError);
+    }
+    if (tearGate_)
+    {
+        FatalErrorInFunction
+            << "phaseClotProperties key `tearLayerWidth` with "
+            << "`tearIndicatorMin` is refused: the late-slide gate blocks the "
+            << "tear the layer rule converts (design 2026-12-15-S50 section 8)."
+            << exit(FatalError);
+    }
+    if (tearTotal_)
+    {
+        FatalErrorInFunction
+            << "phaseClotProperties key `tearLayerWidth` with "
+            << "`tearStretchMeasure total` is refused: at be = I the measure "
+            << "is cbrt(phi0/a), which can still exceed lc, a per-step "
+            << "re-fire (design 2026-12-15-S50 section 8)." << exit(FatalError);
+    }
+    // h_P = sqrt(A_P), A_P the mean area of the cell's empty front/back pair
+    // (a planar mesh: exactly two empty faces per cell; a wedge or a 3-D
+    // mesh has none). Computed once: the mesh is static.
+    const label nC = mesh_.nCells();
+    const polyBoundaryMesh& pbm = mesh_.boundaryMesh();
+    const scalarField& magAf = mesh_.magFaceAreas();
+    labelList nEmptyS50(nC, 0);
+    scalarField aSumS50(nC, 0.0);
+    forAll(pbm, patchi)
+    {
+        const polyPatch& pp = pbm[patchi];
+        if (!isA<emptyPolyPatch>(pp))
+        {
+            continue;
+        }
+        const labelUList& fcS50 = pp.faceCells();
+        forAll(fcS50, i)
+        {
+            ++nEmptyS50[fcS50[i]];
+            aSumS50[fcS50[i]] += magAf[pp.start() + i];
+        }
+    }
+    tearLayerHP_.setSize(nC);
+    forAll(nEmptyS50, celli)
+    {
+        const scalar hP = std::sqrt(0.5*aSumS50[celli]);
+        if (nEmptyS50[celli] != 2 || !(hP > 0))
+        {
+            FatalErrorInFunction
+                << "phaseClotProperties key `tearLayerWidth` needs a planar "
+                << "mesh, one empty front/back face pair of non-zero area in "
+                << "every cell (h_P = sqrt(A_P)); cell " << celli << " has "
+                << nEmptyS50[celli] << " empty faces of total area "
+                << aSumS50[celli] << " (a wedge or 3-D mesh has no such pair; "
+                << "design 2026-12-15-S50 section 8)." << exit(FatalError);
+        }
+        tearLayerHP_[celli] = hP;
+    }
+    tearLayerWall_.setSize(nC, false);
+    forAll(mesh_.boundary(), patchi)
+    {
+        if (isA<wallFvPatch>(mesh_.boundary()[patchi]))
+        {
+            const labelUList& fwS50 = mesh_.boundary()[patchi].faceCells();
+            forAll(fwS50, i)
+            {
+                tearLayerWall_[fwS50[i]] = true;
+            }
+        }
+    }
+    // Rule (iii)'s refusal (design section 8; report 37 (b)): progressive-
+    // only damage (d* <= d_p) stays out of the torn set only if
+    // thr w/h_P > d_p, i.e. h_P < (thr/d_p) w (4.09 w at today's d_p). The
+    // exact form, no rounding, no floor.
+    const scalar dpS50 = progressiveDamageCeiling();
+    const scalar thrS50 = damagePartitionKernel::tornThreshold(dpS50);
+    scalar hMin = vGreat, hMax = 0, sMin = vGreat, sMax = 0;
+    label nBelow = 0, nWall = 0;
+    forAll(tearLayerHP_, celli)
+    {
+        const scalar s = tearLayerShare(celli);
+        if (s < 1 && !(thrS50*s > dpS50))
+        {
+            FatalErrorInFunction
+                << "phaseClotProperties key `tearLayerWidth` = "
+                << tearLayerWidth_ << " m is refused on this mesh: cell "
+                << celli << " has h_P = " << tearLayerHP_[celli] << " m, so "
+                << "its rule (iii) threshold " << thrS50 << " x w/h_P = "
+                << thrS50*s << " is not above d_p = " << dpS50 << " and "
+                << "progressive-only damage would join the torn set (refused "
+                << "for h_P >= " << thrS50/dpS50 << " w; design 2026-12-15-S50 "
+                << "section 8)." << exit(FatalError);
+        }
+        hMin = min(hMin, tearLayerHP_[celli]);
+        hMax = max(hMax, tearLayerHP_[celli]);
+        sMin = min(sMin, s);
+        sMax = max(sMax, s);
+        if (s < 1) { ++nBelow; }
+        if (tearLayerWall_[celli]) { ++nWall; }
+    }
+    reduce(hMin, minOp<scalar>());
+    reduce(hMax, maxOp<scalar>());
+    reduce(sMin, minOp<scalar>());
+    reduce(sMax, maxOp<scalar>());
+    reduce(nBelow, sumOp<label>());
+    reduce(nWall, sumOp<label>());
+    Info<< "PHASE_CLOT_S50_CONFIG tearLayerWidth=" << tearLayerWidth_
+        << " form=G membership=iii beAtLayerEvent=identityConvention"
+        << " cells=" << returnReduce(nC, sumOp<label>())
+        << " cellsShareBelowOne=" << nBelow << " wallCells=" << nWall
+        << " hPMin=" << hMin << " hPMax=" << hMax
+        << " sMin=" << sMin << " sMax=" << sMax
+        << " progressiveCeiling=" << dpS50 << " tornThreshold=" << thrS50
+        << " tornThresholdMin=" << thrS50*min(sMin, scalar(1))
+        << " refusedAtHPOverW=" << thrS50/dpS50
+        << " rule=" << (nBelow > 0 ? "layerWhereShareBelowOne" : "todayInEveryCell")
+        << endl;
 }
 
 
@@ -9719,7 +10028,7 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveElasticStrain()
         beSweepChange_ = beTransport::solve
         (
             be_, phiS, gradVs, beRelax_, beCorrectors_, ddtName,
-            false
+            false, &beDCRate_, &beDCLimited_, &beDCActive_
         );
         // S17 A: the pending fibre's rotation and UNI, ONCE PER STEP, from
         // the SAME gradient that just stretched be (09 section 2).
@@ -9769,11 +10078,25 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveElasticStrain()
     // a cell whose det has already collapsed cannot put an inf into a
     // whole-field operation.
     {
-        const volSymmTensorField tAdv
+        // S39 (design rev. 2b am. 3): the advection the solve applied on the
+        // skeleton flux it transports be with: the applied correction rate
+        // beDCRate_ (= alpha c(be^L)) minus the upwind divergence, here on
+        // the final be_. Log only: detRateAdvection is not comparable with a
+        // pre-S39 run's, and no gate reads it.
+        const surfaceScalarField phiSkelBeTerm(skeletonFlux());
+        const symmTensorField tAdvUp
         (
-            -fvc::div(phi_, be_, "div(phi,be)")
+            fvc::surfaceIntegrate
+            (
+                phiSkelBeTerm
+               *upwind<symmTensor>(mesh, phiSkelBeTerm).interpolate(be_)
+            )()
         );
-        const volSymmTensorField tNonCons(be_*fvc::div(phi_));
+        const symmTensorField tAdv(beDCRate_ - tAdvUp);
+        const symmTensorField tNonCons
+        (
+            be_.primitiveField()*fvc::surfaceIntegrate(phiSkelBeTerm)()
+        );
         const volSymmTensorField tStretch
         (
             beTransport::stretch(be_, tGradU(), false)
@@ -9785,8 +10108,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveElasticStrain()
 
         const symmTensorField& bp = be_.primitiveField();
         const symmTensorField& bo = be_.oldTime().primitiveField();
-        const symmTensorField& ad = tAdv.primitiveField();
-        const symmTensorField& nc = tNonCons.primitiveField();
+        const symmTensorField& ad = tAdv;
+        const symmTensorField& nc = tNonCons;
         const symmTensorField& st = tStretch.primitiveField();
         const symmTensorField& rx = tRelax.primitiveField();
         // S6c-2: THE PHASE INDICATOR, NOT c. c = 1 - 2*ind exactly,
@@ -12518,6 +12841,27 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveContentComponents
             }
             thetaPendingBEqn.solve();
             thetaPendingB_.correctBoundaryConditions();
+            // S49 F-A (design 2026-12-15-S49 section 5; red team 16 C5): the
+            // solve above skips the components in a direction the mesh does
+            // not solve (z empty: xz and yz), which left them at the cell's
+            // old value while the taut content was carried, so C_B/thetaTaut
+            // was not a convex combination of its donors. They are solved
+            // here from the SAME assembled, scaled matrix with
+            // thetaPendingB's own solver entry (skippedComponentSolve.H; no
+            // fvSolution key). The components solved above are not written.
+            skippedComponentSolve::solve
+            (
+                thetaPendingBEqn,
+                thetaPendingB_,
+                mesh_.solution().solverDict
+                (
+                    thetaPendingB_.select
+                    (
+                        !mesh_.schemes().steady()
+                     && solutionControl::finalIteration(mesh_)
+                    )
+                )
+            );
 
             fvScalarMatrix thetaPendingPEqn
             (
@@ -12551,6 +12895,45 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveContentComponents
                 }
                 thetaTautEqn.solve();
                 thetaTaut_.correctBoundaryConditions();
+            }
+            // S49 F-C (logging only): G-glob's terms. rho = |(C_B.xz,
+            // C_B.yz)|/thetaTaut at the predictor's old-time values and at
+            // its result, over the cells that carry on BOTH sides
+            // (>= fibreReadMin(), the quotient P-LS itself forms).
+            {
+                const symmTensorField& cB0 =
+                    thetaPendingB_.oldTime().primitiveField();
+                const scalarField& tT0 =
+                    thetaTaut_.oldTime().primitiveField();
+                const symmTensorField& cB1 = thetaPendingB_.primitiveField();
+                const scalarField& tT1 = thetaTaut_.primitiveField();
+                const scalar readMinS49 = fibreReadMin();
+                label nTilt = 0;
+                scalar tilt0 = 0, tilt1 = 0;
+                forAll(tT1, celli)
+                {
+                    const scalar t0 = tT0[celli], t1 = tT1[celli];
+                    if (t0 >= readMinS49 && t1 >= readMinS49)
+                    {
+                        ++nTilt;
+                        tilt0 = max
+                        (
+                            tilt0,
+                            std::hypot(cB0[celli].xz()/t0, cB0[celli].yz()/t0)
+                        );
+                        tilt1 = max
+                        (
+                            tilt1,
+                            std::hypot(cB1[celli].xz()/t1, cB1[celli].yz()/t1)
+                        );
+                    }
+                }
+                reduce(nTilt, sumOp<label>());
+                reduce(tilt0, maxOp<scalar>());
+                reduce(tilt1, maxOp<scalar>());
+                s49TiltCells_ = nTilt;
+                s49TiltBefore_ = tilt0;
+                s49TiltAfter_ = tilt1;
             }
         }
 
@@ -17490,7 +17873,11 @@ void Foam::solvers::phaseClotAxisymmetricFluid::solveBlockCoupledStep()
                 outPiVsL = magVs;
                 outPiCellL = i;
             }
-            if (dsL[i] > dpL && dsL[i] < thrL && magVs > mVsL)
+            if
+            (
+                dsL[i] > dpL && dsL[i] < tearLayerThreshold(i, thrL)
+             && magVs > mVsL
+            )
             {
                 mVsL = magVs;
                 mCellL = i;
@@ -20009,6 +20396,8 @@ void Foam::solvers::phaseClotAxisymmetricFluid::writeBalanceDiagnostic()
             << " beDetError=" << beDetError_
             << " beDetErrorPost=" << beDetErrorPost_
             << " beSweepChange=" << beSweepChange_
+            << " beDCLimited=" << beDCLimited_
+            << " beDCActive=" << beDCActive_
             << nl;
 
         // Emitted on the same terms the stage-1 gate used, so the assessor's
@@ -21630,6 +22019,136 @@ void Foam::solvers::phaseClotAxisymmetricFluid::restoreRestartState()
 }
 
 
+void Foam::solvers::phaseClotAxisymmetricFluid::reportPendingFibreBound()
+{
+    // S49 F-C (design 2026-12-15-S49 section 5; logging only): ONE LINE
+    // PER STEP, at the end of the step, after every writer of the fibre.
+    //   eventStretchMax  the running maximum of the event stretch lE over
+    //                    every transfer (tear and ramp) since this process
+    //                    started; NOT persisted, so a restarted run prints
+    //                    `none` until its own first transfer;
+    //   maxLfCarrier     max lf over the carrier cells (thetaTaut >=
+    //                    fibreReadMin()), carrierCells of them;
+    //   maxLfContent     the same where the indicator is >= 1e-4 as well
+    //                    (docket 20261214-1228 reports 08, 13: the census
+    //                    threshold), contentCells of them;
+    //   momentPerTaut    sum(thetaTaut T(lf) V)/sum(thetaTaut V), carrier
+    //                    cells;
+    //   tiltMaxBefore, tiltMaxAfter, gGlob
+    //                    max rho over tiltCells before and after this
+    //                    step's pending predictor and their ratio;
+    //                    `unbounded` where rho rose from 0 or the ratio
+    //                    is not representable.
+    // An empty population or a zero denominator prints `none`, never a
+    // number.
+    const volScalarField indS49(phaseIndicator());
+    const scalarField& indI = indS49.primitiveField();
+    const scalarField& carS49 = fibreCarrier().primitiveField();
+    const scalarField& lfI = pendingStretch_.primitiveField();
+    const scalarField& volI = mesh_.V();
+    const scalar readMinS49 = fibreReadMin();
+    label nCarrier = 0, nContent = 0;
+    scalar lfCarrier = 0, lfContent = 0, moment = 0, taut = 0;
+    forAll(carS49, celli)
+    {
+        if (carS49[celli] >= readMinS49)
+        {
+            ++nCarrier;
+            lfCarrier = max(lfCarrier, lfI[celli]);
+            const scalar wS49 = carS49[celli]*volI[celli];
+            taut += wS49;
+            moment += wS49*fibreReleaseKernel::fibreTension(lfI[celli]);
+            if (indI[celli] >= 1e-4)
+            {
+                ++nContent;
+                lfContent = max(lfContent, lfI[celli]);
+            }
+        }
+    }
+    reduce(nCarrier, sumOp<label>());
+    reduce(nContent, sumOp<label>());
+    reduce(lfCarrier, maxOp<scalar>());
+    reduce(lfContent, maxOp<scalar>());
+    reduce(moment, sumOp<scalar>());
+    reduce(taut, sumOp<scalar>());
+    Info<< "PHASE_CLOT_S49 step=" << runTime.timeIndex()
+        << " time=" << runTime.userTimeValue()
+        << " eventStretchMax=";
+    if (s49EventStretchMax_ > 0) { Info<< s49EventStretchMax_; }
+    else { Info<< "none"; }
+    Info<< " carrierCells=" << nCarrier << " maxLfCarrier=";
+    if (nCarrier > 0) { Info<< lfCarrier; }
+    else { Info<< "none"; }
+    Info<< " contentCells=" << nContent << " maxLfContent=";
+    if (nContent > 0) { Info<< lfContent; }
+    else { Info<< "none"; }
+    Info<< " momentPerTaut=";
+    if (taut > 0) { Info<< moment/taut; }
+    else { Info<< "none"; }
+    if (s49TiltCells_ > 0)
+    {
+        Info<< " tiltCells=" << s49TiltCells_
+            << " tiltMaxBefore=" << s49TiltBefore_
+            << " tiltMaxAfter=" << s49TiltAfter_ << " gGlob=";
+        // after/before overflows only where after > vGreat before.
+        if (!(s49TiltBefore_ > 0))
+        {
+            Info<< (s49TiltAfter_ > 0 ? "unbounded" : "none");
+        }
+        else if
+        (
+            s49TiltBefore_ >= 1 || s49TiltAfter_ <= vGreat*s49TiltBefore_
+        )
+        {
+            Info<< s49TiltAfter_/s49TiltBefore_;
+        }
+        else
+        {
+            Info<< "unbounded";
+        }
+    }
+    else
+    {
+        Info<< " tiltCells=";
+        if (s49TiltCells_ < 0) { Info<< "none"; }
+        else { Info<< s49TiltCells_; }
+        Info<< " tiltMaxBefore=none tiltMaxAfter=none gGlob=none";
+    }
+    Info<< endl;
+    // the predictor's terms belong to the step that ran it
+    s49TiltCells_ = -1;
+    s49TiltBefore_ = 0;
+    s49TiltAfter_ = 0;
+
+    if (runTime.writeTime())
+    {
+        // AT EACH WRITE: the running maxima of the gradient entries in
+        // directions the mesh does not solve, as the rotation read them
+        // (L = grad(Vs)^T: xz and yz tilt an in-plane fibre, zx and zy a
+        // z fibre). discardedComponents: how many of the nine the mesh
+        // marks unsolved (4 with z empty; 0: nothing is discarded and the
+        // four read 0).
+        const pTraits<tensor>::labelType solvedL
+        (
+            mesh_.validComponents<tensor>()
+        );
+        label nDiscarded = 0;
+        for (direction c = 0; c < tensor::nComponents; ++c)
+        {
+            if (solvedL[c] == -1) { ++nDiscarded; }
+        }
+        Info<< "PHASE_CLOT_S49_DISCARDED step=" << runTime.timeIndex()
+            << " time=" << runTime.userTimeValue()
+            << " discardedComponents=" << nDiscarded
+            << " gradVsXZ=" << s49DiscardedMax_[tensor::XZ]
+            << " gradVsYZ=" << s49DiscardedMax_[tensor::YZ]
+            << " gradVsZX=" << s49DiscardedMax_[tensor::ZX]
+            << " gradVsZY=" << s49DiscardedMax_[tensor::ZY]
+            << endl;
+    }
+}
+
+
 void Foam::solvers::phaseClotAxisymmetricFluid::reportLoadRatio() const
 {
     // S25 E (design 2026-10-10-S25 section 2E; S25 01 Q3): O(N) reductions,
@@ -21921,6 +22440,9 @@ void Foam::solvers::phaseClotAxisymmetricFluid::postSolve()
 
     // S25 E: the load ratio, after the pressure solve.
     reportLoadRatio();
+
+    // S49 F-C: the pending fibre's stretch against the event bound.
+    reportPendingFibreBound();
 
     // S46 E11: the Gate 3 edge line (nothing when the entry is absent).
     writeGate3Probe();

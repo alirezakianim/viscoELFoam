@@ -649,13 +649,17 @@ def notebook_refusals():
     kw = dict(say=lambda _l: None, one_core=one_core)
     # every live launch is tested: a probe launch and BATCH 93 refuse RESUME_FROM, only a seeded launch accepts it
     live = {(b, l) for b, ls in names["LAUNCHES"].items() for l in ls}
-    assert live <= set(probes) | set(seeded) | {(93, 1)}, f"live launches with no RESUME_FROM case here: {sorted(live - set(probes) - set(seeded) - {(93, 1)})}"
+    # a Sapelo2-only batch without a launch_plan branch (BATCH 112): the cell stops at its SAPELO2-ONLY refusal before launch_plan reads RESUME_FROM (judged by
+    # scripts/check_notebook_launch_cell.py); its resume is hpc/submit_child.sh --resume. BATCH 111 keeps its own rows below.
+    sapelo2 = {(b, l) for b, l in live if b in names["SAPELO2_ONLY_BATCHES"] and b != 111}
+    assert live <= set(probes) | set(seeded) | {(93, 1)} | sapelo2, f"live launches with no RESUME_FROM case here: {sorted(live - set(probes) - set(seeded) - {(93, 1)} - sapelo2)}"
     rows = [(f"probe launch {b}/{l}", (lambda b=b, l=l: plan(b, l, *args, resume_from=res, **kw)), "PROBE") for b, l in probes if (b, l) in live and b != 111]
-    # BATCH 111 (a continuation's later session is the S45 resume of its own earlier session): a probe launch ACCEPTS RESUME_FROM of its own run, and REFUSES one that names the SOURCE run (57a item 2)
-    for b, l in probes:
-        if b == 111 and (b, l) in live:
-            source = fn["PROBE_RUNS"][(b, l)][2]
-            rows.append((f"{b}/{l} resumed from its SOURCE run {source}", lambda b=b, l=l, source=source: plan(b, l, *args, resume_from=f"/content/drive/MyDrive/x/{source}-am2020-main-case/case-after-run-AM2020_planar_mural_detachment.tar.gz", **kw), "names the SOURCE run"))
+    # BATCH 111 at t=0 (docket 20261211-0956-sapelo2-setup D6; the probe-resume rows retired with its continuations): every launch is SEEDED; a later session RESUMES its own run (accepted below with
+    # the other seeded launches) and REFUSES a RESUME_FROM that names the run it was seeded from, 20261112-121136 (57a item 2: the runner would repeat session 1)
+    b111 = [(b, l) for b, l in seeded if b == 111]
+    assert 111 not in names["LAUNCHES"] or len(b111) == len(names["LAUNCHES"][111]), f"BATCH 111 launches that are not seeded: {sorted(set(names['LAUNCHES'][111]) - {l for _b, l in b111})}"
+    for b, l in b111:
+        rows.append((f"{b}/{l} resumed from its SEED run 20261112-121136", lambda b=b, l=l: plan(b, l, *args, resume_from="/content/drive/MyDrive/x/20261112-121136-am2020-main-case/case-after-run-AM2020_planar_mural_detachment.tar.gz", **kw), "names the SOURCE run"))
     rows.append(("BATCH 93", lambda: plan(93, 1, *args, resume_from=res, **kw), "RESUME_FROM must be empty"))
     for seeded_batch, seeded_launch in seeded:
         rows.append((f"RESTART_FROM {seeded_batch}/{seeded_launch}", lambda b=seeded_batch, l=seeded_launch: plan(b, l, *args, restart_from="/x/case-after-run-a.tar.gz", resume_from=res, **kw), "RESUME_FROM and RESTART_FROM"))
@@ -668,10 +672,6 @@ def notebook_refusals():
             refusals[label] = True
         else:
             raise AssertionError(f"RESUME_FROM was accepted with {label}")
-    for b, l in probes:      # the own-run resume of a BATCH 111 continuation: accepted, the same child, and (cell lines below) --restart-from RESUME_FROM
-        if b == 111 and (b, l) in live:
-            own = "/content/drive/MyDrive/x/20261211-010101-am2020-main-case/checkpoint"      # a session-1 run id of its own, not the source's
-            assert plan(b, l, *args, resume_from=own, **kw)["only"] == names["LAUNCHES"][b][l][0], (b, l)
     for seeded_batch, seeded_launch in seeded:
         got = plan(seeded_batch, seeded_launch, *args, resume_from=res, seed_from="", **kw)
         got2 = plan(seeded_batch, seeded_launch, *args, resume_from=res, seed_from="/c/20261112-121136-am2020-main-case/case-after-run-G.tar.gz", **kw)
@@ -731,12 +731,14 @@ def _renamed_tarball(src_state: Path, out: Path, child: str) -> Path:
     return out
 
 
-@case("BATCH 111 --resume: a tarball is build-checked from its run folder's runner_result.json; a continuation resumes its OWN run, never its source's; a first restart refuses an own-run tarball")
+@case("BATCH 111 --resume: a tarball is build-checked from its run folder's runner_result.json; a seeded t=0 child resumes its OWN run")
 def resume_flag():
+    # BATCH 111 at t=0 (docket 20261211-0956-sapelo2-setup D6): every launch is a seeded cold start. The continuation rows (an own-run tarball refused without --resume, the source's tarball
+    # refused with it, the stale RESUME_FILE marker) retired with the last continuation: no active child reaches restart_source_child. Their rule stays in restart_driver.py; check_restart_driver.py holds it on fixtures.
     root, r = _SHARED["root"], _SHARED["run"]
     state = r.drive / r.states[-1]
-    cont, source = "W86_TK44_E", "W86_TK44"      # a continuation (restart_source_child W86_TK44 in the controls)
-    assert DRIVER.restart_sources([cont], nbsel.CONTROLS)[cont] == source, "the fixture child is not a continuation"
+    seeded = "W86_N1"      # a live BATCH 111 child, seeded from MCA_GATE (no restart_source_child)
+    assert DRIVER.restart_sources([seeded], nbsel.CONTROLS)[seeded] == seeded, "the fixture child is not a cold start"
 
     def run_folder(name, child, key):
         folder = root / "runs" / name
@@ -758,27 +760,18 @@ def resume_flag():
             return
         raise AssertionError(f"{label}: accepted")
     github = {"source": "github", "repo_digest": "d" * 64, "package_sha256": "z"}
-    own = run_folder("own", cont, github)
-    rec = go(own, cont, True, label="own")
-    assert rec["chosen"] == {cont: rec["chosen"][cont]} and (root / "dest_res_own" / cont / DRIVER.RESUME_FILE).is_file(), rec
-    refused(lambda: go(own, cont, False, label="own_noflag"), "needs --resume", "an own-run tarball without --resume")
-    refused(lambda: go(run_folder("other_build", cont, {"source": "github", "repo_digest": "e" * 64}), cont, True, label="ob"), "does not span builds", "a tarball written under another build")
-    refused(lambda: go(run_folder("no_result", cont, None), cont, True, label="nr"), "cannot be read", "a tarball whose run folder has no runner_result.json")
-    src_tar = run_folder("source", source, github)
-    go(src_tar, cont, False, label="src_first")      # a FIRST session restarts the source's run: accepted, as before
-    refused(lambda: go(src_tar, cont, True, label="src_resume"), "SOURCE run", "RESUME of the source run's tarball")
+    own = run_folder("own", seeded, github)
+    rec = go(own, seeded, True, label="own")
+    assert list(rec["chosen"]) == [seeded] and not (root / "dest_res_own" / seeded / DRIVER.RESUME_FILE).exists(), rec      # RESUME_FILE marks a continuation's own run only (restart_driver L1252)
+    refused(lambda: go(run_folder("other_build", seeded, {"source": "github", "repo_digest": "e" * 64}), seeded, True, label="ob"), "does not span builds", "a tarball written under another build")
+    refused(lambda: go(run_folder("no_result", seeded, None), seeded, True, label="nr"), "cannot be read", "a tarball whose run folder has no runner_result.json")
     # a child with no source (MCA_STEADY, a seeded cold start's session 2): the build check alone
     cold = run_folder("cold", CHILD, github)
     go(cold, CHILD, True, label="cold_ok")
     refused(lambda: go(run_folder("cold_other", CHILD, {"source": "github", "repo_digest": "f" * 64}), CHILD, True, label="co"), "does not span builds", "a cold child's tarball under another build")
     go(cold, CHILD, False, label="cold_first")      # without the flag, as before
-    # the marker of an earlier call must not be read by the next one (57a item 2, stale marker)
-    shared = root / "dest_stale"
-    NS["stage_restart"](str(own), [cont], DRIVER_PATH, shared, KEY, resume=True)
-    assert (shared / cont / DRIVER.RESUME_FILE).is_file()
-    NS["stage_restart"](str(src_tar), [cont], DRIVER_PATH, shared, KEY, resume=False)
-    assert not (shared / cont / DRIVER.RESUME_FILE).exists(), "the stale RESUME_FILE survived a second staging into the same folder"
-    return "own-run tarball: accepted with --resume, refused without; another build / no runner_result.json refused; the source's tarball refused with --resume, accepted without; a cold child checked by build only; no stale marker"
+    go(own, seeded, False, label="own_first")      # a seeded child has no source: without the flag its own tarball is a plain restart, as a cold child's
+    return "a seeded BATCH 111 child's own-run tarball: accepted with --resume (no RESUME_FILE: that marks a continuation) and without; another build / no runner_result.json refused; a cold child checked by build only"
 
 
 @case("--checkpoint-minutes: parsed (30 default, 0 off), negative refused; run_children_and_archive starts the threads only when given a store, and ends them")

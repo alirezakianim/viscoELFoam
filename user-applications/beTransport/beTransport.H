@@ -74,6 +74,11 @@
 #include "fvcDiv.H"
 #include "fvcGrad.H"
 #include "EulerDdtScheme.H"
+#include "upwind.H"
+#include "linear.H"
+#include "gaussConvectionScheme.H"
+#include "fvcSurfaceIntegrate.H"
+#include "beLimiterKernel.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -170,7 +175,26 @@ inline tmp<volSymmTensorField> stretch
 }
 
 
+//- The ddt part of the be equation alone (S39: eqn() and the correction's
+//  diagonal read the same matrix).
+inline tmp<fvSymmTensorMatrix> ddtMatrix
+(
+    volSymmTensorField& be,
+    const word& ddtScheme
+)
+{
+    return
+        ddtScheme == "Euler"
+      ? fv::EulerDdtScheme<symmTensor>(be.mesh()).fvmDdt(be)
+      : fvm::ddt(be);
+}
+
+
 //- Assemble  d(be)/dt + div(phi be) - be div(phi) = stretch - rTau (be - I).
+//
+//  S39 (design 2026-11-24-S39 sec. 1 step 1): the convection is upwind,
+//  built here, and reads no `div(phi,be)` entry; the bounded second-order
+//  part is solve()'s limited correction.
 //
 //  The div(phi) term makes the advection NON-CONSERVATIVE, which is what be
 //  requires: be is a state carried by material points, not a density. On an
@@ -203,17 +227,42 @@ inline tmp<fvSymmTensorMatrix> eqn
     (
         new fvSymmTensorMatrix
         (
+            ddtMatrix(be, ddtScheme)
+          + fv::gaussConvectionScheme<symmTensor>
             (
-                ddtScheme == "Euler"
-              ? fv::EulerDdtScheme<symmTensor>(be.mesh()).fvmDdt(be)
-              : fvm::ddt(be)
-            )
-          + fvm::div(phi, be, "div(phi,be)")
+                be.mesh(),
+                phi,
+                tmp<surfaceInterpolationScheme<symmTensor>>
+                (
+                    new upwind<symmTensor>(be.mesh(), phi)
+                )
+            ).fvmDiv(phi, be)
           - fvm::Sp(fvc::div(phi), be)
          ==
             stretch(be, gradU, traceFree)
           - fvm::Sp(rTau, be)
           + rTau*identity()
+        )
+    );
+}
+
+
+//- S39: the correction rate per volume, c = (1/V) sum_f phi (upwind -
+//  linear)_f(be) (design sec. 1 step 2). be^L + c/(ddt + rTau) moves the
+//  upwind step to the central one; solve() limits it.
+inline tmp<volSymmTensorField::Internal> correctionRate
+(
+    const volSymmTensorField& be,
+    const surfaceScalarField& phi
+)
+{
+    const fvMesh& mesh = be.mesh();
+    return fvc::surfaceIntegrate
+    (
+        phi
+       *(
+            upwind<symmTensor>(mesh, phi).interpolate(be)
+          - linear<symmTensor>(mesh).interpolate(be)
         )
     );
 }
@@ -246,6 +295,23 @@ inline tmp<fvSymmTensorMatrix> eqn
 //  held the temporal order at 1 until it was fixed. A single Euler step is a
 //  one-off O(dt^2) local error and does not degrade second order; the
 //  degenerate BDF2 step is O(dt) and does.
+//
+//  S39 (design 2026-11-24-S39 rev. 2a/2b): after each sweep's upwind solve
+//  (be^L) the correction D = c/(ddt + rTau) is added, cut per cell by alpha
+//  so the eigenvalues of be^L + alpha D stay inside the hull of the cell's
+//  candidates: be^L of the cell and of its upwind neighbours, and the
+//  congruence T_P be^n_X T_P^T (X = the cell and its upwind neighbours,
+//  T_P = I + dt gradU^T, dropped where det T_P <= 0), gathered once a step.
+//  Coupled faces add candidates from the neighbour side. The outputs, when
+//  asked for, are the final sweep's: rate = alpha c (the rate applied), the
+//  global counts of cells with alpha < 1 and with D != 0.
+//
+//  `upwindOnly` is a TEST-ONLY control (gate D9, 2026-12-11): it skips the
+//  limited correction, so be is the upwind step be^L alone. Its only caller is
+//  the stage-1 gate (beTransportGate, key upwindOnly), whose upwind control
+//  ladder must measure first order where S39 measures 1.73. The production
+//  call (phaseClotAxisymmetricFluid.C) does not pass it, so no dictionary key
+//  can switch the correction off in a production run.
 inline scalar solve
 (
     volSymmTensorField& be,
@@ -254,10 +320,78 @@ inline scalar solve
     const volScalarField& rTau,
     const label nCorr,
     const word& ddtScheme = word::null,
-    const bool traceFree = false
+    const bool traceFree = false,
+    symmTensorField* rateOut = nullptr,
+    label* nLimitedOut = nullptr,
+    label* nActiveOut = nullptr,
+    const bool upwindOnly = false
 )
 {
+    const fvMesh& mesh = be.mesh();
+    const label nCells = mesh.nCells();
+    const scalar dt = mesh.time().deltaTValue();
+    const labelUList& own = mesh.owner();
+    const labelUList& nei = mesh.neighbour();
+    const scalarField& phiI = phi.primitiveField();
+
+    // Once a step: the congruence candidates from be^n. The copy's coupled
+    // patches are refreshed so a processor patch reads be^n, not a stale
+    // buffer.
+    volSymmTensorField be0S39("be0S39", be.oldTime());
+    be0S39.correctBoundaryConditions();
+    const symmTensorField& b0 = be0S39.primitiveField();
+    const tensorField G
+    (
+        traceFree
+      ? tensorField(dev(gradU.primitiveField()))
+      : gradU.primitiveField()
+    );
+    scalarField cLo(nCells);
+    scalarField cHi(nCells);
+    boolList okT(nCells, false);
+    beLimiterKernel::congruenceBounds<label>
+    (
+        nCells, own.size(), own.cdata(), nei.cdata(), phiI.cdata(),
+        reinterpret_cast<const double*>(G.cdata()),
+        reinterpret_cast<const double*>(b0.cdata()), dt,
+        cLo.data(), cHi.data(), okT.data()
+    );
+    symmTensor cand(Zero);
+    forAll(mesh.boundary(), patchi)
+    {
+        if (!mesh.boundary()[patchi].coupled())
+        {
+            continue;
+        }
+        const labelUList& fc = mesh.boundary()[patchi].faceCells();
+        const scalarField& pPhi = phi.boundaryField()[patchi];
+        const symmTensorField nb0
+        (
+            be0S39.boundaryField()[patchi].patchNeighbourField()
+        );
+        forAll(fc, i)
+        {
+            if
+            (
+                pPhi[i] < 0 && okT[fc[i]]
+             && beLimiterKernel::congruence(G[fc[i]].v_, dt, nb0[i].v_, cand.v_)
+            )
+            {
+                beLimiterKernel::include(cand.v_, cLo[fc[i]], cHi[fc[i]]);
+            }
+        }
+    }
+
+    // The row's local diagonal per volume (rev. 2b am. 1, 2): the ddt
+    // coefficient, taken after a discarded ddtMatrix so it sees the same
+    // old-old state as every sweep, plus rTau. > 0: rDeltaT > 0, rTau >= 0.
+    ddtMatrix(be, ddtScheme);
+    scalarField diagRate(ddtMatrix(be, ddtScheme)().diag()/mesh.V());
+    diagRate += rTau.primitiveField();
+
     scalar change = 0;
+    label nLimited = 0;
+    label nActive = 0;
 
     for (label corr = 0; corr < max(nCorr, label(1)); ++corr)
     {
@@ -266,7 +400,70 @@ inline scalar solve
         fvSymmTensorMatrix beEqn(eqn(be, phi, gradU, rTau, ddtScheme, traceFree));
         beEqn.solve();
 
+        if (upwindOnly)
+        {
+            change = gMax(mag((be - bePrevSweep)().primitiveField()));
+            continue;
+        }
+
+        // be is be^L here. Every be^L candidate is gathered before any cell
+        // is corrected.
+        const symmTensorField c(correctionRate(be, phi)());
+        symmTensorField& bL = be.primitiveFieldRef();
+        scalarField Lmin(cLo);
+        scalarField Lmax(cHi);
+        beLimiterKernel::upwindBounds<label>
+        (
+            own.size(), own.cdata(), nei.cdata(), phiI.cdata(),
+            reinterpret_cast<const double*>(bL.cdata()),
+            Lmin.data(), Lmax.data()
+        );
+        forAll(mesh.boundary(), patchi)
+        {
+            if (!mesh.boundary()[patchi].coupled())
+            {
+                continue;
+            }
+            const labelUList& fc = mesh.boundary()[patchi].faceCells();
+            const scalarField& pPhi = phi.boundaryField()[patchi];
+            const symmTensorField nbL
+            (
+                be.boundaryField()[patchi].patchNeighbourField()
+            );
+            forAll(fc, i)
+            {
+                if (pPhi[i] < 0)
+                {
+                    beLimiterKernel::include(nbL[i].v_, Lmin[fc[i]], Lmax[fc[i]]);
+                }
+            }
+        }
+
+        symmTensorField rate(nCells, Zero);
+        beLimiterKernel::correctCells<label>
+        (
+            nCells, reinterpret_cast<double*>(bL.data()),
+            reinterpret_cast<const double*>(c.cdata()), diagRate.cdata(),
+            Lmin.cdata(), Lmax.cdata(), reinterpret_cast<double*>(rate.data()),
+            nLimited, nActive
+        );
+        be.correctBoundaryConditions();
+
         change = gMax(mag((be - bePrevSweep)().primitiveField()));
+
+        if (rateOut)
+        {
+            *rateOut = rate;
+        }
+    }
+
+    if (nLimitedOut)
+    {
+        *nLimitedOut = returnReduce(nLimited, sumOp<label>());
+    }
+    if (nActiveOut)
+    {
+        *nActiveOut = returnReduce(nActive, sumOp<label>());
     }
 
     return change;

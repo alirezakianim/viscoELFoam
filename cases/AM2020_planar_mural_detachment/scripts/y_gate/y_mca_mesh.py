@@ -18,6 +18,13 @@ own width; a 1% change of either width is a negative that must be refused. y_mca
     y_mca_mesh.py verify <pinned dictionary> <lengthened dictionary> [y_mca]   stdlib: re-derive, verify_pair, shape_gate on both, then every NEGATIVE (each must be refused);
                                                                        exit 0 / 1 (the series names the widths and the header; y_mca when absent)
     y_mca_mesh.py build  <lengthened dictionary> <out dir>             numpy + scipy (/usr/local/bin/python3): the replica arrays mca_*_ref and mca_facts (y_saddle_mesh.replica)
+    y_mca_mesh.py coarsen <lengthened dictionary> <out dictionary>      stdlib: Y_MCA_2H (below), every hex count n -> ceil(n/2), prints its facts (JSON)
+    y_mca_mesh.py verify-coarse <lengthened dictionary> <coarse dictionary>   stdlib: re-coarsen, verify_coarse, conformal, shape_gate, then every COARSE NEGATIVE; exit 0 / 1
+
+Y_MCA_2H (design research/designs/2026-12-11-case-oi160-h-2h.md Rev 1 section 2, R2.2; docket research/investigations/20261211-1750-case-oi160-h-2h/): the pinned lengthened
+dictionary mca_blockMeshDict_P1b_L914 with EVERY hex count n -> ceil(n/2) (z stays 1): vertices, polyLine/arc edges, patches and gradings (all simpleGrading (1 1 1)) kept byte for
+byte, so nothing moves and no topology changes; equal source counts give equal new counts, so every shared edge stays conformal (conformal() checks every edge two blocks share).
+140,250 -> 35,967 cells. Negatives (each must be refused): a non-conformal pair (one shared count changed), floor instead of ceil on one block, a vertex moved, a 1 deg deflection.
 """
 from __future__ import annotations
 
@@ -36,7 +43,7 @@ DEFLECTIONS_DEG = {1: 42.9, 2: -52.5}             # design section 2 (source 164
 W_D0 = 0.7937                                     # 2^(-1/3) = 0.79370 to the 4 digits the priced shape used (probes/na02_batch.sh YW=0.7937)
 ANGLE_TOL_DEG = 0.05                              # 1/20 of the 1 deg negative; the written vertices carry 13 digits (angle error ~1e-9 deg)
 NODE_TOL_D0 = 1e-6
-WIDTHS_D0 = {"y_mca": {1: W_D0, 2: W_D0}}        # per series; y_mcu (d1 0.8750 / d2 0.5833 D0, design 2026-11-12-case-y-mcu Amendment 1.1) retired with its children: revive it with its row
+WIDTHS_D0 = {"y_mca": {1: W_D0, 2: W_D0}}    # the coarsened Y of coarsen() below has the same widths (verify_coarsened reads the y_mca entry; its own series, y_mca_2h, retired 2026-12-15: revive it with its row)        # per series; y_mcu (d1 0.8750 / d2 0.5833 D0, design 2026-11-12-case-y-mcu Amendment 1.1) retired with its children: revive it with its row
 WIDTH_NEGATIVE_REL = 0.01                         # design section 5 item 1: a 1% change of either width is refused (the gate's 1e-6 D0 is 1/5800 of it)
 DAUGHTER_BLOCKS = {1: ("Up3", "C3"), 2: ("C4", "Lo3")}
 NAMES = {14: "Qo1", 15: "Qi1", 16: "Qx1", 17: "Oo1", 18: "Oi1", 19: "Ox1", 20: "Qo2", 21: "Qi2", 22: "Qx2", 23: "Oo2", 24: "Oi2", 25: "Ox2",
@@ -304,7 +311,146 @@ def build(new_path: str, out_dir: str) -> dict:
     return facts
 
 
+COARSEN_FACTOR = 2                                # design 2026-12-11-case-oi160-h-2h.md section 2: n -> ceil(n/2) ("coarser allowed, never finer", BRIEF D1/D5)
+COARSE_HEADER = ("/* Y_MCA_2H: the pinned lengthened measured-angle Y (mca_blockMeshDict_P1b_L914) with every hex count n -> ceil(n/{f}) (design\n"
+                 "   research/designs/2026-12-11-case-oi160-h-2h.md section 2). Written by scripts/y_gate/y_mca_mesh.py coarsen; vertices, edges, patches and gradings are the\n"
+                 "   source's byte for byte; {nc_src} -> {nc} cells. */\n")
+HEX_EDGES = {0: ((0, 1), (3, 2), (7, 6), (4, 5)), 1: ((0, 3), (1, 2), (5, 6), (4, 7)), 2: ((0, 4), (1, 5), (2, 6), (3, 7))}   # OpenFOAM hex: the four edges along i, j, k
+
+
+def _hexes(text: str) -> dict:
+    """{block name: (line index, the 8 vertex ids, [ni, nj, nk])} from the labelled hex lines"""
+    out = {}
+    for n, ln in enumerate(text.split("\n")):
+        m = M.BLOCK_RE.match(ln)
+        if m:
+            vs = tuple(int(x) for x in m.group(1).split("(", 1)[1].split(")")[0].split())
+            out[m.group(6)] = (n, vs, [int(m.group(2)), int(m.group(3)), int(m.group(4))])
+    return out
+
+
+def conformal(text: str) -> int:
+    """every block edge (an unordered vertex pair) carries ONE cell count in every block that holds it, else ValueError; -> the number of shared edges checked"""
+    seen, shared = {}, 0
+    for name, (_n, vs, cnt) in _hexes(text).items():
+        for d, edges in HEX_EDGES.items():
+            for a, b in edges:
+                e = (min(vs[a], vs[b]), max(vs[a], vs[b]))
+                if e in seen:
+                    shared += 1
+                    if seen[e][1] != cnt[d]:
+                        raise ValueError(f"edge {e} carries {seen[e][1]} cells in {seen[e][0]} but {cnt[d]} in {name}: a non-conformal pair")
+                else:
+                    seen[e] = (name, cnt[d])
+    return shared
+
+
+def _ncells(text: str) -> int:
+    return sum(c[0] * c[1] * c[2] for _n, _v, c in _hexes(text).values())
+
+
+def coarsen(src: str, factor: int = COARSEN_FACTOR) -> tuple[str, dict]:
+    M._facts(src)                                   # the 15 labelled blocks and 52 labelled vertices
+    lines = src.split("\n")
+    for name, (n, _vs, (i, j, k)) in _hexes(src).items():
+        m = M.BLOCK_RE.match(lines[n])
+        lines[n] = f"{m.group(1)}({-(-i // factor)} {-(-j // factor)} {-(-k // factor)}){m.group(5)}"
+    text = "\n".join(lines)
+    text = COARSE_HEADER.format(f=factor, nc_src=_ncells(src), nc=_ncells(text)) + text[text.index("*/") + 2:].lstrip("\n")
+    return text, {"cells_src": _ncells(src), "cells": _ncells(text), "shared_edges": conformal(text),
+                  "counts": {nm: c for nm, (_n, _v, c) in _hexes(text).items()}}
+
+
+def verify_coarse(src: str, new: str, factor: int = COARSEN_FACTOR) -> dict:
+    """the coarse dictionary differs from its source ONLY in the hex counts, each ceil(n/factor), and is conformal"""
+    def body(t):
+        ls = t.split("\n")
+        return [x for x in ls[next(k for k, x in enumerate(ls) if "*/" in x) + 1:] if x.strip()]
+    la, lb = body(src), body(new)
+    if len(la) != len(lb):
+        raise ValueError(f"the line count differs ({len(la)} vs {len(lb)}): a topology edit")
+    for x, y in zip(la, lb):
+        if x == y:
+            continue
+        a, b = M.BLOCK_RE.match(x), M.BLOCK_RE.match(y)
+        if not (a and b and a.group(1) == b.group(1) and a.group(5) == b.group(5)):
+            raise ValueError(f"an unexpected line difference (only hex counts may change): {x.strip()[:90]!r} vs {y.strip()[:90]!r}")
+        want = [-(-int(a.group(g)) // factor) for g in (2, 3, 4)]
+        got = [int(b.group(g)) for g in (2, 3, 4)]
+        if got != want:
+            raise ValueError(f"block {a.group(6)}: counts {got}, not ceil({[int(a.group(g)) for g in (2, 3, 4)]}/{factor}) = {want}")
+    if len(_hexes(new)) != len(_hexes(src)):
+        raise ValueError("a hex block was added or removed")
+    return {"cells_src": _ncells(src), "cells": _ncells(new), "shared_edges": conformal(new)}
+
+
+def _coarse_negatives(new: str) -> list:
+    """(label, mutated text): verify_coarse(src, text), conformal(text) or shape_gate(text) must refuse each"""
+    hx = _hexes(new)
+    lines = new.split("\n")
+    def cnt(name, ijk):
+        ls = list(lines)
+        n = hx[name][0]
+        m = M.BLOCK_RE.match(ls[n])
+        ls[n] = f"{m.group(1)}({ijk[0]} {ijk[1]} {ijk[2]}){m.group(5)}"
+        return "\n".join(ls)
+    i, j, k = hx["Ce0"][2]
+    v = M._facts(new)["v"]
+    ls = list(lines)
+    n0, _nm, x0, y0, z0 = v[14]
+    m = M.VERT_RE.match(ls[n0])
+    ls[n0] = f"{m.group(1)}({x0 + 1e-7:.12e} {y0:.12e} {z0:.6e}){m.group(5)}"
+    moved = "\n".join(ls)
+    c, s_ = math.cos(math.radians(1.0)), math.sin(math.radians(1.0))
+    ls = list(lines)
+    for vid, (n, nm, x, y, z) in v.items():
+        if nm[0] in "QO" and nm[-1] == "1":
+            mm = M.VERT_RE.match(ls[n])
+            ls[n] = f"{mm.group(1)}({c * x - s_ * y:.12e} {s_ * x + c * y:.12e} {z:.6e}){mm.group(5)}"
+    return [("Ce0 one cell more across (non-conformal with Up1/Ce1 neighbours)", cnt("Ce0", (i, j + 1, k))),
+            ("Up0 floor(659/2) = 329 along x, not ceil 330 (wrong cell count; non-conformal with Ce0)", cnt("Up0", (329,) + tuple(hx["Up0"][2][1:]))),
+            ("vertex 14 Qo1 moved 0.1 um in x", moved),
+            ("daughter 1 deflected +1 deg (43.9)", "\n".join(ls))]
+
+
+def verify_coarsened(src_path: str, new_path: str, series: str = "y_mca") -> int:      # the coarse Y carries the y_mca widths
+    src, new = Path(src_path).read_text(), Path(new_path).read_text()
+    if coarsen(src)[0] != new:
+        print("FAIL: the coarse dictionary is not what coarsen() writes from the lengthened one (hand edit?)")
+        return 1
+    print(f"verify_coarse: ok {json.dumps(verify_coarse(src, new))}")
+    print(f"shape_gate (coarse): ok {json.dumps(shape_gate(new, widths=WIDTHS_D0[series]))}")
+    bad = 0
+    for label, mut in _coarse_negatives(new):
+        try:
+            verify_coarse(src, mut)
+            conformal(mut)
+            shape_gate(mut, widths=WIDTHS_D0[series])
+        except (ValueError, KeyError, StopIteration, IndexError) as e:
+            print(f"negative refused: {label}: {str(e)[:110]}")
+        else:
+            print(f"NEGATIVE ACCEPTED (the validator cannot fail): {label}")
+            bad += 1
+    negs = _coarse_negatives(new)
+    for label, fn, mut in ((negs[0][0], conformal, negs[0][1]), (negs[3][0], lambda t: shape_gate(t, widths=WIDTHS_D0[series]), negs[3][1])):   # each check ALONE must fail its own negative
+        try:
+            fn(mut)
+        except ValueError as e:
+            print(f"negative refused by {getattr(fn, '__name__', 'shape_gate')} alone: {label}: {str(e)[:100]}")
+        else:
+            print(f"NEGATIVE ACCEPTED by the single check: {label}")
+            bad += 1
+    return 1 if bad else 0
+
+
 def main(argv) -> int:
+    if len(argv) == 3 and argv[0] == "coarsen":
+        text, facts = coarsen(Path(argv[1]).read_text())
+        Path(argv[2]).write_text(text)
+        print(json.dumps(facts, indent=1))
+        return 0
+    if len(argv) == 3 and argv[0] == "verify-coarse":
+        return verify_coarsened(argv[1], argv[2])
     if len(argv) in (3, 4) and argv[0] == "derive" and (len(argv) == 3 or argv[3] in WIDTHS_D0):
         text, facts = derive(Path(argv[1]).read_text(), series=argv[3] if len(argv) == 4 else "y_mca")
         Path(argv[2]).write_text(text)

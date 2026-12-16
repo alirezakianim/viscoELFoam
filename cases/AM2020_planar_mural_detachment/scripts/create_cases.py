@@ -27,6 +27,9 @@ from pathlib import Path
 # output budget guard below.
 PER_TIME_DIR_GB = 19.5 / 1024.0
 OUTPUT_BUDGET_GB = 8.0
+# The stopAtClockTime backstop of one session of a Y / wide-series child (was 11 h, one Colab session): 166 h = one Sapelo2 job under --time=7-00:00:00 (168 h) less 0.1 h startup and <= 0.5 h archive, ceiling 166.6 h
+# (docket research/investigations/20261211-0956-sapelo2-setup, 20-design.md section 2 (f) and L126, DECISIONS D6). A child that asks for more than 11 h cannot run in a Colab VM: the notebook refuses such a batch (SAPELO2_ONLY_BATCHES).
+Y_WALL_BUDGET_MAX_H = 166.0
 
 
 # S21 section 1.2: the 78 options the solver now runs built in, at the raw
@@ -590,6 +593,12 @@ def s22_key_refusal(child: dict) -> None:
                 f"{cid}: block_solver_reproducible is MKL's conditional-numerical-"
                 f"reproducibility switch; under block_linear_solver umfpack it would "
                 f"be silently inert (S22 section 2.6).")
+    if "be_div_scheme" in child:
+        raise ValueError(
+            f"{cid}: be_div_scheme is refused: since S39 (design 2026-11-24-S39-be-transport-"
+            f"strict-bounds sec. 3) the solver builds the be convection in code and reads no "
+            f"div(phi,be) entry, so the key would be silently inert; a pre-S39 library keeps "
+            f"Gauss upwind from the template.")
     if "solver_library" in child:
         _l = child["solver_library"]
         if not isinstance(_l, str) or _l not in SOLVER_LIBRARIES:
@@ -2041,7 +2050,9 @@ ADAPTIVE_DT_LIBRARIES = ("s36",)           # the one library an adaptive_dt (or 
 GATE_LIBRARIES = ("s37",)                  # S40 G40-6 (BATCH 98): the libraries a cold-start step-count child (stop_after_step, no restart key) of a wide series may name besides ADAPTIVE_DT_LIBRARIES
 RESTART_KINDS = {"step_halved": {"keys": ("max_co", "max_delta_t_s", "be_accuracy_epsilon"), "wall_budget_max_h": 1.5},
                  "fixed_dt": {"keys": (FIXED_DT_KEY, "restart_price", "child_cap_gib", "solver_library", "end_time_s"), "wall_budget_max_h": FIXED_DT_WARMUP_WALL_MAX_H},      # solver_library and end_time_s: the warm-up's (fixed_dt_refusal; S41 Stage 0)
-                 "continuation": {"keys": ("end_time_s", "write_interval_s"), "wall_budget_max_h": 11.0},      # S41 W86_S41C: continuation_refusal holds it (it is no probe); W86_TC adds solver_library s37 there
+                 "continuation": {"keys": ("end_time_s", "write_interval_s"), "wall_budget_max_h": 11.0},
+                 "bc_change": {"keys": ("end_time_s", "write_interval_s"), "wall_budget_max_h": 20.0},
+                 "tear_layer": {"keys": ("end_time_s", "write_interval_s"), "wall_budget_max_h": 2.0},      # S50 probe (D10, design D-b (0)): tear_layer_restart_refusal holds it; 2.0 h = 6.5 x W86_M22_E's 1114 s for 24.2 -> 36.3 ms (design D-b, log ClockTime)      # BATCH 113 (arm design Rev 4 sec. 3, 6: F --time 20 h): bc_change_refusal holds it (it is no probe)      # S41 W86_S41C: continuation_refusal holds it (it is no probe); W86_TC adds solver_library s37 there
                  "adaptive_dt": {"keys": (FIXED_DT_KEY, "restart_price", "child_cap_gib", "solver_library"), "wall_budget_max_h": ADAPTIVE_DT_WALL_MAX_H},      # the last two are output-pricing keys, not physics: the series' 3.0 GiB child cap applies
                  # probe_arm (BATCH 96, design research/designs/2026-11-24-probe-late-slide.md rev. 1 + rev. 1a section 1-2, 7, 8): a tarball restart of the production child MCA_TT_S36_R18's write 1370 (D, run 20261120-205849) that differs from it in AT MOST ONE
                  # arm key (tau_v_s x2.00, tear_indicator_min 0.5, solver_library s36) and in the extra movie fields it writes (movie_extra_fields); restart_state_release "s34" is REQUIRED (D's log carries the S34 markers). One measuring child at a time: the keys are read by
@@ -2354,6 +2365,42 @@ def s48_write_tear_measure(props: Path, child: dict) -> None:
         raise ValueError(f"{child['child_id']}: tearStretchMeasure written as {got!r}, the child names {child[TEAR_MEASURE_KEY]!r}")
 
 
+# S50 (design research/designs/2026-12-15-S50-intact-flank-layer.md rev. 2.2 sections 5 and 8; OI-160 D10): the tear-layer width w of form G, in SIMULATION (run) units, metres
+# (0.42e-6 for D10's w = 21.6 um physical, a stated assumption). A model OPTION with no default: a child that names it gets `tearLayerWidth <w>;` in phaseClotProperties, every other dictionary is
+# byte-identical. The solver refuses w not finite or <= 0, the key with tearIndicatorMin, with tearStretchMeasure total, on a mesh without one empty front/back pair, and h_P >= (thr/d_p) w (rule (iii));
+# the generator refuses the same where it can see them, and the key where it would be silently inert. It cannot see h_P (cell areas exist only after blockMesh): that refusal is the solver's alone.
+TEAR_LAYER_KEY = "tear_layer_width_m"
+
+
+def s50_tear_layer_refusal(child: dict) -> None:
+    """tear_layer_width_m (S50 section 8): a finite float > 0; never with tear_indicator_min or tear_stretch_measure total (the solver's own refusals, in its words); only on a clot (lt) child of
+    the planar Y series (a gate or steady child has no tear, and the wedge series has no clot child: silently inert there); never with solver_library (an older release never reads it)."""
+    if TEAR_LAYER_KEY not in child:
+        return
+    cid, w = child["child_id"], child[TEAR_LAYER_KEY]
+    if type(w) is not float or not math.isfinite(w) or not w > 0:
+        raise ValueError(f"{cid}: {TEAR_LAYER_KEY} {w!r} must be a finite float > 0 (w in simulation metres, no default; design S50 section 8: the solver refuses it otherwise)")
+    if "tear_indicator_min" in child:
+        raise ValueError(f"{cid}: {TEAR_LAYER_KEY} with tear_indicator_min is refused: the late-slide gate blocks the tear the layer rule converts (design S50 section 8)")
+    if child.get(TEAR_MEASURE_KEY) == "total":
+        raise ValueError(f"{cid}: {TEAR_LAYER_KEY} with tear_stretch_measure total is refused: at be = I the measure cbrt(phi0/a) can still exceed lc, a per-step re-fire (design S50 section 8)")
+    if child.get("series") not in Y_MM_SERIES or child.get("mm_role") != "lt":
+        raise ValueError(f"{cid}: {TEAR_LAYER_KEY} is read only on a clot (lt) child of the planar series {', '.join(Y_MM_SERIES)}: a gate or steady child has no tear and a wedge series no empty front/back pair (design S50 section 8); here it would be silently inert or refused")
+    if child.get("solver_library") is not None:
+        raise ValueError(f"{cid}: {TEAR_LAYER_KEY} on solver_library {child['solver_library']!r}: that release predates the key and never reads it, so it would be silently inert (design S50)")
+
+
+def s50_write_tear_layer(props: Path, child: dict) -> None:
+    """`tearLayerWidth <w>;` into phaseClotProperties ONLY for a child that names tear_layer_width_m, then read back from the written file (exactly once with the child's value; none otherwise)."""
+    if TEAR_LAYER_KEY in child:
+        add_or_replace_entry(props, "tearLayerWidth", repr(float(child[TEAR_LAYER_KEY])))
+    text = re.sub(r"//[^\n]*", "", props.read_text())
+    got = re.findall(r"(?m)^\s*tearLayerWidth\s+([^;\s]+)\s*;", text)
+    want = [float(child[TEAR_LAYER_KEY])] if TEAR_LAYER_KEY in child else []
+    if [float(g) for g in got] != want or len(re.findall(r"\btearLayerWidth\b", text)) != len(want):
+        raise ValueError(f"{child['child_id']}: tearLayerWidth written as {got!r}, expected {want!r} (design S50 section 5)")
+
+
 def s48_arm_stray_refusal(child: dict) -> None:
     """The s48_arm key is read only by an s48_arm child (restart_driver.py's declared differences, the runner's library, the BATCH 109 readers): anywhere else it would be silently inert."""
     if child.get(RESTART_KIND_KEY) != S48_ARM_KIND and S48_ARM_KEY in child:
@@ -2442,7 +2489,7 @@ def movie_extra_list_refusal(child: dict, series: dict) -> None:
 def movie_extra_refusal(child: dict, series: dict) -> None:
     """S44 (BATCH 103, W86_FS: thetaNetRef in every movie frame, OI-158): movie_extra_fields on a child that is not a probe_arm child (that kind's own rules are probe_arm_refusal's). It is read by y_wide_function_objects
     for a COLD-START child of a wide series only: a restart child's movie set is its source's (restart_driver.py declares the probe_arm difference and no other), so a restart or continuation naming it is refused."""
-    if "movie_extra_fields" not in child or child.get(RESTART_KIND_KEY) in (PROBE_ARM_KIND, S46_ARM_KIND, S47_ARM_KIND, S48_ARM_KIND, CONTINUATION_KIND) or CLOCK_STOP_KEY in child:      # a continuation (a clock-stop one since BATCH 105, any since BATCH 111: the six BATCH 111 continuations restart thetaNetRef sources) names it EQUAL to its source's: continuation_refusal holds that
+    if "movie_extra_fields" not in child or child.get(RESTART_KIND_KEY) in (PROBE_ARM_KIND, S46_ARM_KIND, S47_ARM_KIND, S48_ARM_KIND, CONTINUATION_KIND, BC_CHANGE_KIND, TEAR_LAYER_RESTART_KIND) or CLOCK_STOP_KEY in child:      # a continuation (a clock-stop one since BATCH 105, any since BATCH 111: the six BATCH 111 continuations restart thetaNetRef sources) names it EQUAL to its source's: continuation_refusal holds that
         return
     cid = child["child_id"]
     if child["series"] not in Y_WIDE_SERIES:
@@ -2496,10 +2543,20 @@ def restart_probe_refusal(child: dict, series: dict, by_id: dict) -> None:
     s48_tear_measure_refusal(child)
     if REPEATS_KEY in child and not is_fixed_dt_reader(child):
         raise ValueError(f"{child['child_id']}: {REPEATS_KEY} is read only by a fixed_dt reading child (fixed_dt_refusal's twin rule and the scorer's pinned reference); here it would be silently inert")
-    if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) not in ("fixed_dt", "adaptive_dt", PROBE_ARM_KIND, S46_ARM_KIND, S47_ARM_KIND, S48_ARM_KIND):
+    if STATE_RELEASE_KEY in child and child.get(RESTART_KIND_KEY) not in ("fixed_dt", "adaptive_dt", PROBE_ARM_KIND, S46_ARM_KIND, S47_ARM_KIND, S48_ARM_KIND, BC_CHANGE_KIND, TEAR_LAYER_RESTART_KIND):
         raise ValueError(f"{child['child_id']}: {STATE_RELEASE_KEY} is read only by a fixed_dt or adaptive_dt child that restarts from a fixed_dt warm-up's write, or by a probe_arm child (restart_driver.py s34_state_refusal); here it would be silently inert")
+    # BATCH 113: resistance_arm is read by a bc_change child (required there) and by a clot-free GATE child of a fanPressure series from rest (arm design Rev 3 sec. 4 C1: the F arm's open flow, arm F only); nowhere else
+    c1_gate = child.get("mm_role") == "gate" and child["series"] in Y_MM_SERIES and RESTART_KIND_KEY not in child and "restart_source_child" not in child
+    if (RESISTANCE_ARM_KEY in child and child.get(RESTART_KIND_KEY) != BC_CHANGE_KIND and not c1_gate) or (child.get(RESTART_KIND_KEY) == BC_CHANGE_KIND and RESISTANCE_ARM_KEY not in child):
+        raise ValueError(f"{child['child_id']}: {RESISTANCE_ARM_KEY} is read only by, and required by, a restart_kind {BC_CHANGE_KIND} child (restart_driver.py bc_change_compare), and read by a clot-free gate child of {', '.join(Y_MM_SERIES)}; here it would be silently inert or missing")
+    if RESISTANCE_ARM_KEY in child and c1_gate and bc_change_arm(child, series, by_id) != "F":
+        raise ValueError(f"{child['child_id']}: a clot-free gate child runs only the F arm (Rd1 = Rd2 = 2 R_in, inlet_R 0; arm design Rev 3 sec. 4 C1-C5); S0 and S0' are restart gates")
     if child.get(RESTART_KIND_KEY) == CONTINUATION_KIND:
         return continuation_refusal(child, series, by_id)
+    if child.get(RESTART_KIND_KEY) == BC_CHANGE_KIND:
+        return bc_change_refusal(child, series, by_id)
+    if child.get(RESTART_KIND_KEY) == TEAR_LAYER_RESTART_KIND:
+        return tear_layer_restart_refusal(child, series, by_id)
     if not named:
         if RESTART_KIND_KEY in child:
             raise ValueError(f"{child['child_id']}: {RESTART_KIND_KEY} is read only by a restart probe ({', '.join(RESTART_PROBE_KEYS)}); here it would be silently inert")
@@ -2737,6 +2794,110 @@ def continuation_refusal(child: dict, series: dict, by_id: dict) -> None:
     diff = sorted(k for k in set(child) | set(src) if k not in free and (k != "solver_library" or lib is _MISSING) and not k.startswith("_") and child.get(k, _MISSING) != src.get(k, _MISSING))
     if diff:
         raise ValueError(f"{cid}: differs from its source {src_id} in {diff}; a continuation carries the source's physics unchanged (free: {sorted(free - {'child_id'})}, solver_library as above, and underscore notes)")
+
+
+# BATCH 113 (design research/designs/2026-12-11-case-resistance-outlet-arm.md Rev 4 sec. 3; D5 of docket research/investigations/20261211-2100-batch111-returns): an INDEXED restart of another production child's full
+# write (restart_source_index) whose one physics difference is its p boundary: the outlet's per-half distal resistance (codedFixedValue, restart_driver.resistance_outlet_entry) and the inlet fanCurve R, both from
+# `resistance_arm` {Rd1, Rd2, inlet_R} (kinematic sim per m3/s). restart_driver.py compares the regenerated 0/ with the source's, allows exactly those two entries, and splices them into the copied write's p.
+BC_CHANGE_KIND = "bc_change"
+RESISTANCE_ARM_KEY = "resistance_arm"
+# The arm table (Rev 3 sec. 1 rows S0, S0', F; Rev 4 drops U and L), in units of the source's inlet R_in (its fanCurve R): F moves R_in to the daughters at f = 1, R_d = 2 R_in per half, so R_d Q0 / 2 = R_in Q0 and the
+# open Q0 is kept by construction (Rev 3 L15; exact 2 R_in, not the rounded 2.1412e10 of the prose); S0 is the seam twin (the reservoir with the coded outlet at R_d 0); S0' exercises F's inlet R = 0 path at R_d 0.
+BC_CHANGE_ARMS = {"F": (2.0, 2.0, 0.0), "S0": (0.0, 0.0, 1.0), "S0P": (0.0, 0.0, 0.0)}
+BC_CHANGE_GATE_ARMS = ("S0", "S0P")            # gates: a step-count stop (stop_after_step) is read only on these
+BC_CHANGE_FREE = (CONTINUATION_FREE - {CLOCK_STOP_KEY, S47_PASSES_KEY, CHAIN_KEY}) | {"restart_source_index", STATE_RELEASE_KEY, RESISTANCE_ARM_KEY, "stop_after_step", "_what_a_failing_run_looks_like"}
+
+
+def bc_change_arm(child: dict, series: dict, by_id: dict) -> str:
+    """-> the arm name (BC_CHANGE_ARMS) the child's resistance_arm matches at rel 1e-12 against its source's inlet R_in; ValueError otherwise"""
+    cid, arm = child["child_id"], child.get(RESISTANCE_ARM_KEY)
+    if not isinstance(arm, dict) or set(arm) != {"Rd1", "Rd2", "inlet_R"} or any(not _is_number(v) or not math.isfinite(v) or v < 0 for v in arm.values()):
+        raise ValueError(f"{cid}: {RESISTANCE_ARM_KEY} {arm!r} must be {{Rd1, Rd2, inlet_R}}, each a finite number >= 0 (kinematic sim per m3/s)")
+    r_in = y_mm_child_drive(by_id[child["restart_source_child"]] if "restart_source_child" in child else child, series, y_mm_derived(series))["R_fan"]      # a C1 gate child: its own (the series') R_in
+    for name, (k1, k2, ki) in BC_CHANGE_ARMS.items():
+        if all(math.isclose(arm[k], f * r_in, rel_tol=1e-12, abs_tol=0.0) for k, f in (("Rd1", k1), ("Rd2", k2), ("inlet_R", ki))):
+            return name
+    raise ValueError(f"{cid}: {RESISTANCE_ARM_KEY} {arm!r} is none of the arm table {BC_CHANGE_ARMS} x the source's R_in {r_in!r} (rel 1e-12): an arm without a design row is another experiment")
+
+
+def bc_change_refusal(child: dict, series: dict, by_id: dict) -> None:
+    """restart_kind bc_change: restart_source_child names another production child of the same wide (fanPressure) series that is no restart of any kind; restart_source_index a plain int >= 1;
+    restart_state_release "s34" (the source log carries the S34 markers); resistance_arm one of BC_CHANGE_ARMS; price_basis.start_time_s the time of that write, a whole number of the source's write_interval_s
+    inside (0, its end]; end_time_s later; stop_after_step (an int past the index) only on a gate arm and REQUIRED there; every other key equal to the source's."""
+    cid = child["child_id"]
+    stray = [k for k in ("restart_probe_steps", FIXED_DT_KEY, "restart_price", "restart_from_child", "restart_index", "write_every_step", CLOCK_STOP_KEY, CHAIN_KEY, S47_PASSES_KEY) if k in child]
+    if stray:
+        raise ValueError(f"{cid}: restart_kind {BC_CHANGE_KIND} is an indexed restart that changes the p boundary only; {stray} would be silently inert or would make it another kind")
+    src_id = child.get("restart_source_child")
+    src = by_id.get(src_id) if isinstance(src_id, str) else None
+    if src is None or src_id == cid or src.get("series") != child["series"] or child["series"] not in Y_MM_SERIES:
+        raise ValueError(f"{cid}: restart_source_child {src_id!r} must be another child_id of the same fanPressure series ({', '.join(Y_MM_SERIES)})")
+    if any(k in src for k in (RESTART_KIND_KEY, "restart_source_child", "stop_after_step", "restart_from_child", RESISTANCE_ARM_KEY)):
+        raise ValueError(f"{cid}: its source {src_id} is itself a restart, a step-stopped child or an arm; a bc_change restarts a production child's write")
+    idx = child.get("restart_source_index")
+    if not _plain_int(idx) or idx < 1:
+        raise ValueError(f"{cid}: restart_source_index {idx!r} must be a plain integer >= 1 (the uniform/time index of the source write; restart_driver.py refuses any other write)")
+    if child.get(STATE_RELEASE_KEY) != "s34":
+        raise ValueError(f"{cid}: {STATE_RELEASE_KEY} must be \"s34\" (the source session's log carries the S34 markers; restart_driver.s34_state_refusal requires them)")
+    arm = bc_change_arm(child, series, by_id)
+    se, sw, et = src.get("end_time_s"), src.get("write_interval_s", series.get("write_interval_s")), child.get("end_time_s")
+    if arm in BC_CHANGE_GATE_ARMS:      # a gate is a dry-run child (its steps are stop_after_step; price_basis is refused there): priced from t = 0, an upper bound
+        if "price_basis" in child:
+            raise ValueError(f"{cid}: a gate arm ({arm}) is priced by its stop_after_step; price_basis would be silently inert")
+        t0 = 0.0
+    else:
+        pb = child.get("price_basis")
+        t0 = pb.get("start_time_s") if isinstance(pb, dict) else None
+        k = round(t0 / sw) if _is_number(t0) and _is_number(sw) and sw > 0 else 0
+        if not (_is_number(se) and k >= 1 and math.isclose(t0, k * sw, rel_tol=1e-9, abs_tol=0.0) and 0 < t0 <= se):
+            raise ValueError(f"{cid}: price_basis.start_time_s {t0!r} must be a full write of the source (a whole number of its write_interval_s {sw!r} inside (0, its end {se!r}]): the write at restart_source_index {idx}")
+    if not _is_number(et) or not et > t0:
+        raise ValueError(f"{cid}: end_time_s {et!r} must be later than the restart write {t0!r} (nothing to run)")
+    stop = child.get("stop_after_step", _MISSING)
+    if (arm in BC_CHANGE_GATE_ARMS) != (stop is not _MISSING) or (stop is not _MISSING and (not _plain_int(stop) or stop <= idx)):
+        raise ValueError(f"{cid}: stop_after_step {None if stop is _MISSING else stop!r}: a gate arm ({', '.join(BC_CHANGE_GATE_ARMS)}) stops at an integer step past restart_source_index {idx}, and only a gate arm names one (arm {arm})")
+    diff = sorted(k for k in set(child) | set(src) if k not in BC_CHANGE_FREE and not k.startswith("_") and child.get(k, _MISSING) != src.get(k, _MISSING))
+    if diff:
+        raise ValueError(f"{cid}: differs from its source {src_id} in {diff}; a bc_change carries the source's physics unchanged but the p boundary (free: {sorted(BC_CHANGE_FREE - {'child_id'})})")
+
+
+# S50 restart probe (design research/designs/2026-12-15-S50-intact-flank-layer.md rev. 2.2 D-b (0); OI-160 D10 "probe first"): an INDEXED restart of another production child's full write (restart_source_index)
+# run on to the child's end_time_s on the S50 build. Its only possible physics difference is tear_layer_width_m (the option arm; the control arm names none): restart_driver.py masks the run control (endTime,
+# writeInterval, the movie/be windows) and ties a case-only `tearLayerWidth` to child.json (_mask_tear_layer). A source that names the width, or is itself a restart, is refused (its state is today's rule).
+TEAR_LAYER_RESTART_KIND = "tear_layer"
+TEAR_LAYER_RESTART_FREE = (BC_CHANGE_FREE - {RESISTANCE_ARM_KEY, "stop_after_step"}) | {TEAR_LAYER_KEY}
+
+
+def tear_layer_restart_refusal(child: dict, series: dict, by_id: dict) -> None:
+    """restart_kind tear_layer: restart_source_child another production child of the same planar Y series (no restart, no arm, no step stop, no width of its own); restart_source_index a plain int >= 1;
+    restart_state_release "s34"; price_basis.start_time_s that write's time, a whole number of the source's write_interval_s inside (0, its end]; end_time_s later; every key equal to the source's but
+    TEAR_LAYER_RESTART_FREE (run control, provenance, and tear_layer_width_m, whose value s50_tear_layer_refusal holds)."""
+    cid = child["child_id"]
+    stray = [k for k in ("restart_probe_steps", FIXED_DT_KEY, "restart_price", "restart_from_child", "restart_index", "write_every_step", CLOCK_STOP_KEY, CHAIN_KEY, S47_PASSES_KEY, RESISTANCE_ARM_KEY, "stop_after_step") if k in child]
+    if stray:
+        raise ValueError(f"{cid}: restart_kind {TEAR_LAYER_RESTART_KIND} is an indexed restart that changes the tear-layer width only; {stray} would be silently inert or would make it another kind")
+    src_id = child.get("restart_source_child")
+    src = by_id.get(src_id) if isinstance(src_id, str) else None
+    if src is None or src_id == cid or src.get("series") != child["series"] or child["series"] not in Y_MM_SERIES:
+        raise ValueError(f"{cid}: restart_source_child {src_id!r} must be another child_id of the same planar Y series ({', '.join(Y_MM_SERIES)})")
+    if any(k in src for k in (RESTART_KIND_KEY, "restart_source_child", "stop_after_step", "restart_from_child", RESISTANCE_ARM_KEY, TEAR_LAYER_KEY)):
+        raise ValueError(f"{cid}: its source {src_id} is itself a restart, a step-stopped child, an arm or names {TEAR_LAYER_KEY}; a {TEAR_LAYER_RESTART_KIND} restart starts from a production write of today's rule")
+    idx = child.get("restart_source_index")
+    if not _plain_int(idx) or idx < 1:
+        raise ValueError(f"{cid}: restart_source_index {idx!r} must be a plain integer >= 1 (the uniform/time index of the source write; restart_driver.py refuses any other write)")
+    if child.get(STATE_RELEASE_KEY) != "s34":
+        raise ValueError(f"{cid}: {STATE_RELEASE_KEY} must be \"s34\" (the source session's log carries the S34 markers; restart_driver.s34_state_refusal requires them)")
+    se, sw, et = src.get("end_time_s"), src.get("write_interval_s", series.get("write_interval_s")), child.get("end_time_s")
+    pb = child.get("price_basis")
+    t0 = pb.get("start_time_s") if isinstance(pb, dict) else None
+    k = round(t0 / sw) if _is_number(t0) and _is_number(sw) and sw > 0 else 0
+    if not (_is_number(se) and k >= 1 and math.isclose(t0, k * sw, rel_tol=1e-9, abs_tol=0.0) and 0 < t0 <= se):
+        raise ValueError(f"{cid}: price_basis.start_time_s {t0!r} must be a full write of the source (a whole number of its write_interval_s {sw!r} inside (0, its end {se!r}]): the write at restart_source_index {idx}")
+    if not _is_number(et) or not et > t0:
+        raise ValueError(f"{cid}: end_time_s {et!r} must be later than the restart write {t0!r} (nothing to run)")
+    diff = sorted(k for k in set(child) | set(src) if k not in TEAR_LAYER_RESTART_FREE and not k.startswith("_") and child.get(k, _MISSING) != src.get(k, _MISSING))
+    if diff:
+        raise ValueError(f"{cid}: differs from its source {src_id} in {diff}; a {TEAR_LAYER_RESTART_KIND} restart carries the source's physics unchanged but the tear-layer width (free: {sorted(TEAR_LAYER_RESTART_FREE - {'child_id'})})")
 
 
 def adaptive_dt_refusal(child: dict, series: dict, by_id: dict) -> None:
@@ -3404,7 +3565,7 @@ Y_PLUG_SERIES = ("s25_ys794_plug", "s25_ys850_plug")
 # kind, whose children are retired): a stadium clot 2 D0 long on the f = 1 YS794 mesh (constant/yGate/na21_*), FLUID ON EVERY SIDE by the ROW RULE (>= 3 rows with q > 0.5 to each wall,
 # MEASURED on the generated q), carried by the PRESSURE drive (p_in per child), written on per-child schedules whose every interval is >= 20 dtMax (see the wide section below).
 # Y_MM (design 2026-11-09-case-y-mm-clot.md): a wide-kind series with a resistive inlet and one stock-solver child (the block "THE Y_MM SERIES" below)
-Y_MM_SERIES = ("y_mm", "y_mca", "y_mcu")      # y_mca: design 2026-11-12-case-y-mca-stiff-clot.md, the same chain on the measured-angle Y (scripts/y_gate/y_mca_mesh.py) with the 29.3 kPa clot;
+Y_MM_SERIES = ("y_mm", "y_mca", "y_mcu", "y_mca_2h")      # y_mca_2h: OI-160 h/2h, y_mca on the coarsened dictionary (Y_MM_COARSE_SERIES below); y_mca: design 2026-11-12-case-y-mca-stiff-clot.md, the same chain on the measured-angle Y (scripts/y_gate/y_mca_mesh.py) with the 29.3 kPa clot;
 # y_mcu: design 2026-11-12-case-y-mcu-unequal-daughters.md, the y_mca chain on the unequal-daughter Y (0.8750 / 0.5833 D0, y_mca_mesh.WIDTHS_D0)
 Y_WIDE_SERIES = ("s262_wideclot",) + Y_MM_SERIES
 Y_GATE_SERIES = Y_GATE_FLOW_SERIES + Y_PLUG_SERIES + Y_WIDE_SERIES
@@ -3708,8 +3869,8 @@ def y_gate_child_refusal(child: dict, series: dict) -> None:
     if rt and "end_time_s" not in child:
         raise ValueError(f"{cid}: a Y restart-test child names its own end_time_s (the backstop)")
     wh = child.get("wall_budget_h")
-    if isinstance(wh, bool) or not isinstance(wh, (int, float)) or not 0 < wh <= 11.0:
-        raise ValueError(f"{cid}: a Y child needs wall_budget_h in (0, 11] h (the stopAtClockTime backstop inside one Colab session); got {wh!r}")
+    if isinstance(wh, bool) or not isinstance(wh, (int, float)) or not 0 < wh <= Y_WALL_BUDGET_MAX_H:
+        raise ValueError(f"{cid}: a Y child needs wall_budget_h in (0, {Y_WALL_BUDGET_MAX_H:g}] h (the stopAtClockTime backstop inside one session, Y_WALL_BUDGET_MAX_H); got {wh!r}")
 
 
 def y_plug_floors(child_id: str, g: dict, clot: dict, ext: dict | None, series: dict) -> dict:
@@ -3763,7 +3924,7 @@ WIDE_CHILD_CAP_KEY = "child_cap_gib"
 # the lt child's ceiling per series: y_mm 4.0 (DECISIONS D3 of 2026-11-09); y_mca 4.4 (design 2026-11-12 Amendment 1.1: MCA_S29's 44 frames, 4.321 GiB on the write plan).
 # BATCH 111 (docket research/investigations/20261210-1008-he-three-outcomes/, 56-build.md section 3): y_mca 8.0 = the launch cap OUTPUT_BUDGET_GB (y_wide_launch_refusal), up from 4.5: a run to 0.1694 s sim on R13's schedule (154 movie frames of 33.5 MB at the 24 B bound, 7 full writes) prices at 5-7 GiB; each BATCH 111 launch runs ONE child
 # so the launch cap still holds it. A child that names no child_cap_gib keeps the series' own cap, so no existing child moves.
-Y_MM_LT_CAP_GIB = {"y_mm": 4.0, "y_mca": 8.0, "y_mcu": 4.45}    # y_mca 4.5 (S44, W86_FS: the 4.321 GiB write plan plus thetaNetRef in the 43 movie frames priced at 24 B a cell, 4.453 GiB; the 4.4 of design 2026-11-12 Amendment 1.1 is exceeded by 0.053); y_mcu: 4.45 (design 2026-11-12-case-y-mcu Amendment 2.1: MCU_S29's 44 frames price at 4.401 GiB on 142,860 cells, 0.001 over y_mca's 4.4)
+Y_MM_LT_CAP_GIB = {"y_mm": 4.0, "y_mca": 8.0, "y_mcu": 4.45, "y_mca_2h": 8.0}    # y_mca 4.5 (S44, W86_FS: the 4.321 GiB write plan plus thetaNetRef in the 43 movie frames priced at 24 B a cell, 4.453 GiB; the 4.4 of design 2026-11-12 Amendment 1.1 is exceeded by 0.053); y_mcu: 4.45 (design 2026-11-12-case-y-mcu Amendment 2.1: MCU_S29's 44 frames price at 4.401 GiB on 142,860 cells, 0.001 over y_mca's 4.4)
 WIDE_MOVIE_REQUIRED = ("q", "thetaC", "thetaH", "Vs", "U", "p", "clotDrag", "poroPerm", "Gfield")      # design section 6: the renderer's set (+ Gfield) and the scorer's
 WIDE_ZONE_FLUX_OBJECTS = ("outletFlux1", "outletFlux2")                                                  # surfaceFieldValue orientedSum(phi) on the plane faceZone of daughter 1 / 2
 # The 55 field files the solver writes (the B84/B85 full write); a write set naming anything else would be silently empty (writeObjects autoWrite writes only what the solver writes).
@@ -4110,7 +4271,7 @@ def y_wide_price(child: dict, series: dict, cells: int) -> dict:
     win = y_wide_windows(child)
     if child.get(RESTART_KIND_KEY) == "fixed_dt":
         return fixed_dt_price(child, series, cells, o)
-    if "restart_source_child" in child and child.get(RESTART_KIND_KEY) != CONTINUATION_KIND:
+    if "restart_source_child" in child and child.get(RESTART_KIND_KEY) not in (CONTINUATION_KIND, BC_CHANGE_KIND, TEAR_LAYER_RESTART_KIND):
         # S28 R5, a restart probe: it runs restart_probe_steps steps from a restart time the generator does not know, so it is priced on an UPPER bound: a span of steps x dtMax holds at most
         # ceil(span / interval) + 1 marks of a window set (and of the main writer), plus the restart write copied into the case (it rides in the case-after-run tarball: one full set).
         steps = int(child.get("restart_probe_steps", RESTART_PROBE_MIN_STEPS))      # a missing key is restart_probe_refusal's to name ("go together"); a placeholder prices it here
@@ -4132,7 +4293,7 @@ def y_wide_price(child: dict, series: dict, cells: int) -> dict:
     mv = y_wide_marks(win.get("movie", []), end_eff) - fulls
     bw = y_wide_marks(win.get("be", []), end_eff) - fulls
     copy_sets = 0
-    if CLOCK_STOP_KEY in child or (child.get(RESTART_KIND_KEY) == CONTINUATION_KIND and "start_time_s" in child["price_basis"]):
+    if CLOCK_STOP_KEY in child or (child.get(RESTART_KIND_KEY) in (CONTINUATION_KIND, BC_CHANGE_KIND, TEAR_LAYER_RESTART_KIND) and "start_time_s" in (child.get("price_basis") or {})):
         # BATCH 105 (design sec. 4 item 7): a continuation of a clock stop writes only what lies after the stop write, plus that write copied into the case (it rides in the tarball: one full set); priced from t = 0 it was 2.5 GiB for about 0.6 GB
         t0 = float(child["price_basis"]["start_time_s"])
         later = lambda marks: {t for t in marks if t > t0 + 1e-9}
@@ -4168,7 +4329,7 @@ def y_wide_write_plan(child: dict, series: dict, cells: int) -> dict:
     """child.json `write_plan`: what the child writes if it survives, with the marks it is priced on (the same y_wide_price the output guard and the batch cap use)."""
     plan = y_wide_price(child, series, cells)
     plan["form"] = ("fixed_dt: the copied start write + " + ("the last purgeWrite per-step writes of a reading child" if is_fixed_dt_reader(child) else "one stop write of the warm-up") + " + constant/ + the log, on the measured sizes of the returned run it restarts from" if child.get(RESTART_KIND_KEY) == "fixed_dt"
-                    else "continuation of a clock stop or of an end write: the writes after the restart write (price_basis.start_time_s), that write copied into the case, the clock-stop restart sets and the log" if CLOCK_STOP_KEY in child or (child.get(RESTART_KIND_KEY) == CONTINUATION_KIND and "start_time_s" in child["price_basis"])
+                    else "continuation of a clock stop or of an end write: the writes after the restart write (price_basis.start_time_s), that write copied into the case, the clock-stop restart sets and the log" if CLOCK_STOP_KEY in child or (child.get(RESTART_KIND_KEY) in (CONTINUATION_KIND, BC_CHANGE_KIND, TEAR_LAYER_RESTART_KIND) and "start_time_s" in (child.get("price_basis") or {}))
                     else "restart probe: restart_probe_steps steps from the source's write; the upper bound of marks inside steps x dtMax, plus the copied restart write" if "restart_source_child" in child
                     else "dry run: the stop's full write plus the marks reached within stop_after_step x dtMax" if "stop_after_step" in child
                     else "per-child schedule: main (full) writes + movie and be windows + restart sets + log, priced on the B85 S1 returned run")
@@ -4283,10 +4444,10 @@ def wide_schedule_refusal(child: dict, series: dict, stadium: bool) -> None:
         if "price_basis" in child:
             raise ValueError(f"{cid}: price_basis is not a dry-run key (its steps are stop_after_step); here it would be silently inert")
     else:
-        if isinstance(wh, bool) or not isinstance(wh, (int, float)) or not 0 < wh <= 11.0:
-            raise ValueError(f"{cid}: a wide-series child needs wall_budget_h in (0, 11] h (the stopAtClockTime backstop inside one Colab session); got {wh!r}")
+        if isinstance(wh, bool) or not isinstance(wh, (int, float)) or not 0 < wh <= Y_WALL_BUDGET_MAX_H:
+            raise ValueError(f"{cid}: a wide-series child needs wall_budget_h in (0, {Y_WALL_BUDGET_MAX_H:g}] h (the stopAtClockTime backstop inside one session, Y_WALL_BUDGET_MAX_H); got {wh!r}")
         pb = child.get("price_basis")
-        want_pb = sorted(WIDE_PRICE_KEYS + (("start_time_s",) if CLOCK_STOP_KEY in child or (child.get(RESTART_KIND_KEY) == CONTINUATION_KIND and isinstance(pb, dict) and "start_time_s" in pb) else ()))      # start_time_s: a clock-stop continuation is priced from the stop write (y_wide_price)
+        want_pb = sorted(WIDE_PRICE_KEYS + (("start_time_s",) if CLOCK_STOP_KEY in child or (child.get(RESTART_KIND_KEY) in (CONTINUATION_KIND, BC_CHANGE_KIND, TEAR_LAYER_RESTART_KIND) and isinstance(pb, dict) and "start_time_s" in pb) else ()))      # start_time_s: a clock-stop continuation is priced from the stop write (y_wide_price)
         if not isinstance(pb, dict) or sorted(k for k in pb if not k.startswith("_")) != want_pb:
             raise ValueError(f"{cid}: price_basis must hold exactly {want_pb} (the steps and the clock-stop restart sets the output is priced on{', and the write the continuation is priced from' if "start_time_s" in want_pb else ''}); got {pb!r}")
         if not _plain_int(pb["steps_upper"]) or pb["steps_upper"] < 1 or not _plain_int(pb["clock_stop_sets"]) or pb["clock_stop_sets"] < 0:
@@ -4425,6 +4586,9 @@ def y_wide_controldict_readback(control_text: str, child_id: str, ext: dict, chi
         y_mm.function_objects_check(blocks)
     if "stop_after_step" in child:
         want_names.add("stopAfterStep")
+    if FMDT_KEY in child:
+        want_names.add(FMDT_OBJECT)
+        fmdt_readback(blocks, child, None)
     for pl in y_wide_planes(ext):
         b = blocks.get(pl["flux_object"])
         if b is None:
@@ -4530,8 +4694,12 @@ def y_gate_configure_fields(case: Path, u_mean: float, spec: dict) -> None:
         p_inlet = y_mm.fan_entry(*spec["mm_fan"]) + "\n"
     else:
         p_inlet = f"    inlet {{ type fixedValue; value uniform {dp:.12g}; }}\n"
-    fb(case / "0" / "p", p_inlet +
-       "    outlet { type fixedValue; value uniform 0; }\n    wall { type zeroGradient; }\n" + empties)
+    arm = spec.get("resistance_arm")
+    if arm is not None and not spec.get("mm_fan"):
+        raise ValueError("a resistance_arm is read only on a fanPressure (Y_MM) child: its inlet R is the fanCurve's")
+    import restart_driver      # BATCH 113: the ONE text of the resistance outlet, the one bc_change_compare requires
+    p_outlet = (restart_driver.resistance_outlet_entry(arm["Rd1"], arm["Rd2"]) + "\n") if arm is not None else "    outlet { type fixedValue; value uniform 0; }\n"
+    fb(case / "0" / "p", p_inlet + p_outlet + "    wall { type zeroGradient; }\n" + empties)
     wall_entry = mural_gen.us_bottom_entry({"wall_condition": spec["wall_condition"], "adhesive_strength_pa": spec["adhesive_strength_pa"],
                                             "eulerian_solid": spec["eulerian_solid"], "wall_bond_free": spec["wall_bond_free"]})
     if not wall_entry.startswith("    bottom\n"):
@@ -4544,14 +4712,17 @@ def y_gate_configure_fields(case: Path, u_mean: float, spec: dict) -> None:
         fb(case / "0" / name, "    inlet { type zeroGradient; }\n    outlet { type zeroGradient; }\n    wall { type zeroGradient; }\n" + empties)
 
 
-def y_gate_readback_fields(case: Path, child_id: str, wide: bool = False, bcs: dict | None = None, fan: tuple | None = None, inlet_u: float | None = None) -> None:
+def y_gate_readback_fields(case: Path, child_id: str, wide: bool = False, bcs: dict | None = None, fan: tuple | None = None, inlet_u: float | None = None, arm: dict | None = None) -> None:
     """Every generated 0/ field read back from the WRITTEN file against Y_GATE_BCS (Y_WIDE_BCS for the wide series: U zeroGradient at the outlets too): exactly the five patches, each with the
     declared type; the Us wall carries adhesiveStrength > 0, sigma sigmaElastic, q, and injury and bonded uniform 0 (no clot, no bond at the wall). The inlet p is read back as a number:
     positive, and equal to the case's own p_in (constant/yGate.json carries none; child.json is written later, so the generator compares it with the child's value in main)."""
     import y_gate_report as yr
     # `fan` = (P, R) of a Y_MM child: the table is Y_MM_BCS (p inlet fanPressure) and the written entry is read back against P and R; `bcs` overrides the table (MM_STEADY: U and p only);
     # `inlet_u` = v_bar of MM_STEADY (Amendment 3): the U inlet is fixedValue uniform (inlet_u 0 0), read back from the written file, and a zeroGradient p inlet has no value to read (the "positive" read applies to a fixed or fan inlet only)
-    for field, want in (bcs if bcs is not None else Y_MM_BCS if fan is not None else Y_WIDE_BCS if wide else Y_GATE_BCS).items():
+    table = bcs if bcs is not None else Y_MM_BCS if fan is not None else Y_WIDE_BCS if wide else Y_GATE_BCS
+    if arm is not None:      # BATCH 113 bc_change: the p outlet is the arm's codedFixedValue, nothing else changes
+        table = {f: dict(b, **({"outlet": "codedFixedValue"} if f == "p" else {})) for f, b in table.items()}
+    for field, want in table.items():
         f = case / "0" / field
         if not f.is_file():
             if field in ("thetaC", "thetaH"):
@@ -4593,9 +4764,21 @@ def y_gate_readback_fields(case: Path, child_id: str, wide: bool = False, bcs: d
             v0 = float(re.search(r"outlet\s*\{[^}]*value\s+uniform\s+([-+0-9.eE]+)", body).group(1))
             if v0 != 0.0:
                 raise ValueError(f"{child_id}: 0/p outlet {v0!r} must be 0 (the drive is the inlet pressure alone)")
+            # BATCH 113 (arm design Rev 3 sec. 3, the L4599 blindness): the regex above reads a codedFixedValue's `value uniform 0` too. A coded outlet is admitted only for a resistance arm, only as THE entry, with
+            # Rd1 and Rd2 parsed from its code equal to the arm's (rel 0); any other codedFixedValue anywhere is refused.
+            import restart_driver
+            coded = re.findall(r"\bcodedFixedValue\b", text)
+            if arm is None and coded:
+                raise ValueError(f"{child_id}: 0/p holds a codedFixedValue entry and the child names no resistance_arm")
+            if arm is not None:
+                rd = [m.groups() for m in restart_driver.RESISTANCE_OUTLET_RD.finditer(got["outlet"][1])]
+                if len(coded) != 1 or rd != [(repr(float(arm["Rd1"])), repr(float(arm["Rd2"])))] or " ".join(got["outlet"][1].split()) != " ".join(restart_driver.resistance_outlet_entry(arm["Rd1"], arm["Rd2"]).split("{", 1)[1].rsplit("}", 1)[0].split()):
+                    raise ValueError(f"{child_id}: 0/p outlet is not exactly the resistance entry for Rd1 {arm['Rd1']!r}, Rd2 {arm['Rd2']!r} (read {rd!r})")
             if fan is not None:
                 import y_mm
                 y_mm.fan_check(y_mm.fan_parse(body), *fan)
+        elif re.search(r"\bcodedFixedValue\b", text):
+            raise ValueError(f"{child_id}: 0/{field} holds a codedFixedValue entry: only the p outlet of a resistance arm may")
 
 
 def y_gate_function_objects() -> str:
@@ -4677,6 +4860,120 @@ Y_MM_UNITS_KEYS = ("D0_phys_m", "v_bar_phys_m_s", "D0_sim_m", "v_bar_sim_m_s", "
 Y_MM_DRIVE_KEYS = ("P_star_phys_pa", "dP_dom_phys_pa", "dynamic_head_phys_pa")
 Y_MM_MATERIAL_KEYS = ("G0_phys_pa", "E1_phys_pa", "E2_phys_pa", "k_phys_m2", "Gc_phys_j_m2", "tau_v_phys_s", "network_release_phys_s", "mu_pore_phys_pa_s")
 Y_MM_LENGTHENING_KEYS = ("source_blockMeshDict", "source_blockMeshDict_sha256", "parent_D0", "outlet_extra_D0")
+# OI-160 h/2h (design research/designs/2026-12-11-case-oi160-h-2h.md Rev 3; DECISIONS D1, D2 of docket research/investigations/20261211-1750-case-oi160-h-2h/): series y_mca_2h is y_mca on the
+# coarsened dictionary (y_mca_mesh.coarsen: every hex count n -> ceil(n/2)). These keys are read ONLY there and refused everywhere else (the s1x_combination_refusal pattern):
+#   y_mm.mesh_coarsening {source_blockMeshDict (the pinned lengthened L914), its sha256, factor}: verify_pair(h1 -> L914), then verify_coarse(L914 -> 2h), conformal and shape_gate on the 2h text;
+#   interface_cells_floor (series): the eps/h floor, 2.0 on y_mca_2h (D1: eps 3 um kept on h 1.5 um), 4.0 on every other series (which may not carry the key);
+#   oi160_pool (series) {slot_1 .. slot_4: an h child id or null}: a 2h clot child names its h twin in twin_of_child, which must be a FILLED slot; a null slot is refused-until-filled;
+#   fluid_max_delta_t_table (child) {file, sha256, source_run}: OF-13's fluidMaxDeltaT (libfluidSolver, fluidMaxDeltaT.C L60-120) with maxCo 1e3 and the table read from that file.
+Y_MM_COARSE_SERIES = ("y_mca_2h",)
+Y_MM_COARSENING_KEYS = ("source_blockMeshDict", "source_blockMeshDict_sha256", "factor")
+INTERFACE_CELLS_FLOOR_KEY = "interface_cells_floor"
+INTERFACE_CELLS_FLOOR_DEFAULT = 4.0
+INTERFACE_CELLS_FLOOR = {"y_mca_2h": 2.0}         # D1 (Alireza 2026-12-11, "Keep eps 3 um"): the only waiver; G1 (scripts/oi160_read.py g1) guards it
+OI160_POOL_KEY = "oi160_pool"
+OI160_POOL_SLOTS = ("slot_1", "slot_2", "slot_3", "slot_4")
+OI160_TWIN_KEY = "twin_of_child"
+FMDT_KEY = "fluid_max_delta_t_table"
+FMDT_KEYS = ("file", "sha256", "source_run")
+FMDT_OBJECT = "dtReplay"
+FMDT_CASE_FILE = "constant/fluidMaxDeltaTTable"
+FMDT_MAX_CO = 1e3          # design R2.1.3: maxCo/CoNum x deltaT is then 2000 x dtFluidCo, so only the table can bind
+# a 2h twin differs from its h twin ONLY in these (design R3.2: "every physics key of that _E child"); everything else, physics and step control, is compared key by key
+OI160_TWIN_FREE = {"series", "child_id", "mm_seed_child", "role", "expectation", OI160_TWIN_KEY, FMDT_KEY, "tear_layer_width_m"}      # tear_layer_width_m: S50 D-b (1), the option arm of each mesh (s50_tear_layer_refusal holds its value)
+# S50 D-b (1) (design 2026-12-15-S50 rev. 2.2 section 9: "a second arm per mesh (the first-step cap, as H_P and 2H_P)"; OI-160 D10): the step-1 cap is read on an lt child of y_mca too (H_P's form, Route A
+# docket 20261213-1341-oi160-l1 CASE_SPEC: E's case with the 2H_P cap block and its pinned table, nothing else). twin_of_child stays coarse-only.
+FMDT_SERIES = Y_MM_COARSE_SERIES + ("y_mca",)
+
+
+def interface_cells_floor(name: str, series: dict) -> float:
+    """the eps/h floor of the series: INTERFACE_CELLS_FLOOR[name] there (the key must say exactly that), 4.0 elsewhere (the key refused: silently inert or a second waiver)."""
+    if name not in INTERFACE_CELLS_FLOOR:
+        if INTERFACE_CELLS_FLOOR_KEY in series:
+            raise ValueError(f"series {name}: {INTERFACE_CELLS_FLOOR_KEY} is read only on the series {sorted(INTERFACE_CELLS_FLOOR)} (DECISIONS D1 of docket 20261211-1750); here it would waive the 4-cell floor a second time")
+        return INTERFACE_CELLS_FLOOR_DEFAULT
+    if series.get(INTERFACE_CELLS_FLOOR_KEY) != INTERFACE_CELLS_FLOOR[name]:
+        raise ValueError(f"series {name}: {INTERFACE_CELLS_FLOOR_KEY} {series.get(INTERFACE_CELLS_FLOOR_KEY)!r} must be {INTERFACE_CELLS_FLOOR[name]} (D1), no other value")
+    return INTERFACE_CELLS_FLOOR[name]
+
+
+def oi160_series_refusal(name: str, series: dict) -> None:
+    """interface_cells_floor and oi160_pool on the series entry: read only on Y_MM_COARSE_SERIES, refused elsewhere; the pool's slots are exactly OI160_POOL_SLOTS, slot_1 filled."""
+    interface_cells_floor(name, series)
+    if (OI160_POOL_KEY in series) != (name in Y_MM_COARSE_SERIES):
+        raise ValueError(f"series {name}: {OI160_POOL_KEY} is " + ("required (design R3.2: the pool slots)" if name in Y_MM_COARSE_SERIES else f"read only on {Y_MM_COARSE_SERIES}; here it would be silently inert"))
+    if name not in Y_MM_COARSE_SERIES:
+        return
+    pool = series[OI160_POOL_KEY]
+    if sorted(k for k in pool if not k.startswith("_")) != sorted(OI160_POOL_SLOTS):
+        raise ValueError(f"series {name}: {OI160_POOL_KEY} holds {sorted(k for k in pool if not k.startswith('_'))}, it must hold exactly {list(OI160_POOL_SLOTS)}")
+    if not isinstance(pool["slot_1"], str):
+        raise ValueError(f"series {name}: {OI160_POOL_KEY}.slot_1 must be W86_M22's h child (design R3.2: slot 1 always in)")
+    filled = [v for k, v in pool.items() if not k.startswith("_") and v is not None]
+    if any(not isinstance(v, str) for v in filled) or len(set(filled)) != len(filled):
+        raise ValueError(f"series {name}: {OI160_POOL_KEY} slots must be distinct child ids or null (got {filled})")
+
+
+def fmdt_rows(text: str) -> list:
+    """the (t, dt) rows of a fluidMaxDeltaT table file (an OpenFOAM list of 2-tuples); t strictly increasing, dt > 0, else ValueError"""
+    body = re.sub(r"//[^\n]*", "", text).strip()
+    if not (body.startswith("(") and body.endswith(")")):
+        raise ValueError("the table is not one parenthesised list")
+    rows = [(float(a), float(b)) for a, b in re.findall(r"\(\s*(" + FLOAT_RE + r")\s+(" + FLOAT_RE + r")\s*\)", body)]
+    if not rows or len(rows) != body.count("(") - 1:
+        raise ValueError("the table rows are not (t dt) pairs")
+    if any(b[0] <= a[0] for a, b in zip(rows, rows[1:])) or any(not r[1] > 0 for r in rows) or rows[0][0] != 0.0:
+        raise ValueError("the table must start at t = 0, with t strictly increasing and dt > 0")
+    return rows
+
+
+def oi160_child_refusal(child: dict, series: dict, by_id: dict) -> None:
+    """twin_of_child and fluid_max_delta_t_table: read only on an lt child of Y_MM_COARSE_SERIES; the twin is a FILLED pool slot (its key-by-key equality: scripts/oi160_read.py twins);
+    the table file is in the case, has the pinned sha256 and parses (fmdt_rows); its value never exceeds the child's dtMax beyond the clamp (it may only lower dt)."""
+    cid, name = child["child_id"], child["series"]
+    coarse = name in Y_MM_COARSE_SERIES
+    lt = child.get("mm_role") == "lt"
+    for key, where in ((OI160_TWIN_KEY, Y_MM_COARSE_SERIES), (FMDT_KEY, FMDT_SERIES)):
+        if key in child and not (name in where and lt):
+            raise ValueError(f"{cid}: {key} is read only on an lt child of {where} (design 2026-12-11-case-oi160-h-2h R2.1, R3.2; S50 D-b (1)); here it would be silently inert")
+    if coarse and lt:
+        twin = child.get(OI160_TWIN_KEY)
+        slots = {v for k, v in series[OI160_POOL_KEY].items() if not k.startswith("_") and v is not None}
+        if twin not in slots:
+            raise ValueError(f"{cid}: {OI160_TWIN_KEY} {twin!r} is not a filled {OI160_POOL_KEY} slot {sorted(slots)} (a null slot is refused until it is filled after BATCH 111 returns, design R3.2)")
+    # The twin's existence and its key-by-key equality (every key but OI160_TWIN_FREE) are NOT refused here: the dry run mutates the y_mca clot children for its own negatives and patched-generator
+    # acceptances, and a 2h twin compared with a mutated h child would answer first. Both are checked on the LIVE controls by scripts/oi160_read.py twins (wired as dry_run oi160_checks).
+    if FMDT_KEY in child:
+        f = child[FMDT_KEY]
+        if not isinstance(f, dict) or sorted(k for k in f if not k.startswith("_")) != sorted(FMDT_KEYS):
+            raise ValueError(f"{cid}: {FMDT_KEY} must hold exactly {list(FMDT_KEYS)}")
+        path = CASE / f["file"]
+        if not path.is_file() or _sha256_file(path) != f["sha256"]:
+            raise ValueError(f"{cid}: {FMDT_KEY}.file {f['file']!r} is absent or not the pinned table (sha256 {_sha256_file(path) if path.is_file() else None} != {f['sha256']})")
+        rows = fmdt_rows(path.read_text())
+        dtm = float(child.get("max_delta_t_s", series["max_delta_t_s"]))
+        if max(r[1] for r in rows) > dtm * (1 + 1e-12):
+            raise ValueError(f"{cid}: {FMDT_KEY} holds a dt above the child's dtMax {dtm} (the object may only lower dt)")
+
+
+def fmdt_function_object(child: dict) -> str:
+    """OF-13 fluidMaxDeltaT, every keyword its read() takes (fluidMaxDeltaT.C L60-80: maxCo and maxDeltaT, both Function1, no default); the table form of Function1/Table/Table.C L142-160
+    (outOfBounds, interpolationScheme) with the file reader of TableReaderNew.C L58-65 (`file`, Foam format, columns (0 1) by default)."""
+    # ONE line: no line of the block may begin with maxCo or maxDeltaT, which add_or_replace_entry / replace_entry ((?m)^\s*key\s+, count 1) would take for the top-level keys (build 09: it did)
+    return (f"    {FMDT_OBJECT} {{ type fluidMaxDeltaT; libs (\"libfluidSolver.so\"); maxCo {FMDT_MAX_CO:g}; maxDeltaT {{ type table; file \"$FOAM_CASE/{FMDT_CASE_FILE}\"; "
+            "outOfBounds clamp; interpolationScheme linear; } }\n")
+
+
+def fmdt_readback(blocks: dict, child: dict, case_dir) -> None:
+    b = blocks.get(FMDT_OBJECT)
+    if b is None:
+        raise ValueError(f"{child['child_id']}: controlDict lacks {FMDT_OBJECT} although the child names {FMDT_KEY}")
+    want = fmdt_function_object(child)
+    norm = lambda x: re.sub(r"\s+", " ", x).strip()
+    if norm(b) != norm(want[want.index("{") + 1:want.rindex("}")]) or re.search(r"(?m)^\s*(maxCo|maxDeltaT)\s", b):
+        raise ValueError(f"{child['child_id']}: {FMDT_OBJECT} reads back as {norm(b)[:160]!r}")
+    if case_dir is not None and _sha256_file(Path(case_dir) / FMDT_CASE_FILE) != child[FMDT_KEY]["sha256"]:
+        raise ValueError(f"{child['child_id']}: the copied {FMDT_CASE_FILE} is not the pinned table")
 Y_MM_ROLES = ("steady", "gate", "lt")
 # The dimensionless clot numbers of the LT law and the rupture stretches (design section 2 rows D1 D2 kappa, lambda_c / damage onset: physics 07 #3 and #4; sources 62 p1765, 54 p6). They
 # are not scaled by the unit map, so they are held here ONCE and every gate / lt child is compared with them.
@@ -4806,9 +5103,17 @@ def _y_mm_close(a, b, what: str, rel: float = 1e-12) -> None:
 
 
 def y_mca_mesh_series() -> tuple:
-    """the series whose mesh is checked by y_mca_mesh (per-daughter outlet rows, the shape gate at the series' own widths)"""
+    """the series whose mesh is checked by y_mca_mesh (per-daughter outlet rows, the shape gate at the series' own widths); a coarsened series (Y_MM_COARSE_SERIES) is y_mca's L914 with only hex counts
+    changed, so it is one of them by construction and carries y_mca's widths (y_mca_mesh_widths). 2026-12-16: it was read from y_mca_mesh.WIDTHS_D0, whose y_mca_2h row the 2026-12-15 retirement deleted
+    (check_active_set clause (c)), so a revived y_mca_2h fell to y_mm_mesh.verify_pair (h1 against the coarse text) and every generation was refused."""
     import y_mca_mesh
-    return tuple(y_mca_mesh.WIDTHS_D0)
+    return tuple(y_mca_mesh.WIDTHS_D0) + tuple(n for n in Y_MM_COARSE_SERIES if n not in y_mca_mesh.WIDTHS_D0)
+
+
+def y_mca_mesh_widths(name: str) -> dict:
+    """the daughter widths the shape gate holds a y_mca_mesh series to: its own WIDTHS_D0 row, or y_mca's for a coarsened series (verify_coarsened reads the y_mca entry too)"""
+    import y_mca_mesh
+    return y_mca_mesh.WIDTHS_D0["y_mca" if name in Y_MM_COARSE_SERIES else name]
 
 
 def y_mm_series_refusal(name: str, series: dict) -> None:
@@ -4819,8 +5124,9 @@ def y_mm_series_refusal(name: str, series: dict) -> None:
     import y_mm_units
     b = series["y_mm"]
     got = sorted(k for k in b if not k.startswith("_"))
-    if got != sorted(Y_MM_BLOCK_KEYS):
-        raise ValueError(f"series {name}: y_mm holds {got}, it must hold exactly {sorted(Y_MM_BLOCK_KEYS)} (an extra key would be silently inert, a missing one has no default)")
+    want_block = Y_MM_BLOCK_KEYS + (("mesh_coarsening",) if name in Y_MM_COARSE_SERIES else ())
+    if got != sorted(want_block):
+        raise ValueError(f"series {name}: y_mm holds {got}, it must hold exactly {sorted(want_block)} (an extra key would be silently inert, a missing one has no default)")
     for sub, keys in (("units", Y_MM_UNITS_KEYS), ("drive", Y_MM_DRIVE_KEYS), ("material_phys", Y_MM_MATERIAL_KEYS)):
         have = sorted(k for k in b[sub] if not k.startswith("_"))
         if have != sorted(keys):
@@ -4854,8 +5160,18 @@ def y_mm_series_refusal(name: str, series: dict) -> None:
         raise ValueError(f"series {name}: y_mm.mesh_lengthening.source_blockMeshDict {ml['source_blockMeshDict']!r} is absent or is not the pinned f = 1 dictionary")
     if name in y_mca_mesh_series():              # the unequal Y: per-daughter outlet rows (y_mm_mesh refuses unequal daughter edges) and the measured-angle shape gate, each daughter at its series' width
         import y_mca_mesh
-        widths = y_mca_mesh.WIDTHS_D0[name]
+        widths = y_mca_mesh_widths(name)
         new = (CASE / y["mesh"]["blockMeshDict"]).read_text()
+        if name in Y_MM_COARSE_SERIES:      # OI-160: the pinned mesh is the coarsened L914; the lengthening is verified on its source, the coarsening on the pair
+            mc = b["mesh_coarsening"]
+            if sorted(k for k in mc if not k.startswith("_")) != sorted(Y_MM_COARSENING_KEYS) or mc["factor"] != y_mca_mesh.COARSEN_FACTOR:
+                raise ValueError(f"series {name}: y_mm.mesh_coarsening must hold exactly {list(Y_MM_COARSENING_KEYS)} with factor {y_mca_mesh.COARSEN_FACTOR}")
+            csrc = CASE / mc["source_blockMeshDict"]
+            if not csrc.is_file() or _sha256_file(csrc) != mc["source_blockMeshDict_sha256"]:
+                raise ValueError(f"series {name}: y_mm.mesh_coarsening.source_blockMeshDict {mc['source_blockMeshDict']!r} is absent or is not the pinned lengthened dictionary")
+            y_mca_mesh.verify_coarse(csrc.read_text(), new)          # only hex counts differ, each ceil(n/2); conformal on every shared edge
+            y_mca_mesh.shape_gate(new, widths=widths)
+            new = csrc.read_text()
         facts = y_mca_mesh.verify_pair(src.read_text(), new)
         shape = y_mca_mesh.shape_gate(new, widths=widths)
         gs = y["geometry_sim"]
@@ -4877,7 +5193,7 @@ def y_mm_pairs_refusal(controls: dict) -> None:
     """The three children of the series against each other: one steady, one gate, one lt; the gate is seeded from the steady and the lt from the gate; the lt differs from the gate ONLY in the
     clot, the run control and the schedule (the same dictionaries otherwise: the state it starts from was made by them)."""
     for name in Y_MM_SERIES:
-        kids = [c for c in controls["children"] if c["series"] == name and "restart_source_child" not in c]      # a restart probe (the fixed_dt warm-up and its readers included) carries its source's role (restart_probe_refusal makes it equal); it is no fourth child of the chain
+        kids = [c for c in controls["children"] if c["series"] == name and "restart_source_child" not in c and RESISTANCE_ARM_KEY not in c]      # BATCH 113: the C1 F gate (a clot-free gate with the F arm's outlet; restart_probe_refusal holds it) is a flow check beside the chain, not its gate. A restart probe (the fixed_dt warm-up and its readers included) carries its source's role (restart_probe_refusal makes it equal); it is no fourth child of the chain
         if not kids:
             continue
         by_role = {}
@@ -4898,7 +5214,7 @@ def y_mm_pairs_refusal(controls: dict) -> None:
                 if cc_.get(Y_MM_SEED_KEY) != by_role[src]["child_id"]:
                     raise ValueError(f"{cc_['child_id']}: {Y_MM_SEED_KEY} {cc_.get(Y_MM_SEED_KEY)!r} must be the {src} child {by_role[src]['child_id']!r} (design Amendment 2.1 #5)")
         free = {"child_id", "mm_role", Y_MM_SEED_KEY, "role", "expectation", "end_time_s", "write_interval_s", "write_schedule", "wall_budget_h", "price_basis", "clot_override", Y_MM_LT_CLOT_LENGTH_KEY, WIDE_CHILD_CAP_KEY,
-                "stop_after_step", "solver_library", S26_EPS_KEY, "movie_extra_fields", "max_delta_t_s"}   # max_delta_t_s (BATCH 105, W86_CA_DC, design research/designs/2026-12-02-case-b105-w86-followups.md section 2): the step cap is step control like be_accuracy_epsilon, not state: it sets the size of the steps taken from the gate's write (written to controlDict maxDeltaT and read back by y_wide_controldict_apply; priced by y_wide_price; refused above the series' by the key loop of the entry rule); movie_extra_fields (S44, W86_FS): the field list of the movie frames, an output key like the cap (movie_extra_refusal); S26_EPS_KEY (be_accuracy_epsilon; W86_H, BATCH 100, design 2026-11-28-S41-revert-and-W86-half-tolerance.md sec. 2.2): the declared per-step tolerance is step control, not state: it sets the size of the steps taken from the gate's write, and the gate's write is the same state under any value (s26_epsilon_refusal holds its range); the cap is an output-size key, not physics; S37 run 1 (BATCH 95): the 60-step start-up children carry the step stop and (the shipped arm) the s36 library, both run control (y_wide_child_refusal admits solver_library only as s36 beside a stop_after_step)
+                "stop_after_step", "solver_library", S26_EPS_KEY, "movie_extra_fields", "max_delta_t_s", OI160_TWIN_KEY, FMDT_KEY, TEAR_LAYER_KEY}   # max_delta_t_s (BATCH 105, W86_CA_DC, design research/designs/2026-12-02-case-b105-w86-followups.md section 2): the step cap is step control like be_accuracy_epsilon, not state: it sets the size of the steps taken from the gate's write (written to controlDict maxDeltaT and read back by y_wide_controldict_apply; priced by y_wide_price; refused above the series' by the key loop of the entry rule); movie_extra_fields (S44, W86_FS): the field list of the movie frames, an output key like the cap (movie_extra_refusal); S26_EPS_KEY (be_accuracy_epsilon; W86_H, BATCH 100, design 2026-11-28-S41-revert-and-W86-half-tolerance.md sec. 2.2): the declared per-step tolerance is step control, not state: it sets the size of the steps taken from the gate's write, and the gate's write is the same state under any value (s26_epsilon_refusal holds its range); the cap is an output-size key, not physics; S37 run 1 (BATCH 95): the 60-step start-up children carry the step stop and (the shipped arm) the s36 library, both run control (y_wide_child_refusal admits solver_library only as s36 beside a stop_after_step)
         g = by_role["gate"]
         for a in lts:        # S33: each clot child differs from its gate only in the free keys plus the two rupture stretches and the toughness (Gc_phys_j_m2 and its derived Gc_j_m2, checked in y_mm_child_refusal)
             own = free | ({"skeleton_law", TEAR_MEASURE_KEY, "delta_t_s"} if a.get("skeleton_law") == S25_FN and RESTART_KIND_KEY not in a else set())      # S46 stage 2 Gate 4 (S48_G4S, S48_G4P, S48_AR): the law, the tear measure and G4P's first deltaT x (1 + 1e-9) are the arm's own; the gate is clot-free, so its state does not depend on them
@@ -5493,11 +5809,13 @@ def main() -> int:
         series_plasma_refusal(_name, _spec)
         y_gate_series_refusal(_name, _spec)
         ax_series_refusal(_name, _spec)
+        oi160_series_refusal(_name, _spec)
     fixed_pore_refusal(controls["material_fixed"])
     s25_pairs_refusal(controls)
     # S25 B76-RT: every child's RT-1 keys first (the specific refusals), then the registry that scores them.
     _children_by_id = {c["child_id"]: c for c in controls["children"]}
     for _c in controls["children"]:
+        s50_tear_layer_refusal(_c)      # S50: the key's own refusals first (its value, tearIndicatorMin, tearStretchMeasure total, a gate or wedge child), before a pair or stray-key rule answers for it
         s26_colab_check_refusal(_c, series_spec[_c["series"]], _children_by_id)
         rt1_refusal(_c, series_spec[_c["series"]], _children_by_id)
     s25_rt1_pairs_refusal(controls)
@@ -5777,6 +6095,7 @@ def main() -> int:
     for child in controls["children"]:
         if child.get("mm_role") != "steady" and "ax_role" not in child:      # the stock steady children have no momentum_pressure_coupling to name
             s26_coupling_refusal(child)
+        oi160_child_refusal(child, series_spec[child["series"]], spec_by_id)      # twin_of_child, fluid_max_delta_t_table (OI-160 h/2h)
 
     # SERIES FILTER, for debugging turnaround.
     #
@@ -5904,11 +6223,12 @@ def main() -> int:
             dome_margins = dome_floors(child_id, g, clot)
 
         cells_across = g["interface_width_m"] / g["h_m"]
-        if cells_across < 4.0 - 1e-9:
+        eps_floor = interface_cells_floor(child["series"], series)      # 4.0; 2.0 on y_mca_2h only (DECISIONS D1 of docket 20261211-1750)
+        if cells_across < eps_floor - 1e-9:
             raise ValueError(
                 f"{child_id}: epsilonC = {g['interface_width_m']} on h = "
                 f"{g['h_m']} is {cells_across:.2f} cells across the interface; "
-                f"four is the floor this project has held to"
+                f"{'four' if eps_floor == 4.0 else eps_floor} is the floor this project has held to"
             )
         # THE OCCLUSIVE PLUG (design 2026-10-14-case-symmetric-y-plug.md rev. 2.1 section 4): a clot shape drawn by scripts/y_gate/y_plug.py on the Y mesh. It is EXEMPT from the
         # 3 eps lumen-gap floor every other shape holds, at both walls: the plug OVERLAPS the lateral walls (Wp 1.70 D0 against the parent's 1 D0, so the seal row is bulk clot) and
@@ -6209,6 +6529,8 @@ def main() -> int:
         if child["series"] in Y_MM_SERIES:
             _dm = y_mm_child_drive(child, series, y_mm_derived(series))      # BATCH 111: a child that names a drive_override has its own P and R (y_mm_drive_refusal admitted it)
             mm_fan = (_dm["P_m2_s2"], _dm["R_fan"])
+            if RESISTANCE_ARM_KEY in child:      # BATCH 113 bc_change: the inlet fanCurve R is the arm's (bc_change_refusal admitted the arm against the source's R_in); the outlet is the arm's coded entry
+                mm_fan = (_dm["P_m2_s2"], float(child[RESISTANCE_ARM_KEY]["inlet_R"]))
         _configure_fields = mural_gen.configure_fields if ext is None else y_gate_configure_fields
         _configure_fields(case, u_mean, {
             # Requirement of 2026-09-01. A fixed inlet velocity pins the flow rate, so
@@ -6218,6 +6540,7 @@ def main() -> int:
             # velocity inlet it was validated with.
             "pressure_driven": bool(series.get("pressure_driven")),
             "mm_fan": mm_fan,
+            "resistance_arm": child.get(RESISTANCE_ARM_KEY),      # BATCH 113: read only by y_gate_configure_fields (the p outlet entry) and y_gate_readback_fields
             # BATCH 86: the wide series' U is zeroGradient at the outlets too (read only by y_gate_configure_fields; Y_WIDE_BCS).
             "outlet_u_zero_gradient": ext is not None and y_series_kind(ext) == "wide",
             "inlet_pressure_m2_s2": child.get(
@@ -6770,7 +7093,7 @@ def main() -> int:
             ("wall",) if ext is not None else ("bottom", "top"),
         )
         if ext is not None:
-            y_gate_readback_fields(case, child_id, wide=y_series_kind(ext) == "wide", fan=mm_fan)      # every written 0/ field against the patch x field table (nP is written just above)
+            y_gate_readback_fields(case, child_id, wide=y_series_kind(ext) == "wide", fan=mm_fan, arm=child.get(RESISTANCE_ARM_KEY))      # every written 0/ field against the patch x field table (nP is written just above)
         # nP IS SOLVED, so it needs a linear solver, and
         # solvePlateletContent calls nEqn.flux() for the boundary
         # inventory, which needs fluxRequired. Neither is in the
@@ -7033,6 +7356,7 @@ def main() -> int:
         s25_skeleton_law_readback(props, child)
         # S26 D7: the be accuracy tolerance, only for a child that names it, then read back.
         s48_write_tear_measure(props, child)
+        s50_write_tear_layer(props, child)      # S50: tearLayerWidth only for a child that names tear_layer_width_m, read back
         s26_write_epsilon(props, child)
         s26_epsilon_readback(props, child)
         # BATCH 96 (probe_arm): tearIndicatorMin 0.5, only for a child that names tear_indicator_min, then read back.
@@ -7271,6 +7595,11 @@ def main() -> int:
                 if child["series"] in Y_MM_SERIES:
                     import y_mm
                     functions_body += y_mm.function_objects()
+                if FMDT_KEY in child:       # OI-160: the dt replay / step-1 cap (oi160_child_refusal pinned the file); copied beside the dictionaries
+                    functions_body += fmdt_function_object(child)
+                    shutil.copyfile(CASE / child[FMDT_KEY]["file"], case / FMDT_CASE_FILE)
+                    if _sha256_file(case / FMDT_CASE_FILE) != child[FMDT_KEY]["sha256"]:
+                        raise ValueError(f"{child_id}: the copied {FMDT_CASE_FILE} is not the pinned table")
             # THE FRAMES (BATCH 68 design section 3): between the full
             # writes, OF-13's writeObjects (src/functionObjects/utilities/
             # writeObjects, in libutilityFunctionObjects: Make/files L15,
@@ -7447,56 +7776,28 @@ def main() -> int:
         mural_gen.replace_relaxation(solution, "p", coupling["pRelaxation"])
         mural_gen.replace_relaxation(solution, "U", coupling["URelaxation"])
 
-        # THE be ADVECTION SCHEME. Rewritten PER CHILD rather than in the
-        # template, because the template is shared with
-        # AM2020_straight_tube_growth_mechanics_smoke and three other cases,
-        # and this is a probe rather than a decision.
-        #
-        # WHY. The clot creeps instead of coming to rest. Measured on run
-        # 20260823-061943: at G = 400 Pa, 68.6 Kelvin-Voigt relaxation times
-        # elapsed (tau_kv = mu/G = 8.75e-6 s), and lockRatio is still 0.207
-        # where exponential decay predicts ~0; at G = 4 Pa and 3.43 tau it is
-        # 0.722 against a predicted 0.032, off by 22x. An elastic solid at
-        # constant load must not creep, so stored elastic strain is being
-        # destroyed as fast as it accumulates.
-        #
-        # be is advected with `Gauss limitedLinear 1`, and k = 1 is the MOST
-        # limiting setting -- the limiter is max(min(2r/k, 1), 0), verified in
-        # OpenFOAM-13's limitedLinear.hpp, so k = 1 blends hardest toward
-        # upwind and is the most diffusive of the family. Run 20260818-223637
-        # established by Minkowski's determinant inequality that diffusive
-        # advection of be can only inflate det(be), and measured 12473 of 12500
-        # cells with det > 1.
-        #
-        # WHY THE det RENORMALISATION TEST DID NOT ALREADY KILL THIS. Run
-        # 20260818-232055 pinned det(be) to 1e-14 by rescaling and lockRatio
-        # did not move, which reads like a refutation. It is not: rescaling
-        # fixes only the TRACE. That run's own record says it "does not stop
-        # the deviatoric part being smeared" -- and dev(be) is what carries the
-        # stress. The hypothesis that smearing destroys the restoring force has
-        # never actually been tested.
-        if child.get("be_div_scheme"):
-            schemes = case / "system" / "fvSchemes"
-            text = schemes.read_text()
-            text, n = re.subn(
-                r"(?m)^(\s*div\(phi,be\)\s+)[^;]+;",
-                lambda m: f"{m.group(1)}{child['be_div_scheme']};",
-                text, count=1,
+        # S39 (design 2026-11-24-S39-be-transport-strict-bounds sec. 3): the
+        # solver builds the be convection in code (upwind plus the limited
+        # correction) and reads no div(phi,be) entry, so the line is deleted.
+        # A pre-S39 library (SOLVER_LIBRARIES) still reads it and keeps
+        # exactly the template's `Gauss upwind`. Each is read back.
+        schemes = case / "system" / "fvSchemes"
+        be_line = re.compile(r"(?m)^[ \t]*div\(phi,be\)[ \t]+([^;\n]+);[ \t]*\n")
+        found = be_line.findall(schemes.read_text())
+        if found != ["Gauss upwind"]:
+            raise ValueError(
+                f"{schemes}: the template must hold exactly one `div(phi,be) "
+                f"Gauss upwind;` line (S39), found {found!r}"
             )
-            if n != 1:
-                raise ValueError(
-                    f"{schemes}: could not rewrite div(phi,be); the template's "
-                    f"fvSchemes layout changed"
-                )
-            schemes.write_text(text)
-            got = re.search(r"(?m)^\s*div\(phi,be\)\s+([^;]+);",
-                            schemes.read_text())
-            if not got or got.group(1).strip() != child["be_div_scheme"]:
-                raise ValueError(
-                    f"{schemes}: div(phi,be) readback mismatch -- wanted "
-                    f"{child['be_div_scheme']!r}, found "
-                    f"{got.group(1).strip() if got else None!r}"
-                )
+        pinned = child.get("solver_library") in SOLVER_LIBRARIES
+        if not pinned:
+            schemes.write_text(be_line.sub("", schemes.read_text(), count=1))
+        got = be_line.findall(schemes.read_text())
+        if got != (["Gauss upwind"] if pinned else []):
+            raise ValueError(
+                f"{schemes}: div(phi,be) readback {got!r}; S39 wants "
+                f"{'exactly Gauss upwind (pre-S39 library)' if pinned else 'no line'}"
+            )
 
 
 
@@ -7827,7 +8128,7 @@ def main() -> int:
                 json.dumps(_sd, indent=1) + "\n")
             spec["seed_theta_peak"] = _sd
         # S25 B76-RT: what Allrun, restart_driver.py and step_stop_watcher.py read from child.json (only a child that names them).
-        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY, CLOCK_STOP_KEY) + PROBE_ARM_ONLY_KEYS + (S46_PROBE_KEY, S46_ARM_KEY, S47_ARM_KEY, S47_PASSES_KEY, S47_DUMP_KEY, S48_ARM_KEY, TEAR_MEASURE_KEY, CHAIN_KEY, DRIVE_KEY) + ("movie_extra_fields",):       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
+        for _k in S25_RT1_KEYS + RESTART_PROBE_KEYS + (RESTART_KIND_KEY, FIXED_DT_KEY, STATE_RELEASE_KEY, REPEATS_KEY, CLOCK_STOP_KEY, RESISTANCE_ARM_KEY) + PROBE_ARM_ONLY_KEYS + (S46_PROBE_KEY, S46_ARM_KEY, S47_ARM_KEY, S47_PASSES_KEY, S47_DUMP_KEY, S48_ARM_KEY, TEAR_MEASURE_KEY, CHAIN_KEY, DRIVE_KEY, TEAR_LAYER_KEY) + ("movie_extra_fields",):       # restart_kind: read by restart_driver.py (S33); fixed_delta_t_s: its fixed_dt key (restart_driver and assess_case read it)
             if _k in child:
                 spec[_k] = child[_k]
         if child.get(RESTART_KIND_KEY) == PROBE_ARM_KIND and child.get("tau_v_s") != spec_by_id[child["restart_source_child"]].get("tau_v_s"):
@@ -7855,7 +8156,9 @@ def main() -> int:
                                 "outlet_planes": [dict(pl, flux_object=pl["flux_object"], n_faces_replica=n["n_faces"]) for pl, n in zip(y_wide_planes(ext), y_wide_plane_counts(ext))]}
         if mm_fan:      # Y_MM: the role, the seed and the drive as written (child.json `mm`); NO per-child inlet pressure exists for a fanPressure child (RT08 #2)
             spec["mm_role"], spec[Y_MM_SEED_KEY] = child["mm_role"], child[Y_MM_SEED_KEY]
-            spec["mm"] = y_mm_child_json(series, y_mm_child_drive(child, series, y_mm_derived(series)), child["mm_role"], child[Y_MM_SEED_KEY])
+            # Retain the effective inlet resistance supplied to the field writer,
+            # including the zero inlet resistance of a distal-resistance arm.
+            spec["mm"] = y_mm_child_json(series, {**_dm, "R_fan": mm_fan[1]}, child["mm_role"], child[Y_MM_SEED_KEY])
         dictionary_key_refusal(case / "constant" / "phaseClotProperties")
         if child.get("solver_library") in SOLVER_LIBRARIES:
             # S22 section 7 arm A0 / S23 section 7 arm (1'): Allrun sources this before foamRun.
@@ -7876,7 +8179,8 @@ def main() -> int:
     'y_mm': 31,
     'y_mca': 32,
     'y_mcu': 33,
-    'ax_ret': 34}
+    'ax_ret': 34,
+    'y_mca_2h': 35}
     missing = {c["series"] for c in controls["children"]} - set(order)
     if missing:
         raise ValueError(f"no run order declared for series {sorted(missing)}")

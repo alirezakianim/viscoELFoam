@@ -36,7 +36,7 @@ DESIGN = {
 # Y_MCA (design research/designs/2026-11-12-case-y-mca-stiff-clot.md section 2): the same map, drive and every other number; only the material is the 29.3 kPa clot,
 # the whole tau(lambda) curve scaled with G0 (E1 = 2 G0, E2/E1 kept). The design prints G0 / E1 / E2 sim = 24.96 / 49.92 / 29.80 Pa.
 DESIGN_Y_MCA = dict(DESIGN, G0_sim_pa=(24.96, 1e-3), E1_sim_pa=(49.92, 1e-3), E2_sim_pa=(29.80, 1e-3))
-SERIES_DESIGN = {"y_mm": DESIGN, "y_mca": DESIGN_Y_MCA, "y_mcu": DESIGN_Y_MCA}     # y_mcu: the y_mca clot unchanged (design 2026-11-12-case-y-mcu section 2)
+SERIES_DESIGN = {"y_mm": DESIGN, "y_mca": DESIGN_Y_MCA, "y_mcu": DESIGN_Y_MCA, "y_mca_2h": DESIGN_Y_MCA}     # y_mca_2h: y_mca coarsened (OI-160 h/2h), the same units and clot     # y_mcu: the y_mca clot unchanged (design 2026-11-12-case-y-mcu section 2)
 # A clot child that names its own G0_phys_pa (the flat-fork tip-tear series, design 2026-11-19-case-fork-tip-tear section 3): the drained-clot top 36.5 kPa (Boodt, source 119 p.2512) prints 31.09 / 62.18 / 37.13 Pa
 # sim (numerics 01 section 2, the printed digits). NOT a series table: the series' own G0 stays 29.3 kPa (SERIES_DESIGN above); the self-test pins child_material against this one.
 DESIGN_Y_MCA_G365 = dict(DESIGN, G0_sim_pa=(31.09, 1e-3), E1_sim_pa=(62.18, 1e-3), E2_sim_pa=(37.13, 1e-3))

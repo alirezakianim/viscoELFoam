@@ -766,10 +766,16 @@ def every_indicator_site_is_one_of_two_forms(src: str) -> bool:
     under solvePhaseField() (solveContentComponents' definition line has no
     `(`). It is a diagnostic and drives nothing: the required set is
     unchanged.
+
+    S49 (2026-12-15, design 2026-12-15-S49 section 5 F-C) took it to 32
+    across 24: reportPendingFibreBound() (the PHASE_CLOT_S49 log, in
+    postSolve) reads the indicator for the population of maxLfContent
+    (indicator >= 1e-4). It is a diagnostic and drives nothing: the required
+    set is unchanged.
     """
     sites = {f: v for f, v in sites_in(src, INDICATOR).items()
              if f not in INDICATOR_ACCESSORS}
-    return (sum(len(v) for v in sites.values()) == 31 and len(sites) == 23
+    return (sum(len(v) for v in sites.values()) == 32 and len(sites) == 24
             and {"updateReleasedIndicator", "updateBondHold", "tornNetworkCells",
                  "releaseDetachedMaterial", "skeletonFaceStress",
                  "writeBalanceDiagnostic", "intrinsicDragRate",
@@ -1453,15 +1459,15 @@ class IndicatorBasisTests(unittest.TestCase):
         self.assertTrue(every_indicator_site_is_one_of_two_forms(self.src))
 
     def test_site_inventory_sees_a_site_added_or_removed(self):
-        # S25 V25-11: the census must FAIL on a site appearing or vanishing (31 across 23 since S34, 2026-11-19).
+        # S25 V25-11: the census must FAIL on a site appearing or vanishing (32 across 24 since S49, 2026-12-15).
         anchor = "    const volScalarField indLR(phaseIndicator());\n"
         self.assertEqual(self.src.count(anchor), 1, "census mutation anchor not unique")
         added = self.src.replace(anchor, anchor + "    const volScalarField indLR2(phaseIndicator());\n", 1)
         self.assertFalse(every_indicator_site_is_one_of_two_forms(added),
-                         "a 32nd indicator read in the same function was not detected")
+                         "a 33rd indicator read in the same function was not detected")
         removed = self.src.replace(anchor, "", 1)
         self.assertFalse(every_indicator_site_is_one_of_two_forms(removed),
-                         "removing reportLoadRatio()'s read (30 across 22) was not detected")
+                         "removing reportLoadRatio()'s read (31 across 23) was not detected")
         self.assertTrue(every_indicator_site_is_one_of_two_forms(self.src + "\n// no-op control\n"))
 
 

@@ -137,6 +137,20 @@ def cpu_model(run):
     return None
 
 
+def s39_limiter_line(children):
+    """The S39-LIMITER verdict of one result.json: the assessor's own function (assess_case.py s39_limiter_line),
+    copied because this script reads returned runs without the case's scripts. A result whose assessor predates the
+    gate holds no verdict and reads unscored."""
+    got = {cid: (c.get("s26") or {}) for cid, c in children.items()}
+    verdict = {cid: (s.get("gates") or {}).get("S39-LIMITER") for cid, s in got.items()}
+    scored = [cid for cid, v in verdict.items() if v is not None]
+    if not scored:
+        return "S39-LIMITER unscored"
+    fail = "; ".join(f"{cid}: {got[cid].get('s39_limiter_reason')}" for cid in scored if verdict[cid] == "FAIL")
+    rest = len(verdict) - len(scored)
+    return "S39-LIMITER " + (f"FAIL {fail}" if fail else "PASS") + (f" ({rest} of {len(verdict)} children unscored)" if rest else "")
+
+
 def digest_run(run):
     out = {"run": os.path.basename(os.path.normpath(run)), "cpu_model": cpu_model(run), "cases": []}
     rr = glob.glob(os.path.join(run, "artifacts", "*", "runner_result.json"))
@@ -161,6 +175,7 @@ def digest_run(run):
             rows.append(f)
         out["cases"].append({"case": os.path.basename(case),
                              "admissible": f"{res.get('children_admissible')}/{res.get('children_total')}" if res else None,
+                             "s39_limiter": s39_limiter_line(res.get("children") or {}),
                              "children": rows})
     return out
 
@@ -193,6 +208,7 @@ def show(dg):
                 print(f"  {'':<28} fatal: {f['fatal']}")
             for s in f.get("stack", []):
                 print(f"  {'':<28} {s[:150]}")
+        print(c["s39_limiter"])
 
 
 def self_test():
@@ -265,6 +281,13 @@ def self_test():
         good = "SIGFPE" in fpe["stop"] and fpe["stack"] and "phaseClot::solve" in fpe["stack"][-1]
         ok.append(bool(good))
         print(f"{'ok  ' if good else 'FAIL'} fpe names SIGFPE and keeps the frames after sigHandler")
+    kid = lambda v, why=None: {"s26": {"gates": {"S39-LIMITER": v}, "s39_limiter_reason": why}}
+    for children, want in (({}, "S39-LIMITER unscored"), ({"a": {"s26": {"gates": {"S26-SPD": "PASS"}}}}, "S39-LIMITER unscored"),
+                           ({"a": kid("PASS"), "b": kid(None)}, "S39-LIMITER PASS (1 of 2 children unscored)"),
+                           ({"a": kid("PASS"), "b": kid("FAIL", "row 3")}, "S39-LIMITER FAIL b: row 3")):
+        good = s39_limiter_line(children) == want
+        ok.append(good)
+        print(f"{'ok  ' if good else 'FAIL'} {s39_limiter_line(children)!r} (want {want!r})")
     print("SELF-TEST", "PASS" if all(ok) else "FAIL")
     return 0 if all(ok) else 1
 

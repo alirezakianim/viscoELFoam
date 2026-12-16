@@ -140,7 +140,7 @@ def _synthesise_child_body(case: Path, spec: dict, exit_code: int = 0, short: bo
     """The output of an ACTIVE child as the assessor reads it: the series y_mca (the gate and its clot children) and ax_ret (the stock-solver steady child) are routed to synthesise_ymm_child, which
     lays the log, the exit code and the wall time (the fields and instruments are scored by y_gate/y_mm_gates.py and the ax scorers, not here). The throat, Xu, wide-clot and Y fixtures were cut with
     their series (docket 20261125-0435): a child of any other series has no synthesiser, and a scenario that names one stops here instead of passing on a fixture nobody reads."""
-    if spec.get("series") not in ("y_mca", "ax_ret"):
+    if spec.get("series") not in ("y_mca", "y_mca_2h", "ax_ret"):      # y_mca_2h (OI-160 h/2h, BATCH 112): the y_mca chain on the coarsened Y, the same Y_MM route; revived for S50 BATCH 114 (D10), restored from ../OpenFoam_blood_archive/s48_dev_20261213 L143
         raise AssertionError(f"{spec.get('child_id')}: series {spec.get('series')!r} has no synthesiser in this dry run; its fixtures were cut with its series")
     return synthesise_ymm_child(case, spec, exit_code=exit_code, short=short)
 
@@ -236,6 +236,18 @@ def variant(**overrides) -> dict:
         merged[child_id] = dict(changes)
     return merged
 
+def check_arm_drive(case, spec):
+    """A scorer card derived from either metadata copy must describe the actual inlet."""
+    arm = spec["resistance_arm"]
+    match = re.search(r"\bfanCurve\s+polynomial\s*\(([^)]+)\)", (case / "0/p").read_text())
+    assert match, f"{case.name}: missing fanCurve"
+    pressure, slope = map(float, match[1].split())
+    for entry in (spec, json.loads((case / "child.json").read_text())):
+        drive = entry["mm"]
+        assert drive["P_m2_s2"] == pressure and drive["R_fan_s_per_m3"] == -slope == arm["inlet_R"], (
+            f"{case.name}: metadata and arm must describe the written fanCurve")
+
+
 def exercise(name: str, per_child: dict, expectations, build_log=GOOD_BUILD,
              after=None):
     with tempfile.TemporaryDirectory(prefix="am2020-main-") as tmp:
@@ -243,6 +255,10 @@ def exercise(name: str, per_child: dict, expectations, build_log=GOOD_BUILD,
         if build_log is not None:        # None = a local run, which has no build log
             (root / "log.Allwmake").write_text(build_log)
         matrix = json.loads((root / "runs" / "matrix.json").read_text())
+        if name == "healthy":
+            for spec in matrix:
+                if spec.get("resistance_arm"):
+                    check_arm_drive(root / "runs" / spec["child_id"], spec)
         absent = sorted(set(per_child) - {spec["child_id"] for spec in matrix})
         if absent:       # a variant for a child the matrix does not hold was never applied: a scenario that tests nothing
             raise AssertionError(f"{name}: the variant names {absent}, which the generated matrix does not hold")
@@ -387,13 +403,111 @@ S23_REFUSALS = (
     ("a marker value other than tanDelta0 (sensitivityLimit tanDelta1)", dict(sensitivity_limit="tanDelta1"), ("sensitivity_limit",), "sensitivity_limit 'tanDelta1' is not one of tanDelta0"),
     ("nOuterCorrectors 2 on the S23 build", dict(n_outer_correctors=2), ("n_outer_correctors",), "n_outer_correctors 2 is refused on the S23 build"),
     # a continuation may name solver_library s37 under its own rule (create_cases.py continuation_refusal and the exemption in y_wide_child_refusal; no active child does: W86_CAX and its negatives retired with BATCH 105), so the warm-ups and continuations are left out here
-    ("a solver_library on a wide-series child (silently inert or overriding)", dict(solver_library="s22", _warmups=False), ("solver_library",), "solver_library is not a wide-series key"),
+    ("a solver_library on a wide-series child (silently inert or overriding)", dict(solver_library="s22", tear_layer_width_m=None, _warmups=False), ("solver_library",), "solver_library is not a wide-series key"),      # tear_layer_width_m None: the S50 arm loses its width, else s50_tear_layer_refusal (run first by design, create_cases.py L5818) answers for it; that pair is s50_tear_layer_refusals' row
     ("S25: a child without time_scale", dict(time_scale=None), (), "time_scale is None, the derivation says"),
     ("S25: time_scale 0", dict(time_scale=0), (), "time_scale is 0, the derivation says"),
     ("S25: time_scale negative", dict(time_scale=-8.33), (), "time_scale is -8.33, the derivation says"),
     ("S25: time_scale a string", dict(time_scale="8.33"), (), "time_scale is '8.33', the derivation says"),
     ("S25: time_scale true (a bool is not a number)", dict(time_scale=True), (), "time_scale is True, the derivation says"),
 )
+
+
+S39_REFUSALS = (
+    ("S39: a child carrying be_div_scheme (built in code, silently inert)", dict(be_div_scheme="Gauss upwind"), ("be_div_scheme",),
+     "be_div_scheme is refused: since S39"),
+)
+
+
+def s39_generator_negatives(only: str | None = None) -> None:
+    series_generator_negatives(S39_REFUSALS, "S39", only)
+
+
+def s39_limiter_gate_negatives() -> None:
+    """Round 2's rows (log text, the reason, the printed line) are described where they are built, below.
+    S39 rev. 2b am. 4: the bypass fixtures FAIL (alpha = 1: Limited 0; alpha = 0: Limited == Active; D = 0: Active 0), D's predicted
+    first restart step PASSES, and a pre-S39 log is not applicable. Fresh starts (CE ruling 4, docket 20261211-1429 report 17), whole
+    log: Active 0 on every line of a run whose clot moved FAILs; Active > 0 after the move with Limited <= Active PASSES; Limited >
+    Active on one line FAILs; Active > 0 only on lines before the clot moved FAILs (the "at or after the first move" clause);
+    a clot that never moved is not applicable."""
+    import assess_case as ac
+    num = lambda v: None if v is None else float(v)
+    line = lambda a, l, t="0.001": {"time": t, "beDCActive": str(a), "beDCLimited": str(l)}
+    rk = {"restart_kind": "fixed_dt"}
+    vel = lambda *v: [{"time": f"{1e-3*(i + 1):g}", "maxVsClot": str(x)} for i, x in enumerate(v)]
+    fresh = [line(0, 0, "0.001"), line(0, 0, "0.002"), line(52000, 260, "0.003")]
+    restart = [line(140250, 690)] * 5
+    missing_active = {"time": "0.003", "beDCLimited": "141000"}
+    missing_limited = {"time": "0.003", "beDCActive": "140250"}
+    old = {"time": "0.003", "beSweepChange": "1e-9"}
+    malformed = (
+        ("missing Active", missing_active), ("missing Limited", missing_limited), ("missing both", old),
+        ("fractional Active", line(140250.5, 690)), ("fractional Limited", line(140250, 690.1)),
+        ("negative Limited", line(140250, -1)), ("nonfinite Active", line("inf", 690)),
+    )
+    rows = (("alpha = 1 (limiter bypassed)", [line(140250, 0)] * 5, rk, "FAIL"), ("alpha = 0 (correction removed)", [line(140250, 140250)] * 5, rk, "FAIL"),
+            ("D = 0 (no correction)", [line(0, 0)] * 5, rk, "FAIL"), ("D's predicted restart step", [line(140250, 690)] * 5, rk, "PASS"),
+            ("a pre-S39 log", [{"beSweepChange": "1e-9"}] * 5, rk, None),
+            ("fresh start, clot moved, Active 0 every line", [line(0, 0, "0.001"), line(0, 0, "0.002"), line(0, 0, "0.003")], {}, "FAIL"),
+            ("fresh start, Active > 0 after the move", fresh, {}, "PASS"),
+            ("fresh start, Limited > Active on a line", fresh[:2] + [line(52000, 52001, "0.003")], {}, "FAIL"),
+            ("fresh start, Active > 0 only before the move", [line(52000, 260, "0.001"), line(0, 0, "0.002"), line(0, 0, "0.003")], {}, "FAIL"),
+            ("fresh start, clot never moved", [line(0, 0)] * 5, {}, None))
+    rows += (("one restart row", restart[:1], rk, "FAIL"),
+             ("four restart rows", restart[:4], rk, "FAIL"),
+             ("restart, sixth row outside window", restart + [line(0, 0)], rk, "PASS"),
+             ("restart, only Limited on every row", [missing_active] * 5, rk, "FAIL"),
+             ("fresh, only Limited on every row", [missing_active] * 5, {}, "FAIL"),
+             ("fresh, no counters before S39", [old] * 3, {}, None),
+             ("fresh, clot never moved, malformed", [missing_active], {}, "FAIL"))
+    for defect, bad in malformed:
+        # A sixth valid row must not repair a missing fifth row. A fresh run checks even its last row.
+        rows += (("restart, " + defect, restart[:4] + [bad, restart[4]], rk, "FAIL"),
+                 ("fresh, " + defect, fresh * 2 + [bad], {}, "FAIL"))
+    for label, eu, spec, want in rows:
+        v = vel(0, 0.02, 0.03) if "never" not in label else vel(0, 0, 0)
+        got = ac.s39_limiter_gate(eu, spec, num, v)
+        assert got == want, f"S39-LIMITER {label}: {got} != {want}"
+        print(f"S39-LIMITER {label:<46} -> {got}")
+
+    # Round 2 (docket 20261213-0009 report 12), on log text through s26_report: a counter key printed twice (A), a row that does
+    # not start its line (B), the move step's time printed at 10 digits and in full (C), motion rows without time= (D); a pre-S39
+    # log stays unscored under each; the FAIL names its reason; and the printed line.
+    def log(n, tail=None, pre=None, vel_time=True, dt=1e-3):
+        """n steps of the solver's two rows; the clot moves from step 3. tail, pre: {step: that row's counters, its line prefix}."""
+        out = []
+        for i in range(1, n + 1):
+            head, counters = (pre or {}).get(i, ""), (tail or {}).get(i, " beDCLimited=690 beDCActive=140250")
+            stamp = f"time={i * dt!r} " if vel_time else ""
+            out.append(f"{head}PHASE_CLOT_EULERIAN time={i * dt:.10g} beMinMinor=0.99 beSweepChange=1e-4{counters}")
+            out.append(f"PHASE_CLOT_SKELETON_VELOCITY {stamp}clotCells=16920 maxVsClot={0 if i < 3 else 0.0124}")
+        return "\n".join(out) + "\n"
+    none, zero, fine = {i: "" for i in range(1, 7)}, " beDCLimited=0 beDCActive=0", 6.2509482422298323e-06 / 3
+    assert f"{3 * fine:.10g}" == "6.250948242e-06" and float(f"{3 * fine:.10g}") < 3 * fine, "the C fixture no longer rounds down"
+    short, twice_l, twice_a, shifted = "the window needs 5", "beDCLimited= occurs 2 times", "beDCActive= occurs 2 times", "does not start its line"
+    # label, the log, the restart verdict and its reason, the fresh verdict and its reason
+    texts = (("text, six healthy rows", log(6), "PASS", None, "PASS", None),
+             ("text, Limited twice on row 3 (bad first)", log(6, {3: " beDCLimited=999999 beDCLimited=690 beDCActive=140250"}), "FAIL", twice_l, "FAIL", twice_l),
+             ("text, Active twice on row 3 (bad first)", log(6, {3: " beDCLimited=690 beDCActive=0 beDCActive=140250"}), "FAIL", twice_a, "FAIL", twice_a),
+             ("text, row 3 does not start its line", log(6, pre={3: "[1] "}), "FAIL", shifted, "FAIL", shifted),
+             ("text, pre-S39, row 3 does not start its line", log(6, none, {3: "[1] "}), None, None, None, None),
+             ("text, move step at 10 digits and in full", log(3, {1: zero, 2: zero}, dt=fine), "FAIL", short, "PASS", None),
+             ("text, Active > 0 only before the move", log(3, {1: zero, 3: zero}, dt=fine), "FAIL", short, "FAIL", "at or after the first move"),
+             ("text, motion rows without time=", log(6, vel_time=False), "PASS", None, "FAIL", "maxVsClot > 0 carries no time="),
+             ("text, pre-S39, motion rows without time=", log(6, none, vel_time=False), None, None, None, None))
+    for label, text, want_restart, why_restart, want_fresh, why_fresh in texts:
+        for kind, spec, want, reason in (("restart", rk, want_restart, why_restart), ("fresh", {}, want_fresh, why_fresh)):
+            rep = ac.s26_report(text, dict(spec))
+            got, why = rep["gates"]["S39-LIMITER"], rep["s39_limiter_reason"]
+            assert got == want, f"S39-LIMITER {label}, {kind}: {got} != {want} ({why})"
+            assert (reason in why) if got == "FAIL" else why is None, f"S39-LIMITER {label}, {kind}: reason {why!r}, wanted {reason!r}"
+            print(f"S39-LIMITER {label + ', ' + kind:<58} -> {got}{': ' + why if why else ''}")
+    kid = lambda v, why=None: {"s26": {"gates": {"S39-LIMITER": v}, "s39_limiter_reason": why}}
+    for label, children, want in (("line, no child scored", {"a": kid(None), "b": {}}, "S39-LIMITER unscored"),
+                                  ("line, one PASS and one unscored", {"a": kid("PASS"), "b": kid(None)}, "S39-LIMITER PASS (1 of 2 children unscored)"),
+                                  ("line, one FAIL", {"a": kid("PASS"), "b": kid("FAIL", "row 3")}, "S39-LIMITER FAIL b: row 3")):
+        got = ac.s39_limiter_line(children)
+        assert got == want, f"S39-LIMITER {label}: {got!r} != {want!r}"
+        print(f"S39-LIMITER {label:<46} -> {got}")
 
 
 def series_generator_negatives(rows, tag: str, only: str | None = None) -> None:
@@ -439,17 +553,17 @@ def s23_generator_negatives(only: str | None = None) -> None:
 
 
 def tear_measure_refusals(only: str | None = None) -> None:
-    """The `tear_stretch_measure` refusals an ACTIVE child still reaches (BATCH 111 retire tail, docket 20261210-1008 D7): an unknown word and `total` under today's law, each seen on its own child (W86_BM, an active
-    today's-law child: a mutated copy of the live controls, the generator run on that child) and refused with its own words. The pristine W86_BM must generate with no `tearStretchMeasure` line (a negative that always fails proves
+    """The `tear_stretch_measure` refusals an ACTIVE child still reaches (BATCH 111 retire tail, docket 20261210-1008 D7): an unknown word and `total` under today's law, each seen on its own child (W86_BM_E, an active
+    today's-law child: a mutated copy of the live controls, the generator run on that child) and refused with its own words. The pristine W86_BM_E must generate with no `tearStretchMeasure` line (a negative that always fails proves
     nothing). The fibreNetwork-only rows (`total` missing on / present on the S48 arms and Gate 4 children, the older release's library) retired with those children: no active child reaches them. Run alone:
     python3 -B -c "import dry_run; dry_run.tear_measure_refusals('unknown')"."""
     sc = _Scratch("tearm")
     try:
         lts = [c["child_id"] for c in controls_children() if c["series"] == "y_mca" and c.get("mm_role") == "lt"]
-        cid, clot = "W86_BM", (role_child("y_mca", mm_role="gate"),) + tuple(lts)      # the gate and every clot child carry the key: a clot child that differs from its gate in a physics key is refused first
+        cid, clot = "W86_BM_E", (role_child("y_mca", mm_role="gate"),) + tuple(lts)      # W86_BM_E: W86_BM's physics from t=0 (W86_BM retired 2026-12-11, docket 20261211-0956-sapelo2-setup)      # the gate and every clot child carry the key: a clot child that differs from its gate in a physics key is refused first
         rows = (
             ("an unknown word on the gate and the clot children", _edit_children(clot, tear_stretch_measure="Total"), "must be one of isochoric, total"),
-            ("total under today's law (the gate and the clot children)", _edit_children(clot, tear_stretch_measure="total"), "tearStretchMeasure total requires skeletonLaw fibreNetwork"),
+            ("total under today's law (the gate and the clot children)", _edit_children_no_layer(clot, tear_stretch_measure="total"), "tearStretchMeasure total requires skeletonLaw fibreNetwork"),
         )
         for label, mutate, want in rows:
             if only is None or only in label:
@@ -459,6 +573,51 @@ def tear_measure_refusals(only: str | None = None) -> None:
         text = (runs / cid / "constant" / "phaseClotProperties").read_text()
         assert not re.search(r"(?m)^\s*tearStretchMeasure\b", text), f"{cid}: the pristine child's phaseClotProperties carries a tearStretchMeasure line"
         print(f"   {sc.refused} tear_stretch_measure refusals seen on their own child; the pristine {cid} generates with no `tearStretchMeasure` line")
+    finally:
+        sc.close()
+
+
+def s50_tear_layer_refusals(only: str | None = None) -> None:
+    """S50 (design research/designs/2026-12-15-S50-intact-flank-layer.md rev. 2.2 section 8; OI-160 D10): every generator refusal of `tear_layer_width_m`, each on a scratch COPY of the active
+    clot child W86_M22_E (_variant_child: E's restarts F, FS0, FS0P, EX keep comparing with the unmutated E) and refused in its own words; then the copy with w = 0.42e-6 generates and its
+    phaseClotProperties holds exactly one `tearLayerWidth 4.2e-07;`, and the pristine E holds none (a negative that always fails proves nothing). The solver-only refusals (no empty
+    front/back pair at run time, h_P >= (thr/d_p) w) need the binary: check_s50_source.py pins their text. Run alone:
+    python3 -B -c "import dry_run; dry_run.s50_tear_layer_refusals('zero')"."""
+    sc = _Scratch("s50")
+    try:
+        E, V = "W86_M22_E", "W86_M22_E_VARIANT"
+        w = 4.2e-7
+        rows = (
+            ("w zero", _variant_child(E, tear_layer_width_m=0.0), "must be a finite float > 0"),
+            ("w negative", _variant_child(E, tear_layer_width_m=-w), "must be a finite float > 0"),
+            ("w an integer (not a float)", _variant_child(E, tear_layer_width_m=1), "must be a finite float > 0"),
+            ("w with tearIndicatorMin", _variant_child(E, tear_layer_width_m=w, tear_indicator_min=0.5), "with tear_indicator_min is refused"),
+            ("w with tearStretchMeasure total", _variant_child(E, tear_layer_width_m=w, tear_stretch_measure="total"), "with tear_stretch_measure total is refused"),
+            ("w on solver_library s22 (an older release)", _variant_child(E, tear_layer_width_m=w, solver_library="s22"), "on solver_library 's22': that release predates the key"),      # the pair the S23 solver_library row no longer reaches
+            ("w on a clot-free gate child", _variant_child(E, tear_layer_width_m=w, mm_role="gate"), "is read only on a clot (lt) child"),
+        )
+        for label, mutate, want in rows:
+            if only is None or only in label:
+                sc.refuse(label, mutate, None, want, "S50 tear layer")
+        assert sc.refused > 0 or only == "positive", f"no row matches {only!r}"
+        if only is None or only == "positive":
+            c = sc.controls()
+            _variant_child(E, tear_layer_width_m=w)(c)
+            sc.cp.write_text(json.dumps(c, indent=1, ensure_ascii=False) + "\n")
+            try:
+                shutil.rmtree(sc.root / "runs", ignore_errors=True)
+                done = subprocess.run([sys.executable, "-B", str(sc.root / "scripts" / "create_cases.py"), V], capture_output=True, text=True)      # alone: E and its copy together exceed the 8 GiB launch-set cap
+                assert done.returncode == 0, (done.stdout + done.stderr)[-600:]
+                strip = lambda p: re.sub(r"//[^\n]*", "", p.read_text())
+                got = re.findall(r"(?m)^\s*tearLayerWidth\s+([^;\s]+)\s*;", strip(sc.root / "runs" / V / "constant" / "phaseClotProperties"))
+                assert got == [repr(w)], got
+                assert json.loads((sc.root / "runs" / V / "child.json").read_text()).get("tear_layer_width_m") == w
+            finally:
+                sc.cp.write_text(sc.pristine)
+            runs = sc.generate([E])
+            assert not re.search(r"\btearLayerWidth\b", strip(runs / E / "constant" / "phaseClotProperties")), f"{E}: the pristine child carries tearLayerWidth"
+            assert "tear_layer_width_m" not in json.loads((runs / E / "child.json").read_text())
+            print(f"   S50 tear layer: {sc.refused} refusals seen in their own words; the copy with w = {w!r} writes `tearLayerWidth {w!r};`, the pristine {E} none")
     finally:
         sc.close()
 
@@ -621,6 +780,18 @@ def _edit_children(cids, **kw):
     return m
 
 
+def _edit_children_no_layer(cids, **kw):
+    """_edit_children(cids, **kw) with tear_layer_width_m first removed from those of `cids` that name it (the S50 option arms). create_cases.py runs s50_tear_layer_refusal before every other child
+    rule BY DESIGN (L5818: the key's own refusals first), so a width child given tear_indicator_min, tear_stretch_measure total or solver_library is refused for the WIDTH, never for the key under test;
+    those combinations are s50_tear_layer_refusals' own rows. Without the width the arm is its control twin, and the key's own rule must answer on every child as before S50."""
+    def m(c):
+        for k in c["children"]:
+            if k["child_id"] in cids:
+                k.pop("tear_layer_width_m", None)
+        _edit_children(cids, **kw)(c)
+    return m
+
+
 def _variant_child(src_cid: str, **kw):
     """a controls mutation: a COPY of child `src_cid` joins the children as "<src_cid>_VARIANT" with kw applied (KeyError removes a key; the value SELF names the copy). The original stays as it is, so the
     series keeps the clot child its role pairing needs: a restart key on the only cold clot child would take it out of the pairing (y_mm_pairs_refusal skips a child with a restart_source_child) and that
@@ -688,7 +859,7 @@ def ymca_series_refusal_checks(only: str | None = None) -> None:
             # y_wide_price, the movie windows), so the two rows below are what answers an own end_time_s there; an own write_interval_s is ACCEPTED by design and has no row
             ("an end_time_s of its own (0.0092 s) on the gate and the clot children: the movie windows must end by the child's end time", _end_edit(clot, 0.0092), None, "and end by the child end time"),
             ("an end_time_s of its own equal to the series' (0.04845 s): past the last movie mark", lambda c: _end_edit(clot, c["series"]["y_mca"]["end_time_s"])(c), None, "s past the last movie mark"),
-            ("a wall budget above one session (12 h) on the gate and the clot children", _edit_children(clot, wall_budget_h=12.0), None, "needs wall_budget_h in (0, 11] h"),
+            ("a wall budget above one Sapelo2 job (166.5 h > create_cases.Y_WALL_BUDGET_MAX_H 166) on the gate and the clot children", _edit_children(clot, wall_budget_h=166.5), None, "needs wall_budget_h in (0, 166] h"),
             ("the mesh dictionary is not the pinned file", _y_series_edit(("y_gate", "mesh", "blockMeshDict_sha256"), "0" * 64), None, "is not the pinned file"),
             ("the expected cell count is not the dictionary's (1)", _y_series_edit(("geometry_override", "expected_cell_count"), 1), None, "expected_cell_count 1 != the mesh's"),
             ("a blank role text on the gate and the clot children", _edit_children(clot, role="  "), None, "must be a non-empty string"),
@@ -696,7 +867,7 @@ def ymca_series_refusal_checks(only: str | None = None) -> None:
             ("D2: restart_source_child the child itself, scratch variant", _variant_child(W, restart_source_child="SELF", **probe), None, same_series),
             ("D2: restart_source_child no child at all, scratch variant", _variant_child(W, restart_source_child="NO_SUCH_CHILD", **probe), None, same_series),
             ("D2: a fixed_dt child whose restart_source_child is of ANOTHER series (fixed_dt_refusal), scratch variant", _variant_child(W, restart_source_child=ax_id(c0), **probe, **fixed), None, same_series),
-            ("a stray tear_indicator_min (the probe arm's key) on the gate and the clot children", _edit_children(clot, tear_indicator_min=0.5), None, "tear_indicator_min is read only by a restart_kind probe_arm child"),
+            ("a stray tear_indicator_min (the probe arm's key) on the gate and the clot children", _edit_children_no_layer(clot, tear_indicator_min=0.5), None, "tear_indicator_min is read only by a restart_kind probe_arm child"),
             # S44 (BATCH 103): movie_extra_fields is read by a cold-start wide child too (W86_FS: thetaNetRef in every movie frame; create_cases.py movie_extra_refusal), so the probe arm's stray-key row is replaced by the four rules of the key
             ("movie_extra_fields naming a field the series' movie set already writes (q) on the gate and the clot children", _edit_children(clot, movie_extra_fields=["q"]), None, "movie_extra_fields ['q'] must be a non-empty list of distinct field names"),
             ("movie_extra_fields naming a field with no measured size (Gcfield) on the gate and the clot children", _edit_children(clot, movie_extra_fields=["Gcfield"]), None, "movie_extra_fields ['Gcfield'] must be a non-empty list of distinct field names"),
@@ -714,7 +885,7 @@ def ymca_series_refusal_checks(only: str | None = None) -> None:
         gp = sc.root / "scripts" / "create_cases.py"
         text = gp.read_text()
         cans = (
-            ("the stray-key guard (tear_indicator_min on the gate and the clot children)", _edit_children(clot, tear_indicator_min=0.5),
+            ("the stray-key guard (tear_indicator_min on the gate and the clot children)", _edit_children_no_layer(clot, tear_indicator_min=0.5),
              (("    stray = [k for k in PROBE_ARM_ONLY_KEYS if k in child and child.get(RESTART_KIND_KEY) != PROBE_ARM_KIND]\n", "    stray = []\n"),)),
             ("the movie_extra_fields list guard (q on the gate and the clot children)", _edit_children(clot, movie_extra_fields=["q"]),
              (("    movie_extra_list_refusal(child, series)\n\n\ndef probe_arm_extra_bytes", "    pass\n\n\ndef probe_arm_extra_bytes"),
@@ -2666,10 +2837,143 @@ def r5_pin_defects(generator_text: str) -> list:
     return defects
 
 
+def b113_expectation_defects(controls, ext, arm):
+    """Batch 113 carries the design text, including the limit on wall interpretation.
+
+    Section 6.3 holds the four source-specific predictions. A match cannot authorise a launch.
+    """
+    def section(text, start, end):
+        i = text.index(start)
+        return text[i:text.index(end, i + len(start))].strip()
+
+    common = section(ext, "### 6.1", "### 6.2")
+    m22 = section(ext, "### 6.2", "### 6.3")
+    template = section(ext, "### 6.3", "## 7.")
+    limit = next(line for line in ext.splitlines() if line.startswith("- **Stated limit (D4,"))
+    limit = limit[limit.index('"Whether a real'):]
+    gates = section(arm, "## 4. Gates, in order", "## 5. Pre-registration")
+    prediction = section(arm, "## 5. Pre-registration", "## 6. Cost and output")
+    # 2026-12-16: launches 2, 4, 5, 6, 7, 9, 10 of BATCH 113 returned or were stopped and left (retire_children.py apply); the three left keep their design blocks
+    required = {
+        "W86_M22_EX": (common, m22, limit),
+        "W86_M22_F": (gates, prediction, limit),
+        "W86_BM_EX": (common, template, limit),
+    }
+    by_id = {child["child_id"]: child for child in controls["children"]}
+    bad = []
+    for name, blocks in required.items():
+        child = by_id.get(name, {})
+        if not all(child.get(k) for k in ("role", "_what_a_failing_run_looks_like", "_every_number_and_its_source")):
+            bad.append(f"{name}: missing child or provenance")
+        expected = child.get("expectation", "")
+        if not expected.startswith(f"## {name} (BATCH 113)") or any(block not in expected for block in blocks):
+            bad.append(f"{name}: missing or changed pre-registration")
+    return bad
+
+
+def _b113_expectations():
+    designs = S262_REPO / "research/designs"
+    ext = (designs / "2026-12-11-case-batch111-continuations.md").read_text()
+    arm = (designs / "2026-12-11-case-resistance-outlet-arm.md").read_text()
+    controls = json.loads((CASE / "constant/mainCaseControls.json").read_text())
+    bad = b113_expectation_defects(controls, ext, arm)
+    assert not bad, bad
+    count = 0
+    for child in controls["children"]:
+        text = child.get("expectation", "")
+        if "(BATCH 113)" not in text.partition("\n")[0]:
+            continue
+        # Change one character in the first design block, leaving the wrapper intact.
+        i = text.index("\n") + 1
+        child["expectation"] = text[:i] + "!" + text[i+1:]
+        errors = b113_expectation_defects(controls, ext, arm)
+        assert errors == [f"{child['child_id']}: missing or changed pre-registration"], errors
+        child["expectation"] = text
+        count += 1
+    assert count == 3, count
+    print(f"   BATCH 113: {count} expectations match, {count} single-character mutations refused")
+
+
+S50_CHILDREN = ("S50_PH_T", "S50_PH_W", "S50_CH_T", "S50_CH_W", "S50_CH_TC", "S50_CH_WC", "S50_P2H_T", "S50_P2H_W", "S50_C2H_T", "S50_C2H_W", "S50_C2H_TC", "S50_C2H_WC")
+
+
+def b114_expectation_defects(controls, design):
+    """BATCH 114 (S50, D10): each probe child carries the design's D-b paragraph verbatim, each cold child the section 9 gate table, NOT READABLE and the failing looks verbatim."""
+    lines = design.split("\n")
+    pick = lambda start: next(line for line in lines if line.startswith(start))
+    i0 = next(k for k, line in enumerate(lines) if line.startswith("| gate | reading |"))
+    i1 = next(k for k, line in enumerate(lines) if line.startswith("| G8 reference (new) |"))
+    probe = (pick("- **D-b, the test.**"),)
+    cold = ("\n".join(lines[i0:i1 + 1]), pick("- **NOT READABLE**"), pick("- **The failing looks (34 (d)).**"))
+    by_id = {child["child_id"]: child for child in controls["children"]}
+    bad = []
+    for name in S50_CHILDREN:
+        child = by_id.get(name, {})
+        if not all(child.get(k) for k in ("role", "_what_a_failing_run_looks_like", "_every_number_and_its_source")):
+            bad.append(f"{name}: missing child or provenance")
+        expected = child.get("expectation", "")
+        if not expected.startswith(f"## {name} (BATCH 114)") or any(block not in expected for block in (probe if "restart_kind" in child else cold)):
+            bad.append(f"{name}: missing or changed pre-registration")
+    return bad
+
+
+def _b114_expectations():
+    design = (S262_REPO / "research/designs/2026-12-15-S50-intact-flank-layer.md").read_text()
+    controls = json.loads((CASE / "constant/mainCaseControls.json").read_text())
+    bad = b114_expectation_defects(controls, design)
+    assert not bad, bad
+    count = 0
+    for child in controls["children"]:
+        text = child.get("expectation", "")
+        if "(BATCH 114)" not in text.partition("\n")[0]:
+            continue
+        i = text.index("\n") + 3          # one character inside the pasted design block
+        child["expectation"] = text[:i] + "!" + text[i + 1:]
+        errors = b114_expectation_defects(controls, design)
+        assert errors == [f"{child['child_id']}: missing or changed pre-registration"], errors
+        child["expectation"] = text
+        count += 1
+    assert count == len(S50_CHILDREN), count
+    print(f"   BATCH 114: {count} expectations match the S50 design, {count} single-character mutations refused")
+
+
+def s50_child_refusals(only: str | None = None) -> None:
+    """BATCH 114 (S50 D-b (0) and (1); D10): the generator rules the S50 children reach, each refused on its own live child in its own words, each child generating pristine first. restart_kind
+    tear_layer (create_cases.tear_layer_restart_refusal) and the step-1 cap widened to y_mca (oi160_child_refusal, FMDT_SERIES). Run alone: python3 -B -c "import dry_run; dry_run.s50_child_refusals('K2')"."""
+    def edit(cid, **kw):
+        return lambda c: _child(c, cid).update(kw)
+
+    def price(cid, t0):
+        return lambda c: _child(c, cid)["price_basis"].update(start_time_s=t0)
+    rows = (
+        ("K1 the source names a width (its state is not today's rule)", "S50_P2H_T", edit("W86_M22_2H", tear_layer_width_m=4.2e-07), "an arm or names tear_layer_width_m"),      # on 2H: E's width would trip its continuation EX first
+        ("K2 a physics key differs from the source", "S50_PH_W", edit("S50_PH_W", network_critical_stretch=1.79), "differs from its source W86_M22_E in ['network_critical_stretch']"),
+        ("K3 restart_state_release s33", "S50_P2H_T", edit("S50_P2H_T", restart_state_release="s33"), "must be \"s34\""),
+        ("K4 start_time_s not a full write of the source (0.0121)", "S50_PH_T", price("S50_PH_T", 0.0121), "must be a full write of the source"),
+        ("K5 a chain (a continuation's key: another kind)", "S50_P2H_W", edit("S50_P2H_W", restart_chain=["MCA_GATE_2H", "W86_M22_2H"]), "would be silently inert or would make it another kind"),
+        ("K6 a source of the other mesh's series", "S50_P2H_T", edit("S50_P2H_T", restart_source_child="W86_M22_E"), "must be another child_id of the same planar Y series"),
+        ("K7 a plain (non-int) index", "S50_PH_W", edit("S50_PH_W", restart_source_index="1055"), "must be a plain integer >= 1"),
+        ("F1 the step-1 cap on a clot-free y_mca gate", "MCA_GATE", lambda c: _child(c, "MCA_GATE").update(fluid_max_delta_t_table=dict(_child(c, "S50_CH_TC")["fluid_max_delta_t_table"])), "is read only on an lt child of ('y_mca_2h', 'y_mca')"),
+        ("F2 the step-1 cap on h with another table sha256", "S50_CH_TC", lambda c: _child(c, "S50_CH_TC")["fluid_max_delta_t_table"].update(sha256="0" * 64), "is absent or not the pinned table"),
+        ("F3 twin_of_child on an h clot child", "S50_CH_T", edit("S50_CH_T", twin_of_child="W86_M22_E"), "is read only on an lt child of ('y_mca_2h',)"),
+    )
+    sc = _Scratch("s50kids")
+    try:
+        want_rows = [r for r in rows if only is None or only in r[0]]
+        assert want_rows, f"no row matches {only!r}"
+        for cid in sorted({r[1] for r in want_rows}):
+            sc.generate([cid])
+        for label, cid, mutate, want in want_rows:
+            sc.refuse(label, mutate, [cid], want, "S50 children")
+        print(f"   {sc.refused} S50 child refusals (tear_layer kind, step-1 cap on h) seen on their own child; each of their children generates pristine")
+    finally:
+        sc.close()
+
+
 def b111_admission_refusals(only: str | None = None) -> None:
     """BATCH 111 admissions (docket 20261210-1008-he-three-outcomes, build report 56 section 9): each refusal seen on its own child (a mutated copy of the live controls, the generator run on that child) with its own words, and each child pristine
     first (a negative that always fails proves nothing). Guards: the pass count a continuation declares (`n_phase_corrector_count`: the integer 1, only for a pre-S47 source), the chain of a continuation of a continuation (`restart_chain`), the
-    drive of a clot child (`drive_override`: a named row only; read only by a cold clot child; its G0 the fit of the row's target at the child's own tear stretch) and the clot length pin (N4: length_D0 x D0). Run alone:
+    drive of a clot child (`drive_override`: a named row only; read only by a cold clot child; its G0 the fit of the row's target at the child's own tear stretch) and the clot length pin (length_D0 x D0). Run alone:
     python3 -B -c "import dry_run; dry_run.b111_admission_refusals('P3')"  (a row's tag is the start of its label)."""
     def edit(cid, **kw):
         return lambda c: _child(c, cid).update(kw)
@@ -2678,17 +2982,18 @@ def b111_admission_refusals(only: str | None = None) -> None:
         return lambda c: _child(c, cid)["drive_override"].update(kw)
     n1_ra = 6912.3
     rows = (
-        ("P1 pass count 2 on W86_TK44_E (a pre-S47 source declares 1)", "W86_TK44_E", edit("W86_TK44_E", n_phase_corrector_count=2), "read only as the integer 1"),
-        ("P2 pass count 1 on S5_2_E (a post-S47 source has nothing to declare)", "S5_2_E", edit("S5_2_E", n_phase_corrector_count=1), "silently inert"),
-        ("C1 the wrong chain on W86_CAX_E (the source before the root)", "W86_CAX_E", edit("W86_CAX_E", restart_chain=["W86_CAX", "W86_CA"]), "records the chain as"),
-        ("C2 a chain on a continuation of a production child (W86_TK44_E)", "W86_TK44_E", edit("W86_TK44_E", restart_chain=["W86_CA", "W86_TK44"]), "silently inert"),
+        # BATCH 111 at t=0 (docket 20261211-0956-sapelo2-setup D6): no continuation is live, so P1, P2, C1, C2 and D6 (continuation-only rules) retired; P0 and C0 test the same keys on a t=0 child, which must refuse them
+        # 2026-12-15: W86_TK44_E, W86_N2, W86_N3 and W86_N4 retired (returned); each rule they tested is still reached by a live clot child, so its row moved there (P0 and L1 and D3 and D5 keep their rule, not their child)
+        # 2026-12-16: W86_CAX_E retired (BATCH 113 launch 2 returned); P0 and C0 moved to the live t=0 clot child W86_BM_E (same rule, same gate)
+        ("P0 pass count 1 on W86_BM_E (a t=0 clot child: refused as a difference from its gate)", "W86_BM_E", edit("W86_BM_E", n_phase_corrector_count=1), "differs from its gate MCA_GATE in ['n_phase_corrector_count']"),
+        ("C0 a chain on W86_BM_E (a t=0 clot child: refused as a difference from its gate)", "W86_BM_E", edit("W86_BM_E", restart_chain=["MCA_GATE", "W86_N1"]), "differs from its gate MCA_GATE in ['restart_chain']"),
         ("D1 drive P* 2600 Pa (no admitted row)", "W86_N1", drive("W86_N1", P_star_phys_pa=2600.0), "not one of the admitted drives"),
         ("D2 drive R*A 7000 with N1's P* (not the row's R*A)", "W86_N1", drive("W86_N1", RA_phys_pa_s_per_m=7000.0), "not one of the admitted drives"),
-        ("D3 N2's drive P* with N1's R*A (a mixed pair)", "W86_N2", edit("W86_N2", drive_override={"P_star_phys_pa": 2759.8, "RA_phys_pa_s_per_m": n1_ra}), "not one of the admitted drives"),
+        ("D3 the other admitted row's P* 2759.8 with N1's R*A (a mixed pair)", "W86_N1", edit("W86_N1", drive_override={"P_star_phys_pa": 2759.8, "RA_phys_pa_s_per_m": n1_ra}), "not one of the admitted drives"),
         ("D4 G0 11100 Pa on N1 against the 2070 kPa row's fit", "W86_N1", edit("W86_N1", G0_phys_pa=11100.0), "is set against the stiffness"),
-        ("D5 N3 tear stretch 1.79 (the row's G0 is fitted at 1.80)", "W86_N3", edit("W86_N3", network_critical_stretch=1.79), "is below the row's checked minimum"),
-        ("D6 a drive on a restart child (W86_TK44_E)", "W86_TK44_E", edit("W86_TK44_E", drive_override={"P_star_phys_pa": 2533.4, "RA_phys_pa_s_per_m": n1_ra}), "read only by a cold clot"),
-        ("L1 N4 clot length 5.5 mm against length_D0 1.72 (5.16 mm)", "W86_N4", edit("W86_N4", clot_length_phys_m=0.0055), "clot_override.length_D0"),
+        ("D5 N1 tear stretch 1.79 (the row's G0 is fitted at 1.80)", "W86_N1", edit("W86_N1", network_critical_stretch=1.79), "is below the row's checked minimum"),
+        ("W1 wall_budget_h 166.5 on W86_N1 (over create_cases.Y_WALL_BUDGET_MAX_H 166, one Sapelo2 job; docket 20261211-0956-sapelo2-setup D6)", "W86_N1", edit("W86_N1", wall_budget_h=166.5), "wall_budget_h in (0, 166] h"),
+        ("L1 N1 clot length 5.5 mm against length_D0 2.667 (8 mm)", "W86_N1", edit("W86_N1", clot_length_phys_m=0.0055), "clot_override.length_D0"),
     )
     sc = _Scratch("b111adm")
     try:
@@ -2727,6 +3032,107 @@ def r5_pin_checks() -> None:
         assert d and any(why in x for x in d), (label, d)
         print(f"   r5pin: refused, {label}: {d[0][:100]}")
     print(f"   r5pin: the generator's interval-pin table is EMPTY (sha256 {R5_EMPTY_MAP_SHA256[:12]}... recomputed here), its count is derived")
+
+
+# ---- OI-160 h/2h (BATCH 112, series y_mca_2h; design research/designs/2026-12-11-case-oi160-h-2h.md Rev 3; docket research/investigations/20261211-1750-case-oi160-h-2h/ 09-build.md) ----
+# Each new key's refusal (create_cases.py interface_cells_floor, oi160_series_refusal, oi160_child_refusal, the y_mm.mesh_coarsening branch) seen to fire for its own words on a scratch copy, then the
+# controls checks of scripts/oi160_read.py (twins, the null-slot refusal, G1 on the replicas, G-het, G0(c)) each with its negative. Run alone:  python3 -B -c "import dry_run; dry_run.oi160_checks()"
+def oi160_checks(only: str | None = None) -> None:
+    import importlib.util
+    sc = _Scratch("oi160")
+    try:
+        c0 = sc.controls()
+        assert "y_mca_2h" in c0["series"], list(c0["series"])
+        bad_tbl = sc.root / "constant" / "oi160" / "dry_run_above_dtmax.table"
+        bad_tbl.write_text("(\n    (0 1e-07)\n    (1e-09 6e-05)\n)\n")
+        import hashlib
+        bad_sha = hashlib.sha256(bad_tbl.read_bytes()).hexdigest()
+        def kid(c, cid):
+            return next(k for k in c["children"] if k["child_id"] == cid)
+        def setk(path, v):
+            def m(c):
+                t = c
+                for k in path[:-1]:
+                    t = t[k] if isinstance(t, dict) else kid(c, k)
+                if v is KeyError:
+                    t.pop(path[-1])
+                else:
+                    t[path[-1]] = v
+            return m
+        def child(cid, **kv):
+            def m(c):
+                for k, v in kv.items():
+                    kid(c, cid)[k] = v
+            return m
+        rows = (
+            ("interface_cells_floor on y_mca (a second waiver)", setk(("series", "y_mca", "interface_cells_floor"), 2.0), "is read only on the series"),
+            ("interface_cells_floor 2.5 on y_mca_2h", setk(("series", "y_mca_2h", "interface_cells_floor"), 2.5), "must be 2.0 (D1), no other value"),
+            ("y_mca_2h without interface_cells_floor", setk(("series", "y_mca_2h", "interface_cells_floor"), KeyError), "must be 2.0 (D1), no other value"),
+            ("oi160_pool on y_mca", lambda c: c["series"]["y_mca"].update(oi160_pool=c["series"]["y_mca_2h"]["oi160_pool"]), "read only on ('y_mca_2h',)"),
+            ("oi160_pool without slot_4", lambda c: c["series"]["y_mca_2h"]["oi160_pool"].pop("slot_4"), "it must hold exactly"),
+            # S50 (report 52): W86_M22_2H now has tear_layer restarts (S50_P2H_T/W), which must carry its keys (create_cases.py tear_layer_restart_refusal answers first otherwise), so the twin carries to them.
+            ("a twin naming a null slot's candidate (W86_BM_E)", lambda c: [k.update(twin_of_child="W86_BM_E") for k in c["children"] if "W86_M22_2H" in (k["child_id"], k.get("restart_source_child"))], "is not a filled oi160_pool slot"),
+            # The h control must have no continuation, or the restart check rejects the mutation before the OI-160 guard.
+            ("twin_of_child on an h child (W86_N1)", child("W86_N1", twin_of_child="W86_N1"), "is read only on an lt child of ('y_mca_2h',)"),
+            ("D4 gate seeded from the h mesh", child("MCA_GATE_2H", mm_seed_child="MCA_STEADY"), "must be the steady child 'MCA_STEADY_2H_R'"),
+            # S50 (report 52): W86_M22_2H_P and W86_M22_2H_DT are retired; the active 2h carrier of the table is S50_C2H_TC (W86_M22_2H_P's step-1 cap, dtMax 5e-5).
+            ("fluid_max_delta_t_table on the 2h gate", lambda c: kid(c, "MCA_GATE_2H").update(fluid_max_delta_t_table=kid(c, "S50_C2H_TC")["fluid_max_delta_t_table"]), "is read only on an lt child of"),
+            ("the dt table's sha256 not the file's", lambda c: kid(c, "S50_C2H_TC")["fluid_max_delta_t_table"].update(sha256="0" * 64), "is absent or not the pinned table"),
+            ("a table above dtMax (6e-5 > 5e-5)", lambda c: kid(c, "S50_C2H_TC")["fluid_max_delta_t_table"].update(file="constant/oi160/dry_run_above_dtmax.table", sha256=bad_sha), "holds a dt above the child's dtMax"),
+            ("mesh_coarsening factor 3", setk(("series", "y_mca_2h", y_family_key(), "mesh_coarsening", "factor"), 3), "must hold exactly"),
+            ("mesh_coarsening on y_mca", lambda c: c["series"]["y_mca"][y_family_key()].update(mesh_coarsening=c["series"]["y_mca_2h"][y_family_key()]["mesh_coarsening"]), "y_mm holds"),
+            ("mesh_coarsening source not the pinned L914", setk(("series", "y_mca_2h", y_family_key(), "mesh_coarsening", "source_blockMeshDict_sha256"), "0" * 64), "is not the pinned lengthened dictionary"),
+        )
+        ran = 0
+        for label, mutate, want in rows:
+            if only is not None and only not in label:
+                continue
+            sc.refuse(label, mutate, ["y_mca_2h"], want, "oi160")
+            ran += 1
+        assert ran > 0 or only is not None, "no oi160 row ran"
+        runs = sc.generate(["y_mca_2h"])
+        # D4: check the actual equation factors, the selected seed and the registered text.
+        sid = "MCA_STEADY_2H_R"
+        fv = (runs / sid / "system" / "fvSolution").read_text()
+        factors = re.findall(r'(?m)^\s*(U|"\.\*")\s+([0-9.eE+-]+);', fv)
+        assert [(k, float(v)) for k, v in factors] == [("U", 0.7), ('".*"', 0.7)], factors
+        gate = json.loads((runs / "MCA_GATE_2H" / "child.json").read_text())
+        assert gate["mm_seed_child"] == gate["mm"]["seed_child"] == sid, "D4 steady seed mismatch"
+        design = (CASE.parents[1] / "research/designs/2026-12-11-case-oi160-h-2h.md").read_text()
+        a = design.index("### MCA_STEADY_2H_R and MCA_GATE_2H pre-registration")
+        registration = design[a:design.index("\n## Rev 3 (", a)].strip()
+        for cid in (sid, "MCA_GATE_2H"):
+            assert kid(c0, cid)["expectation"] == registration, f"{cid}: Rev 3.1 expectation mismatch"
+        print(f"   oi160: {ran} refusals seen; the pristine controls generate y_mca_2h")
+    finally:
+        sc.close()
+    spec = importlib.util.spec_from_file_location("oi160_read", Path(__file__).resolve().parents[3] / "scripts" / "oi160_read.py")
+    r = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(r)
+    c = json.loads((CASE / "constant" / "mainCaseControls.json").read_text())
+    free = set(r._cc().OI160_TWIN_FREE)
+    r.twins(c, free)
+    for label, fn in (("a 2h twin at another lc", lambda: r.twins(_oi160_mut(c, "W86_M22_2H", network_critical_stretch=1.9), free)),
+                      ("a 2h twin naming no child (W86_M22_X)", lambda: r.twins(_oi160_mut(c, "W86_M22_2H", twin_of_child="W86_M22_X"), free)),
+                      ("a pooled score with null slots", lambda: r.pool(c)),
+                      ("G1 with the 2h clot at width 0.84 D0", lambda: r.g1(_oi160_mut(c, "W86_M22_2H", clot_override={"width_D0": 0.84, "length_D0": 2.6666666666666665}))),
+                      ("G-het, one clot of four at ln R = 0", lambda: r.g_het([(0.693, 0.08), (0.718, 0.08), (0.668, 0.08), (0.0, 0.12)])),
+                      ("G0(c), first-E gap 45 % at CV 9.5 %", lambda: r.g0z({"count": [1, 1], "A_lo": [1, 1], "A_hi": [1, 1], "E_total": [1, 1, 0.1], "E_first": [1.45, 1, 0.095]}))):
+        try:
+            fn()
+        except r.Fail as e:
+            print(f"   oi160: {label} FAILS: {str(e)[:90]}")
+        else:
+            raise AssertionError(f"oi160: {label} was ACCEPTED")
+    g = r.g1(c)
+    print(f"   oi160: twins equal their h arm; G1 2h/h - 1 = {g['gap']:+.3e} (limit 1e-2)")
+
+
+def _oi160_mut(c: dict, cid: str, **kv) -> dict:
+    import copy
+    d = copy.deepcopy(c)
+    next(k for k in d["children"] if k["child_id"] == cid).update(kv)
+    return d
 
 
 def run_direct(name: str, check) -> None:
@@ -2976,10 +3382,17 @@ def main() -> int:
     run_direct("s19_generator_refuses_bad_keys_on_the_active_series", s19_generator_negatives)
     run_direct("s22_generator_refuses_bad_solver_keys", s22_generator_negatives)
     run_direct("s23_generator_refuses_bad_tear_ratio", s23_generator_negatives)
+    run_direct("s39_generator_refuses_be_div_scheme", s39_generator_negatives)
+    run_direct("s39_limiter_gate_fails_on_its_bypass_fixtures", s39_limiter_gate_negatives)
     run_direct("tear_stretch_measure_refusals_on_todays_law_child", tear_measure_refusals)      # the S48 arm children (BATCH 109/110) retired: their fibreNetwork-only rows went with them (docket 20261210-1008 D7)
+    run_direct("s50_tear_layer_refusals_and_the_written_key", s50_tear_layer_refusals)      # S50 (design 2026-12-15-S50 section 8; D10)
     run_direct("clot_override_refusals_and_the_three_gate_children", clot_override_checks)
     run_direct("ymca_series_refusals_restart_source_rule_and_stray_arm_keys", ymca_series_refusal_checks)
+    run_direct("oi160_h2h_keys_refused_and_readers_fail", oi160_checks)      # BATCH 112, restored S50 (docket 20261211-1750 report 52; OI-147: the y_mca_2h series is ACTIVE again)
     run_direct("b111_admissions_pass_count_chain_drive_clot_length", b111_admission_refusals)
+    run_direct("b113_ext_and_resistance_expectations", _b113_expectations)
+    run_direct("b114_s50_expectations", _b114_expectations)      # S50 (D10): the probe and cold children carry the design's pre-registration verbatim
+    run_direct("b114_s50_child_refusals", s50_child_refusals)      # S50 (D10): restart_kind tear_layer and the step-1 cap on h, each refused on its own child
     run_direct("r5_interval_pin_map_is_empty_and_closed", r5_pin_checks)
     run_direct("s251_restart_phiskel_refusal_and_old_time_primes", s251_checks)
     run_direct("s261_scorer_self_test_kept", s261_checks)

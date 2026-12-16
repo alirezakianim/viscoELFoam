@@ -435,6 +435,14 @@ class phaseClotAxisymmetricFluid
     //  masked drift is never invisible.
     scalar beDetErrorPost_;
 
+    //- S39 (design 2026-11-24-S39 rev. 2b am. 3, 4): beTransport::solve's
+    //  final-sweep outputs. The applied correction rate alpha c (the det
+    //  budget's), and the global counts of limited (alpha < 1) and active
+    //  (D != 0) cells (PHASE_CLOT_EULERIAN beDCLimited=, beDCActive=).
+    symmTensorField beDCRate_;
+    label beDCLimited_;
+    label beDCActive_;
+
     // Numerical and physical controls
     dimensionedScalar rho_;
     dimensionedScalar nu_;
@@ -1198,6 +1206,20 @@ class phaseClotAxisymmetricFluid
         bool tearGate_;
         scalar tearIndicatorMin_;
 
+        //- S50 (design 2026-12-15-S50-intact-flank-layer rev. 2.2, OI-160
+        //  D10): phaseClotProperties tearLayerWidth w [m], form G. A model
+        //  OPTION with no default: absent, tearLayer_ is false and nothing
+        //  else is read, computed or printed (today's rule, bit for bit).
+        //  Present: a stretch tear in cell P converts the share s = w/h_P of
+        //  P's intact network (only if s < 1), h_P = sqrt(A_P), A_P the
+        //  area of P's empty front/back face pair (their mean). tearLayerHP_
+        //  and tearLayerWall_ are computed ONCE in the constructor (static
+        //  mesh) and are no state. Assigned in the constructor body.
+        bool tearLayer_;
+        scalar tearLayerWidth_;
+        scalarField tearLayerHP_;
+        boolList tearLayerWall_;
+
         //- S16: the progressive part (Eq. 6 below lc) is built in (S21), so
         //  lc must exceed lf; no setting accepts lc <= lf.
 
@@ -1724,6 +1746,17 @@ class phaseClotAxisymmetricFluid
     scalar s17bMaxLfTransport_;
     scalar s17bMaxLfRotation_;
     scalar s17bMaxLfLaw_;
+    //- S49 F-C (design 2026-12-15-S49 section 5; logging only): the
+    //  running maximum of the event stretch lE over every transfer since
+    //  this process started (0: none yet; not persisted), the terms of
+    //  G-glob from this step's pending predictor (cells -1: it did not
+    //  run) and the running maxima of the velocity-gradient entries in
+    //  directions the mesh does not solve, as the rotation read them.
+    scalar s49EventStretchMax_;
+    label s49TiltCells_;
+    scalar s49TiltBefore_;
+    scalar s49TiltAfter_;
+    scalar s49DiscardedMax_[tensor::nComponents];
 
     //  S17 (design section 6, change 5): the per-step outlet-face second
     //  difference ||phi_n - 2 phi_{n-1} + phi_{n-2}|| and its clot-surface
@@ -3026,6 +3059,18 @@ class phaseClotAxisymmetricFluid
         scalarField* indOut = nullptr
     ) const;
 
+    //- S50 form G: s = w/h_P of cell celli; 1 (today's rule) when the
+    //  option is off. Every S50 statement acts only where this is < 1.
+    scalar tearLayerShare(const label celli) const;
+
+    //- S50 membership rule (iii) (D-e): the torn threshold of cell celli,
+    //  thr min(1, w/h_P); thr itself (bit for bit) where s >= 1 or off.
+    scalar tearLayerThreshold(const label celli, const scalar thr) const;
+
+    //- S50: read tearLayerWidth, refuse what the design refuses, compute
+    //  h_P and the wall flag once, print PHASE_CLOT_S50_CONFIG.
+    void readTearLayer();
+
     //- S23 rev. 4.1 section 13.2 item 2: T's deviatoric stress weight is
     //  max(ind, floor)*(1 - d*) (0 at d* = 1, rev. 3's value), and T's own
     //  boundary faces carry the cell's value. A no-op while T is empty.
@@ -3352,6 +3397,12 @@ class phaseClotAxisymmetricFluid
     //  min_K p)/G over K = {ind > 0.5}, lambdaDom = rho(pIn - pOut)/G with
     //  area-weighted patch means; G = gMax(GField_); p is kinematic.
     void reportLoadRatio() const;
+
+    //- S49 F-C (design 2026-12-15-S49 section 5): PHASE_CLOT_S49, the
+    //  pending fibre's stretch against the event bound, its moment per
+    //  taut content and G-glob, every step in postSolve();
+    //  PHASE_CLOT_S49_DISCARDED at each write.
+    void reportPendingFibreBound();
 
         //- Assemble and write the skeleton momentum residual. Diagnostic only.
 

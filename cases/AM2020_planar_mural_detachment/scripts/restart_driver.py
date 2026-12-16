@@ -356,7 +356,190 @@ RESTART_KINDS = {"step_halved": {"system/controlDict": ("maxCo", "maxDeltaT"), "
                  "s47_arm": {"system/controlDict": ("adjustTimeStep", "deltaT")},
                  # s48_arm (S46 stage 2 cost gate, BATCH 109 launch 1, design research/designs/2026-12-06-S46-stage2-fibre-network-production.md section 10.1): a sibling of s47_arm for the five arms B1 AP B2 A0 B0P. Every arm runs the fixed 48 us step
                  # (adjustTimeStep, deltaT) and differs further only in the DECLARED entries of _mask_s47_arm (which includes _mask_s46_arm's law and kappa): the phase passes, the law, kappa and networkPressureCoeff; none carries a cell-set file.
-                 "s48_arm": {"system/controlDict": ("adjustTimeStep", "deltaT")}}
+                 "s48_arm": {"system/controlDict": ("adjustTimeStep", "deltaT")},
+                 # bc_change (BATCH 113, design 2026-12-11-case-resistance-outlet-arm.md Rev 4 sec. 3; EXT-06): an INDEXED restart of another run's full write whose ONLY physics difference is declared in
+                 # boundaryField entries (bc_change_compare: the p `outlet` entry and the inlet fanCurve R), spliced into the copied write's p (bc_change_splice: a restart reads the time directory, never 0/).
+                 # The run control masked is a continuation's (endTime, writeInterval and the movieSet*/beSet* windows); the stopAfterStep function object of S0/S0' is run control (RUN_CONTROL_FOS).
+                 "bc_change": {"system/controlDict": ("endTime", "writeInterval")},
+                 # tear_layer (S50 restart probe, design research/designs/2026-12-15-S50-intact-flank-layer.md rev. 2.2 D-b (0); OI-160 D10): an INDEXED restart of another production child's full write run on to this
+                 # child's endTime on the S50 build. Run control as a continuation's (endTime, writeInterval and the movieSet*/beSet* windows); its one physics difference, if any, is the case-only
+                 # `tearLayerWidth <w>;` of phaseClotProperties tied to child.json tear_layer_width_m (_mask_tear_layer). The control arm names no width and differs in the run control only.
+                 "tear_layer": {"system/controlDict": ("endTime", "writeInterval")}}
+BC_CHANGE_KIND = "bc_change"
+TEAR_LAYER_KIND = "tear_layer"
+TEAR_LAYER_KEY = "tear_layer_width_m"          # child.json, simulation metres (create_cases.s50_tear_layer_refusal); written as phaseClotProperties tearLayerWidth
+RESISTANCE_ARM_KEY = "resistance_arm"          # child.json {"Rd1", "Rd2", "inlet_R"}: kinematic sim per m3/s, each a finite float >= 0 (create_cases.bc_change_refusal holds the arm table)
+RESISTANCE_ARM_FIELDS = ("Rd1", "Rd2", "inlet_R")
+# The p outlet entry of a resistance arm (arm design Rev 3 sec. 2 with the OF-13 name: Time::timeName() is static in OF-13 (Time.H L371), the instance's is name()). The generator writes it
+# (create_cases.y_gate_configure_fields) and bc_change_compare requires it byte for byte but for the two constants, so the code that runs is the code that was reviewed.
+RESISTANCE_OUTLET_TEMPLATE = (
+    "    outlet\n    {{\n        type codedFixedValue;\n        value uniform 0;\n        name resistanceOutletHalves;\n        code\n        #{{\n"
+    "            const scalar Rd1 = {rd1!r}, Rd2 = {rd2!r};\n"
+    "            const scalarField& phip = this->patch().lookupPatchField<surfaceScalarField, scalar>(\"phi\");\n"
+    "            const scalarField up(pos0(this->patch().Cf().component(vector::Y)));\n"
+    "            if (returnReduce(phip.size(), sumOp<label>()) != 140 || mag(gSum(up) - 70) > 0.5) FatalErrorInFunction << \"outlet is not the 70/70 two-daughter patch\" << exit(FatalError);\n"
+    "            const scalar Q1 = gSum(up*phip), Q2 = gSum((1 - up)*phip);\n"
+    "            operator==(up*Rd1*Q1 + (1 - up)*Rd2*Q2);\n"
+    "            Info<< \"RESISTANCE_OUTLET time=\" << this->db().time().name() << \" Q1=\" << Q1 << \" Q2=\" << Q2 << \" p1=\" << Rd1*Q1 << \" p2=\" << Rd2*Q2 << endl;\n"
+    "        #}};\n    }}")
+RESISTANCE_OUTLET_RD = re.compile(r"const scalar Rd1 = ([^,;\s]+), Rd2 = ([^,;\s]+);")
+
+
+def resistance_outlet_entry(rd1: float, rd2: float) -> str:
+    """the p outlet entry of a resistance arm, exactly as bc_change_compare requires it"""
+    return RESISTANCE_OUTLET_TEMPLATE.format(rd1=float(rd1), rd2=float(rd2))
+
+
+def resistance_arm(spec) -> dict:
+    """child.json resistance_arm -> {Rd1, Rd2, inlet_R} as floats; RestartError(4) on any other form (the kind would be silently inert or undefined)"""
+    if not isinstance(spec, dict) or set(spec) != set(RESISTANCE_ARM_FIELDS) or any(type(spec[k]) not in (int, float) or isinstance(spec[k], bool) or not math.isfinite(spec[k]) or spec[k] < 0 for k in spec):
+        raise RestartError(4, f"restart_kind {BC_CHANGE_KIND}: {RESISTANCE_ARM_KEY} {spec!r} must be {{{', '.join(RESISTANCE_ARM_FIELDS)}}}, each a finite number >= 0")
+    return {k: float(spec[k]) for k in RESISTANCE_ARM_FIELDS}
+
+
+def _bc_patches(text: str) -> dict:
+    """the boundaryField of a field file -> {patch: its entry body, whitespace-normalised}; a #{ ... #} verbatim block is kept as one token run (its braces are code)"""
+    i = text.find("boundaryField")
+    if i < 0:
+        raise RestartError(3, "a field file has no boundaryField")
+    j = text.find("{", i)
+    out, k, depth, name_at = {}, j + 1, 0, None
+    while k < len(text):
+        if text.startswith("#{", k):
+            z = text.find("#}", k)
+            if z < 0:
+                raise RestartError(3, "an unterminated #{ verbatim block")
+            k = z + 2
+            continue
+        ch = text[k]
+        if ch == "{":
+            if depth == 0:
+                m = re.search(r"(\w+)\s*$", text[:k])
+                name_at = (m.group(1), k)
+            depth += 1
+        elif ch == "}":
+            if depth == 0:
+                return out
+            depth -= 1
+            if depth == 0:
+                out[name_at[0]] = " ".join(text[name_at[1] + 1:k].split())
+        k += 1
+    raise RestartError(3, "an unterminated boundaryField")
+
+
+def _bc_type(body: str) -> str | None:
+    m = re.match(r"type\s+(\w+)\s*;", body)
+    return m.group(1) if m else None
+
+
+def _bc_comparable(body: str) -> str:
+    """a patch body as compared: the `value` entry of a type other than fixedValue / codedFixedValue is state (the solver's last evaluation), never a declaration"""
+    if _bc_type(body) in ("fixedValue", "codedFixedValue"):
+        return body
+    return re.sub(r"(^| )value [^;]*;", r"\1", body).strip()
+
+
+FAN_COEFFS = re.compile(r"fanCurve polynomial \(([^\s()]+) ([^\s()]+)\);")
+
+
+def bc_change_compare(case: Path, src: Path, arm: dict) -> dict:
+    """bc_change (arm design Rev 4 sec. 3): every field file of the regenerated case's 0/ against the SOURCE run's 0/ (both written by the generator; the source's comes from the tarball, extract_from_tarball),
+    patch by patch. Allowed differences, exactly: (1) p/outlet: the source's `type fixedValue; value uniform 0;`, the case's resistance_outlet_entry(Rd1, Rd2) byte for byte; (2) p/inlet: the fanCurve R
+    (second coefficient) = -inlet_R (rel 1e-12), a0 and every other keyword unchanged. Anything else: exit 3; no allowed entry differing: exit 3 (inert). -> the record of both entries."""
+    ca, sa = case / "0", src / "0"
+    if not sa.is_dir() or not (sa / "p").is_file():
+        raise RestartError(4, f"restart_kind {BC_CHANGE_KIND}: the source {src} holds no 0/p: the declared boundaryField difference has nothing to be compared with")
+    fields = sorted(f.name for f in ca.iterdir() if f.is_file()) if ca.is_dir() else []
+    if "p" not in fields:
+        raise RestartError(4, f"restart_kind {BC_CHANGE_KIND}: the regenerated case {case} holds no 0/p")
+    missing = [f for f in fields if not (sa / f).is_file()]
+    if missing:
+        raise RestartError(3, f"restart_kind {BC_CHANGE_KIND}: the regenerated 0/ holds {missing}, which the source's 0/ does not: another field set is another experiment")
+    other, changed = [], {}
+    for f in fields:
+        pa, pb = _bc_patches((ca / f).read_text()), _bc_patches((sa / f).read_text())
+        if set(pa) != set(pb):
+            other.append(f"{f}: patches {sorted(pa)} against {sorted(pb)}")
+            continue
+        for patch in sorted(pa):
+            a, b = pa[patch], pb[patch]
+            if (f, patch) == ("p", "outlet"):
+                want = " ".join(resistance_outlet_entry(arm["Rd1"], arm["Rd2"]).split("{", 1)[1].rsplit("}", 1)[0].split())
+                if b != "type fixedValue; value uniform 0;":
+                    other.append(f"p/outlet of the source is {b!r}, not the reservoir `type fixedValue; value uniform 0;`")
+                elif a == b:
+                    continue
+                elif a != want:
+                    other.append(f"p/outlet of the case is not the resistance entry for Rd1 {arm['Rd1']!r}, Rd2 {arm['Rd2']!r} (byte for byte but for the two constants)")
+                else:
+                    changed["p/outlet"] = (a, b)
+                continue
+            if (f, patch) == ("p", "inlet"):
+                ma, mb = FAN_COEFFS.search(a), FAN_COEFFS.search(b)
+                if not (ma and mb and _bc_type(a) == _bc_type(b) == "fanPressure"):
+                    other.append("p/inlet is not a fanPressure with a two-coefficient polynomial fanCurve on both sides")
+                    continue
+                if ma.group(1) != mb.group(1):
+                    other.append(f"p/inlet fanCurve a0 {ma.group(1)} differs from the source's {mb.group(1)}: the drive P is not a declared difference")
+                    continue
+                if FAN_COEFFS.sub("", _bc_comparable(a)) != FAN_COEFFS.sub("", _bc_comparable(b)):
+                    other.append("p/inlet differs beyond the fanCurve R")
+                    continue
+                r = -float(ma.group(2))
+                if not math.isclose(r, arm["inlet_R"], rel_tol=1e-12, abs_tol=0.0):
+                    other.append(f"p/inlet fanCurve R {r!r} of the case is not the declared inlet_R {arm['inlet_R']!r}")
+                elif ma.group(2) != mb.group(2):
+                    changed["p/inlet fanCurve R"] = (ma.group(2), mb.group(2))
+                continue
+            if _bc_comparable(a) != _bc_comparable(b):
+                other.append(f"{f}/{patch}")
+    if other:
+        raise RestartError(3, f"restart_kind {BC_CHANGE_KIND}: the regenerated 0/ differs from the source's beyond the declared p outlet entry and inlet fanCurve R: {'; '.join(other)}")
+    if not changed:
+        raise RestartError(3, f"restart_kind {BC_CHANGE_KIND}: neither the p outlet entry nor the inlet fanCurve R differs from the source's: the kind would be silently inert")
+    return {"arm": arm, "source_p_inlet_coeffs": FAN_COEFFS.search(_bc_patches((sa / "p").read_text())["inlet"]).groups(), "changed": sorted(changed),
+            "case_p_inlet_R": -float(FAN_COEFFS.search(_bc_patches((ca / "p").read_text())["inlet"]).group(2)), "case_p_outlet": resistance_outlet_entry(arm["Rd1"], arm["Rd2"])}
+
+
+def check_branch_write(write: Path) -> str:
+    """Pin all 58 members of M22_E at 0.0484 before the pressure splice.
+
+    OpenFOAM serialises runtime patches differently from the generated 0/
+    (e.g. Vs/wall is slip at the write). Never normalise away such changes.
+    See arm F design section 3 and run 20261211-142224.
+    """
+    files = sha256_tree(write)
+    rows = "".join(f"{name} {sha}\n" for name, sha in sorted(files.items()))
+    digest = hashlib.sha256(rows.encode()).hexdigest()
+    if digest != "6b47f9f63bf3de3b61a6c6bc483e56fe91fdd8f67de12cbdc3729a40d0bbc200":
+        raise RestartError(3, f"{write}: branch state differs from M22_E index 1560 ({len(files)} files, {digest})")
+    return digest
+
+
+def bc_change_splice(p_file: Path, bc: dict) -> dict:
+    """the copied write's p (written by OpenFOAM, which is what the restart reads): its `outlet` block -> the resistance entry, the inlet fanCurve's second coefficient -> -inlet_R. The write's own entries are
+    first checked against the source's 0/p (outlet fixedValue uniform 0; coeffs a0 and R equal as numbers): exit 3 otherwise. The inlet's `value nonuniform` list (state) is kept. -> before/after and sha256."""
+    text = p_file.read_text()
+    patches = _bc_patches(text)
+    if patches.get("outlet") != "type fixedValue; value uniform 0;":
+        raise RestartError(3, f"{p_file}: the written outlet entry is {patches.get('outlet')!r}, not the source's reservoir `type fixedValue; value uniform 0;`")
+    co = re.findall(r"coeffs\s+List<scalar>\s+2\(([^\s()]+)\s+([^\s()]+)\)\s*;", text)
+    a0, r0 = bc["source_p_inlet_coeffs"]
+    if len(co) != 1 or float(co[0][0]) != float(a0) or float(co[0][1]) != float(r0):
+        raise RestartError(3, f"{p_file}: the written fanCurve coeffs {co!r} are not exactly one pair equal to the source's 0/p ({a0}, {r0})")
+    before = hashlib.sha256(text.encode()).hexdigest()
+    m = re.search(r"(?m)^    outlet\s*\n    \{\n.*?\n    \}\n", text, re.S)
+    if m is None:
+        raise RestartError(3, f"{p_file}: the outlet block is not in OpenFOAM's written form (`    outlet` / `    {{` / `    }}`)")
+    text = text[:m.start()] + bc["case_p_outlet"] + "\n" + text[m.end():]
+    new_r = repr(-bc["arm"]["inlet_R"])
+    text = re.sub(r"(coeffs\s+List<scalar>\s+2\([^\s()]+\s+)[^\s()]+(\)\s*;)", lambda g: g.group(1) + new_r + g.group(2), text, count=1)
+    after = _bc_patches(text)
+    if " ".join(after["outlet"].split()) != " ".join(bc["case_p_outlet"].split("{", 1)[1].rsplit("}", 1)[0].split()) or set(after) != set(patches):
+        raise RestartError(3, f"{p_file}: the splice did not leave exactly the declared outlet entry")
+    p_file.write_text(text)
+    return {"p_outlet_before": patches["outlet"], "p_outlet_after": after["outlet"], "p_inlet_coeffs_before": list(co[0]), "p_inlet_coeffs_after": [co[0][0], new_r],
+            "p_sha256_before": before, "p_sha256_after": hashlib.sha256(text.encode()).hexdigest()}
 S46_ARM_DECLARED = ("cellSetProbeFile", "skeletonLaw", "networkPressureCoeff", "skeletonLawCoeffs/kappa")
 S47_ARM_DECLARED = ("cellSetProbeFile", "nPhaseCorrectors", "blockSolverThreads")
 PROBE_ARM_DECLARED = ("functions/movieSet0/objects", "networkViscosityTau", "tearIndicatorMin")
@@ -423,7 +606,8 @@ def state_release(src: Path) -> dict | None:
 CLOCK_STOP_KEY = "restart_source_clock_stop"
 CLOCK_STOP_FILE = "clock_stop.json"             # written by extract_from_tarball next to the extracted source child (only for a child that names the key): clock_stop_evidence of its log's tail
 CLOCK_STOP_TAIL_BYTES = 1 << 20                 # a step prints about 31 kB of log: the stop line and the one step after it lie far inside the last MiB
-CLOCK_STOP_LINE = re.compile(rb"(?m)^stopAtClockTime\(timeIndex=\d+\): stopping now after writing[ \t]*\r?$")
+# Sapelo2: OpenFOAM's signal write-and-stop (sigStopAtWriteNow.C L65-66) is the same writeNow stop, accepted unanchored (a signal handler can print inside another line).
+CLOCK_STOP_LINE = re.compile(rb"(?m)^stopAtClockTime\(timeIndex=\d+\): stopping now after writing[ \t]*\r?$|sigStopAtWriteNow : setting up write and stop")
 TIME_ROW = re.compile(rb"(?m)^Time = ([-+0-9.eE]+)s?[ \t]*\r?$")
 
 
@@ -472,7 +656,7 @@ def clock_stop_refusal(src: Path, chosen: Path, verdicts: list, start_time) -> d
     if ev is None:
         raise RestartError(4, f"{CLOCK_STOP_KEY}: {src} carries neither {STATE_LOG} nor {CLOCK_STOP_FILE}: the source's stop cannot be decided, so its last write is not accepted as a clock-stop write")
     if not ev["stop_line"]:
-        raise RestartError(4, f"{CLOCK_STOP_KEY}: the log of {src} has no `stopAtClockTime(...): stopping now after writing` line in its last {CLOCK_STOP_TAIL_BYTES} bytes: the source did not stop on its wall clock, so {chosen.name} is not a clock-stop write")
+        raise RestartError(4, f"{CLOCK_STOP_KEY}: the log of {src} has no `stopAtClockTime(...): stopping now after writing` line (nor the sigStopAtWriteNow line) in its last {CLOCK_STOP_TAIL_BYTES} bytes: the source did not stop on its wall clock, so {chosen.name} is not a clock-stop write")
     if ev["steps_after_stop"] != 1 or ev["last_time"] is None:
         raise RestartError(4, f"{CLOCK_STOP_KEY}: the log of {src} shows {ev['steps_after_stop']} steps after its stopAtClockTime line (a clock stop writes the next step and ends: exactly one): the source's last write is not a clock-stop write")
     if not math.isclose(float(chosen.name), ev["last_time"], rel_tol=CONTINUATION_TIME_RTOL, abs_tol=0.0):
@@ -563,6 +747,30 @@ def _mask_probe_arm(rel: str, ta: str, tb: str, probe: dict) -> tuple[str, str, 
             ta = _free_value(ta, ea[0], ea[1])
             tb = _free_value(tb, eb[0], eb[1])
     return ta, tb, seen
+
+
+def _mask_tear_layer(rel: str, ta: str, tb: str, probe: dict) -> tuple[str, str, dict]:
+    """The declared differences of restart_kind tear_layer: the movieSet*/beSet* windows (as a continuation's) and, for an option arm only, `tearLayerWidth` in the restarted case and not in the source, equal
+    to child.json tear_layer_width_m (`probe`). A width the case holds and child.json does not name, a width in the source, or a case value that is not the child's is exit 3 (another experiment, or a
+    measuring key that would be silently inert). -> (case text, source text, {key: (case value, source value)})."""
+    if rel == "system/controlDict":
+        return _mask_write_windows(ta, tb)
+    if rel != "constant/phaseClotProperties":
+        return ta, tb, {}
+    ea, eb = _top_level_entry(ta, "tearLayerWidth"), _top_level_entry(tb, "tearLayerWidth")
+    w = probe.get(TEAR_LAYER_KEY)
+    if re.search(r"\btearLayerWidth\b", tb) or (w is None and re.search(r"\btearLayerWidth\b", ta)):
+        raise RestartError(3, f"{rel}: restart_kind {TEAR_LAYER_KIND}: tearLayerWidth in the source ({eb and eb[2]}) or in a case whose child.json names no {TEAR_LAYER_KEY} ({ea and ea[2]}): the state was written "
+                              f"under today's rule and only an option arm declares the width")
+    if w is None:
+        return ta, tb, {}
+    try:
+        ok = type(w) is float and math.isfinite(w) and w > 0 and ea is not None and float(ea[2]) == w
+    except ValueError:
+        ok = False
+    if not ok:
+        raise RestartError(3, f"{rel}: child.json {TEAR_LAYER_KEY} {w!r} needs exactly one `tearLayerWidth {w!r};` in the restarted case (found {ea and ea[2]}): the declared width must be the case's")
+    return _drop_line(ta, ea), tb, {"tearLayerWidth": (ea[2], "<absent>")}
 
 
 def _kappa_entry(text: str):
@@ -728,7 +936,10 @@ def mask_declared(rel: str, ta: str, tb: str, kind: str, reading: bool = False, 
     if kind in ("s47_arm", "s48_arm"):
         ta, tb, more = _mask_s47_arm(rel, ta, tb, probe or {})
         seen.update(more)
-    if kind == "continuation" and rel == "system/controlDict":
+    if kind == TEAR_LAYER_KIND:
+        ta, tb, more = _mask_tear_layer(rel, ta, tb, probe or {})
+        seen.update(more)
+    if kind in ("continuation", BC_CHANGE_KIND) and rel == "system/controlDict":
         ta, tb, more = _mask_write_windows(ta, tb)
         seen.update(more)
     if kind == "continuation" and probe and "n_phase_corrector_count" in probe:
@@ -739,8 +950,22 @@ def mask_declared(rel: str, ta: str, tb: str, kind: str, reading: bool = False, 
     return ta, tb, seen
 
 
-def compare_dictionaries(case: Path, source: Path, kind: str | None = None, declared: dict | None = None, reading: bool = False, probe: dict | None = None) -> list[str]:
-    """The dictionaries in both trees that differ. Only those the source holds are compared. `kind` (RESTART_KINDS) masks that kind's declared entries (each recorded in `declared`, if given)."""
+S39_BE_LINE = re.compile(r"(?m)^[ \t]*div\(phi,be\)[ \t]+([^;\n]+);[ \t]*\n")
+
+
+def s39_mask_be_line(ta: str, tb: str) -> tuple[str, str, bool]:
+    """S39 (design 2026-11-24-S39 sec. 3, rev. 2a #1): an S39 case has no div(phi,be) line (the solver builds the be
+    convection in code); a pre-S39 source holds exactly `div(phi,be) Gauss upwind;`, the scheme it ran. Only that pair is
+    masked (the source's line removed); any other value, count or direction stays a difference."""
+    hb = S39_BE_LINE.findall(tb)
+    if S39_BE_LINE.search(ta) or [h.split() for h in hb] != [["Gauss", "upwind"]]:
+        return ta, tb, False
+    return ta, S39_BE_LINE.sub("", tb, count=1), True
+
+
+def compare_dictionaries(case: Path, source: Path, kind: str | None = None, declared: dict | None = None, reading: bool = False, probe: dict | None = None, s39_masked: list | None = None) -> list[str]:
+    """The dictionaries in both trees that differ. Only those the source holds are compared. `kind` (RESTART_KINDS) masks that kind's declared entries (each recorded in `declared`, if given).
+    The S39 be line (s39_mask_be_line) is masked for every kind and recorded in `s39_masked`, never in `declared`, so it cannot satisfy a kind's declaration."""
     differing = []
     for rel in DICTIONARIES:
         a, b = case / rel, source / rel
@@ -756,6 +981,10 @@ def compare_dictionaries(case: Path, source: Path, kind: str | None = None, decl
                 declared[rel] = seen
         if rel == "system/controlDict":
             ta, tb = _normalised_controldict(ta), _normalised_controldict(tb)
+        if rel == "system/fvSchemes":
+            ta, tb, masked = s39_mask_be_line(ta, tb)
+            if masked and s39_masked is not None:
+                s39_masked.append(rel)
         if not same_up_to_roundoff(ta, tb):
             differing.append(rel)
     return differing
@@ -948,6 +1177,7 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     probe = None
     clock_stop = None
     start_time = None
+    arm_spec = None
     if spec_path.is_file():
         try:
             _spec = json.loads(spec_path.read_text())
@@ -956,9 +1186,10 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
             fixed_dt = _spec.get("fixed_delta_t_s")
             reading_child = _spec.get("write_every_step") is True
             declared_release = _spec.get(STATE_RELEASE_KEY)
-            probe = _spec if kind in ("probe_arm", "s46_arm", "s47_arm", "s48_arm") or (kind == "continuation" and "n_phase_corrector_count" in _spec) else None      # the declarations _mask_probe_arm ties the dictionary differences to (a continuation: OI-181's pass count)
+            probe = _spec if kind in ("probe_arm", "s46_arm", "s47_arm", "s48_arm", TEAR_LAYER_KIND) or (kind == "continuation" and "n_phase_corrector_count" in _spec) else None      # the declarations _mask_probe_arm ties the dictionary differences to (a continuation: OI-181's pass count)
             clock_stop = _spec.get(CLOCK_STOP_KEY)
             start_time = (_spec.get("write_plan") or {}).get("start_time_s")
+            arm_spec = _spec.get(RESISTANCE_ARM_KEY, None)
         except (OSError, ValueError, AttributeError) as error:
             raise RestartError(4, f"{spec_path} cannot be read ({error!r})") from error
     # a fixed_dt READING child is told by child.json `write_every_step` (the generator refuses it on a warm-up and demands it on a reader), NOT by a sibling source: the sibling-reader role is deleted, every
@@ -969,6 +1200,15 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     resume = kind == "continuation" and not clock_stop and src != case and want_index is None and (src / RESUME_FILE).is_file()
     if resume:
         kind, probe = None, None
+    resume_branch = kind == BC_CHANGE_KIND and src != case and (src / RESUME_FILE).exists()
+    if resume_branch:
+        if (_spec.get("child_id") != "W86_M22_F" or _spec.get("stop_after_step") is not None
+                or type(want_index) is not int or want_index != 1560 or index is not None):
+            raise RestartError(4, "only the long F branch can resume, from its own latest write")
+        resistance_arm(arm_spec)
+        # A new F session is an ordinary restart under equal dictionaries.
+        # Do not look for E's initial index or splice the pressure a second time.
+        kind, want_index, arm_spec = None, None, None
     if kind == "continuation" and want_index is not None:
         raise RestartError(4, f"{spec_path} restart_kind continuation names restart_source_index {want_index!r}: a continuation restarts the source's END write, not an indexed probe write")
     if clock_stop is not None and (clock_stop is not True or kind != "continuation" or src == case):
@@ -976,6 +1216,9 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     if kind is not None and (kind not in RESTART_KINDS or src == case or (type(want_index) is not int and kind != "continuation")):
         raise RestartError(4, f"{spec_path} restart_kind {kind!r}: it must be one of {sorted(RESTART_KINDS)} and names a restart probe of ANOTHER session's write (restart_source_index); "
                               f"in place, or without the index, the kind would be silently inert")
+    if (kind == BC_CHANGE_KIND) != (arm_spec is not None):
+        raise RestartError(4, f"{spec_path} restart_kind {kind!r} with {RESISTANCE_ARM_KEY} {arm_spec!r}: the arm is read only by, and required by, restart_kind {BC_CHANGE_KIND}")
+    arm = resistance_arm(arm_spec) if kind == BC_CHANGE_KIND else None
     if kind == "fixed_dt" or (kind in ("s46_arm", "s47_arm", "s48_arm") and fixed_dt is not None):
         fixed_dt_declaration(control, fixed_dt)      # s46_arm B B2 A C and every s47_arm and s48_arm: the fixed 48 us step
     if kind == "s46_arm" and fixed_dt is None:
@@ -1012,15 +1255,17 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
     if not float(chosen.name) < float(end.group(1)):
         raise RestartError(4, f"the last full write {chosen.name} is not before endTime {end.group(1)}: nothing to run")
     declared = {}
+    s39_masked = []
     release = None
     if src != case:
         # a SIBLING (RT-1's B) is the same session's own run, written by the package that is restarting from it: its release is this one. Every other source is a state from outside and is
         # refused unless its release is decided (s34_state_refusal).
         release = s34_state_refusal(src, kind, declared_release, want_index) if sibling is None else None
-        differing = compare_dictionaries(case, src, kind, declared, reading, probe) if kind is not None else compare_dictionaries(case, src)
+        differing = compare_dictionaries(case, src, kind, declared, reading, probe, s39_masked) if kind is not None else compare_dictionaries(case, src, s39_masked=s39_masked)
         # "the kind would be silently inert": at least one masked key must differ. A fixed_dt READER at the warm-up's own dt (FD_8, 5e-8 = FD_W's) differs from it in the WRITE keys only (writeControl,
         # writeInterval, purgeWrite), not in deltaT: the check is passed by the schedule keys, and it still fails for a reader whose child.json lost write_every_step (then nothing is masked, exit 3).
-        if kind is not None and not clock_stop and not any(any(a != b for a, b in v.values()) for v in declared.values()):      # a clock-stop continuation finishes its source's own horizon: it declares no run-control difference, its declaration is the chosen write (clock_stop_refusal)
+        bc = bc_change_compare(case, src, arm) if kind == BC_CHANGE_KIND else None      # the declared difference lives in 0/, not in the dictionaries: its own inert check (exit 3)
+        if kind is not None and kind != BC_CHANGE_KIND and not clock_stop and not any(any(a != b for a, b in v.values()) for v in declared.values()):      # a clock-stop continuation finishes its source's own horizon: it declares no run-control difference, its declaration is the chosen write (clock_stop_refusal)
             raise RestartError(3, f"restart_kind {kind}: none of {sorted([k for v in RESTART_KINDS[kind].values() for k in v] + (list(PROBE_ARM_DECLARED) if kind == 'probe_arm' else list(S46_ARM_DECLARED) if kind == 's46_arm' else list(S47_ARM_DECLARED) if kind in ('s47_arm', 's48_arm') else []))} differs from the source's: the kind would be silently inert")
         if differing and not accept_differences:
             raise RestartError(3, f"the regenerated case differs from the session that wrote {chosen.name} in "
@@ -1029,8 +1274,18 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
               "requested_index": index, "sibling": sibling, "source": str(src), "in_place": src == case,
               "end_time": end.group(1), "directories": verdicts, "applied": apply,
               "dictionaries_differ_and_were_accepted": differing if src != case and accept_differences else []}
+    if resume_branch:
+        if record["chosen_index"] <= 1560 or differing:
+            raise RestartError(4, "F resume requires an advanced write under the same dictionaries")
+        record["resume_of_branch"] = True
     if release is not None:
         record["state_release"] = release
+    if s39_masked:
+        record["s39_inert_masked"] = {"system/fvSchemes": "div(phi,be) Gauss upwind (pre-S39 source; built in code under S39)"}
+    if src != case and kind == BC_CHANGE_KIND:
+        record["bc_change"] = {k: v for k, v in bc.items() if k != "case_p_outlet"}
+        if not apply:
+            record["bc_change"]["write_sha256"] = check_branch_write(chosen)
     if kind is not None:
         record["restart_kind"], record["declared_differences"] = kind, {rel: {k: list(v) for k, v in d.items()} for rel, d in declared.items()}
         if reading:
@@ -1055,6 +1310,9 @@ def restart(case: Path, source: Path | None, apply: bool, accept_differences: bo
         if target.exists():
             raise RestartError(4, f"{target} already exists in the regenerated case; refusing to overwrite")
         shutil.copytree(chosen, target)
+        if kind == BC_CHANGE_KIND:
+            record["bc_change"]["write_sha256"] = check_branch_write(target)
+            record["bc_change"]["splice"] = bc_change_splice(target / "p", bc)
     _set_entry(control, "startFrom", "startTime")
     _set_entry(control, "startTime", chosen.name)
     record["moved_aside"] = moved
@@ -1202,6 +1460,7 @@ def extract_from_tarball(tarball: Path, children: list[str], dest: Path, control
     if missing:
         raise RestartError(2, f"{tarball} holds no full write (a directory with w) for {', '.join(missing)}")
     wanted = 0
+    bc_src = {source_of[c] for c, k in restart_kinds(children, controls).items() if k == BC_CHANGE_KIND}      # BATCH 113: a bc_change child compares its regenerated 0/ with its source's (bc_change_compare)
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(tarball, "r:*") as tf:
         for m in tf:
@@ -1210,7 +1469,7 @@ def extract_from_tarball(tarball: Path, children: list[str], dest: Path, control
                 continue
             src_child, rel = hit.group(1), hit.group(2)
             top = rel.split("/")[0]
-            if top not in ("constant", "system") and top not in full_src[src_child]:
+            if top not in ("constant", "system") and top not in full_src[src_child] and not (top == "0" and src_child in bc_src):
                 continue
             outs = []
             for child in (c for c in children if source_of[c] == src_child):

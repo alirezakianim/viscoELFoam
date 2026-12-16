@@ -1,0 +1,6 @@
+// OI-160 W86_M22_2H_P (design R2.1, R2.1.3): step 1 capped at 1e-7 s (below every dt Colab M22 logged, min 2.73e-7); from t = 1e-9 s the table is 5e-5 s = dtMax, so it
+// cannot bind again (clamp beyond the last row). foamRun takes min(solver, function objects) (foamRun/setDeltaT.C L39-44, L59-67).
+(
+    (0 1e-07)
+    (1e-09 5e-05)
+)

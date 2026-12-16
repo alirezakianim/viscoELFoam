@@ -92,6 +92,8 @@ CITE = {
     "deltaT": ("OpenFOAM/db/Time/TimeIO.C", 43, 'lookup<scalar>("deltaT"'),
     "maxCo": ("../applications/modules/fluidSolver/fluidSolver.C", 56, 'lookupOrDefault<scalar>("maxCo"'),
     "maxDeltaT": ("../applications/modules/fluidSolver/fluidSolver.C", 60, 'lookup<scalar>("maxDeltaT"'),
+    "fmdt.maxCo": ("../applications/modules/fluidSolver/functionObjects/fluidMaxDeltaT/fluidMaxDeltaT.C", 76,
+                   "Function1<scalar>::New"),
     "tc.default": ("OpenFOAM/db/functionObjects/timeControl/timeControl.C", 115,
                    "timeControl_ = timeControls::timeStep;"),
     "tc.timeStep": ("OpenFOAM/db/functionObjects/timeControl/timeControl.C", 122,
@@ -283,6 +285,8 @@ def classify_controldict(path, byp):
             return None
         if sub in (("startTime",), ("endTime",)):
             return SCALAR, cite("tc.start" if k == "startTime" else "tc.end")
+        if sub == ("maxCo",) and typ == "fluidMaxDeltaT":
+            return SCALAR, cite("fmdt.maxCo")
         if sub == ("probeLocations",) and typ == "probes":
             return SCALAR, cite("probes")
         if sub in (("faceZone", "point"), ("faceZone", "normal")):

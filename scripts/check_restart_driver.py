@@ -839,7 +839,7 @@ def guards_can_fail(tmp: Path) -> None:
         ("the step_halved top-level mask", 'cand = [(off, line) for off, line in _top_level_lines(text)', 'cand = [(off, line) for off, line in _all_lines(text)'),
         ("the step_halved masking", "        ta = ta[:ea[0]] + KIND_FREE_VALUE + ta[ea[1]:]\n", "        pass\n"),
         ("the step_halved key list (widened to writeInterval)", '"system/controlDict": ("maxCo", "maxDeltaT")', '"system/controlDict": ("maxCo", "maxDeltaT", "deltaT")'),
-        ("the step_halved inert-kind refusal", "if kind is not None and not clock_stop and not any(any(a != b for a, b in v.values()) for v in declared.values()):", "if False:"),
+        ("the step_halved inert-kind refusal", "if kind is not None and kind != BC_CHANGE_KIND and not clock_stop and not any(any(a != b for a, b in v.values()) for v in declared.values()):", "if False:"),
         ("the step_halved kind check", "if kind is not None and (kind not in RESTART_KINDS or src == case or (type(want_index) is not int and kind != \"continuation\")):", "if False:"),
     )
     for what, old, new in edits:
@@ -1379,7 +1379,7 @@ def continuation_cases(mod, tmp: Path) -> None:
 def continuation_mutants(tmp: Path) -> None:
     """Each continuation rule deleted in a scratch copy of the driver: continuation_cases must then FAIL."""
     text = DRIVER.read_text()
-    edits = (("the window mask", '    if kind == "continuation" and rel == "system/controlDict":\n        ta, tb, more = _mask_write_windows(ta, tb)', '    if False:\n        ta, tb, more = _mask_write_windows(ta, tb)'),
+    edits = (("the window mask", '    if kind in ("continuation", BC_CHANGE_KIND) and rel == "system/controlDict":\n        ta, tb, more = _mask_write_windows(ta, tb)', '    if False:\n        ta, tb, more = _mask_write_windows(ta, tb)'),
              ("the equal-objects rule", "    if set(fa) != set(fb) or any(len(fa[p] | fb[p]) != 1 for p in fa):", "    if False:"),
              ("the last-scheduled-write rule", "        if _last is None or not math.isclose(float(chosen.name), _last, rel_tol=CONTINUATION_TIME_RTOL, abs_tol=0.0):", "        if _last is None:"))
     for what, old, new in edits:
@@ -1396,6 +1396,60 @@ def continuation_mutants(tmp: Path) -> None:
             print(f"  can fail: without {what}, the continuation cases fail: {str(failure)[:110]!r}")
         else:
             raise AssertionError(f"the continuation cases still passed without {what}")
+
+
+# S50 restart probe (design 2026-12-15-S50 rev. 2.2 D-b (0); OI-160 D10): restart_kind tear_layer, an INDEXED restart that frees the run control (as a continuation) and, on the option arm only, a case-only
+# `tearLayerWidth` equal to child.json tear_layer_width_m. Fixture: CONT_SRC's 0.0215 write at index 1, a later end and the case's own windows.
+def tl_pair(mod, label: str, tmp: Path, want_code: int | None, want_text: str, *, child: dict | None = None, case_props: str = "timeScale 1.0;\n", src_props: str = "timeScale 1.0;\n"):
+    root = tmp / f"tl_{len(list(tmp.iterdir()))}"
+    root.mkdir()
+    case, src = make_case(root / "a", control=cont_control("0.04845", "0.0242", CONT_CASE_WINDOWS)), make_case(root / "b", control=CONT_SRC)
+    (case / "constant" / "phaseClotProperties").write_text(case_props)
+    (src / "constant" / "phaseClotProperties").write_text(src_props)
+    make_full(src, "0.0215", 1)
+    (case / "child.json").write_text(json.dumps(child or {"child_id": "SYN_TL", "restart_kind": "tear_layer", "restart_source_index": 1}))
+    return s34_expect(mod, f"tear_layer, {label}", want_code, want_text, case, src)
+
+
+def tear_layer_cases(mod, tmp: Path) -> None:
+    opt = {"child_id": "SYN_TLW", "restart_kind": "tear_layer", "restart_source_index": 1, "tear_layer_width_m": 4.2e-07}
+    w = "timeScale 1.0;\ntearLayerWidth 4.2e-07;\n"
+    rec = tl_pair(mod, "the control arm: run control only", tmp, None, "")
+    got = rec["declared_differences"]
+    assert set(got) == {"system/controlDict"} and set(got["system/controlDict"]) == {"endTime", "writeInterval", "functions/(movie|be)Set*"}, got
+    rec = tl_pair(mod, "the option arm: tearLayerWidth case-only, equal to child.json", tmp, None, "", child=opt, case_props=w)
+    assert rec["declared_differences"]["constant/phaseClotProperties"] == {"tearLayerWidth": ["4.2e-07", "<absent>"]}, rec["declared_differences"]
+    tl_pair(mod, "a width in the case, none in child.json", tmp, 3, "names no tear_layer_width_m", case_props=w)
+    tl_pair(mod, "child.json names a width the case lacks", tmp, 3, "needs exactly one `tearLayerWidth", child=opt)
+    tl_pair(mod, "the case's width is not child.json's", tmp, 3, "needs exactly one `tearLayerWidth", child={**opt, "tear_layer_width_m": 4.47e-07}, case_props=w)
+    tl_pair(mod, "a width in the source too", tmp, 3, "tearLayerWidth in the source", child=opt, case_props=w, src_props=w)
+    tl_pair(mod, "another phaseClotProperties entry", tmp, 3, "constant/phaseClotProperties", child=opt, case_props=w + "networkViscosityTau 2;\n")
+    tl_pair(mod, "no index (the kind is an indexed restart)", tmp, 4, "must be one of", child={"child_id": "SYN_TL", "restart_kind": "tear_layer"})
+    print("  tear_layer: the control arm (run control only) and the option arm (case-only tearLayerWidth = child.json's) are accepted; a width in the case only, a missing or different case width, "
+          "a width in the source, another entry and a missing index are refused")
+
+
+def tear_layer_mutants(tmp: Path) -> None:
+    """Each tear_layer rule deleted in a scratch copy of the driver: tear_layer_cases must then FAIL."""
+    text = DRIVER.read_text()
+    edits = (("the width mask", "    if kind == TEAR_LAYER_KIND:\n        ta, tb, more = _mask_tear_layer(rel, ta, tb, probe or {})", "    if False:\n        ta, tb, more = _mask_tear_layer(rel, ta, tb, probe or {})"),
+             ("the source/no-key refusal", "    if re.search(r\"\\btearLayerWidth\\b\", tb) or (w is None and re.search(r\"\\btearLayerWidth\\b\", ta)):", "    if False:"),
+             ("the value tie", "        ok = type(w) is float and math.isfinite(w) and w > 0 and ea is not None and float(ea[2]) == w", "        ok = ea is not None"),
+             ("the probe hand-on", '"s48_arm", TEAR_LAYER_KIND) or', '"s48_arm") or'))
+    for what, old, new in edits:
+        assert text.count(old) == 1, f"the tear_layer rule text for {what} moved: {old!r}"
+        name = what.replace(" ", "_").replace("/", "_").replace("-", "_")
+        scratch = tmp / f"driver_tl_no_{name}.py"
+        scratch.write_text(text.replace(old, new))
+        mod = load(scratch, f"restart_driver_tl_no_{name}")
+        root = tmp / f"mtl_{name}"
+        root.mkdir()
+        try:
+            tear_layer_cases(mod, root)
+        except (AssertionError, mod.RestartError) as failure:
+            print(f"  can fail: without {what}, the tear_layer cases fail: {str(failure)[:110]!r}")
+        else:
+            raise AssertionError(f"the tear_layer cases still passed without {what}")
 
 
 # BATCH 105 W86_CAX (design research/designs/2026-12-02-case-b105-w86-followups.md sec. 4 items 1-2 and 4): a continuation of a source that stopped on its WALL CLOCK. The fixture's log has the shape of the end of run 20261202-044825's
@@ -1510,9 +1564,10 @@ def clock_stop_mutants(tmp: Path) -> None:
              ("the no-evidence rule", "    if ev is None:\n", "    if False:\n"),
              ("the inert-key rule", "    if clock_stop is not None and (clock_stop is not True or kind != \"continuation\" or src == case):", "    if False:"),
              ("the switch to the stop-write rule", "    if kind == \"continuation\" and clock_stop:\n", "    if False:\n"),
-             ("the exemption from the inert-kind rule", "        if kind is not None and not clock_stop and not any(", "        if kind is not None and not any("),
-             ("the stop line's wording (only its first word matched)", 'rb"(?m)^stopAtClockTime\\(timeIndex=\\d+\\): stopping now after writing[ \\t]*\\r?$"', 'rb"(?m)^stopAtClockTime"'),
-             ("the stop line's end (anything may follow 'writing')", ' stopping now after writing[ \\t]*\\r?$")', ' stopping now after writing")'),
+             ("the exemption from the inert-kind rule", "        if kind is not None and kind != BC_CHANGE_KIND and not clock_stop and not any(", "        if kind is not None and kind != BC_CHANGE_KIND and not any("),
+             # Sapelo2: the clock alternative of CLOCK_STOP_LINE; the sigStopAtWriteNow alternative follows its `|`.
+             ("the stop line's wording (only its first word matched)", 'rb"(?m)^stopAtClockTime\\(timeIndex=\\d+\\): stopping now after writing[ \\t]*\\r?$|', 'rb"(?m)^stopAtClockTime|'),
+             ("the stop line's end (anything may follow 'writing')", ' stopping now after writing[ \\t]*\\r?$|', ' stopping now after writing|'),
              ("the tail kept at extraction", "                if hit.group(1) in clock_src:\n", "                if False:\n"))
     for what, old, new in edits:
         assert text.count(old) == 1, f"the clock-stop rule text for {what} moved: {old!r}"
@@ -1675,6 +1730,43 @@ def resume_cases(mod, tmp: Path) -> None:
     print("  resume of a continuation: a marked own-run source restarts from an off-schedule write under equal dictionaries; unmarked, with a differing dictionary or at the end it is refused; extraction marks only a tarball that holds the child's OWN run")
 
 
+def branch_resume_cases(mod, tmp: Path) -> None:
+    """Exercise both the runner's checkpoint reader and Allrun's restart driver."""
+    runner = load(CASE_SCRIPTS / "run_main_case_colab.py", "branch_runner")
+    key = {"source": "zip", "package_sha256": "branch-test"}
+    control = cont_control("0.0968", "0.0242", CONT_CASE_WINDOWS)
+    name = "W86_M22_F"
+    root = tmp / "branch_resume"
+    src = make_case(root / "previous", control=control).rename(root / "previous" / name)
+    write = make_full(src, "0.0726", 4128)
+    checkpoint = root / "checkpoint"
+    checkpoint.mkdir()
+    (checkpoint / "checkpoint.json").write_text(json.dumps({"build_key": key}))
+    tar = checkpoint / "state-1.tar.gz"
+    runner.pack_state(src, CASE_SCRIPTS.parent.name, write, tar)
+    (checkpoint / (tar.name + ".sha256")).write_text(runner.sha256(tar) + "\n")
+    dest = root / "staged"
+    previous = os.environ.get("AM2020_RESTART_FROM")
+    try:
+        stage = runner.stage_restart(str(checkpoint), [name], DRIVER, dest, build_key=key, resume=True)
+    finally:
+        if previous is None:
+            os.environ.pop("AM2020_RESTART_FROM", None)
+        else:
+            os.environ["AM2020_RESTART_FROM"] = previous
+    assert stage["chosen"] == {name: "0.0726"}, stage
+    case = make_case(root / "next", control=control)
+    spec = {"child_id": name, "restart_kind": "bc_change", "restart_source_index": 1560,
+            "restart_state_release": "s34", "resistance_arm": {"Rd1": 2., "Rd2": 2., "inlet_R": 0.}}
+    (case / "child.json").write_text(json.dumps(spec))
+    rec = mod.restart(case, dest / name, True)
+    assert rec["resume_of_branch"] and rec["chosen_index"] == 4128 and "bc_change" not in rec, rec
+    assert mod.sha256_tree(write) == mod.sha256_tree(case / "0.0726")
+    (case / "child.json").write_text(json.dumps({**spec, "stop_after_step": 1580}))
+    s34_expect(mod, "step probe on an own-run checkpoint", 4, "only the long F branch", case, dest / name)
+    print("  F checkpoint: selected 4128, no repeated splice, step-counted gate refused")
+
+
 def resume_mutants(tmp: Path) -> None:
     text = DRIVER.read_text()
     edits = (("the marker read", " and (src / RESUME_FILE).is_file()\n", "\n"),
@@ -1696,6 +1788,46 @@ def resume_mutants(tmp: Path) -> None:
             print(f"  can fail: without {what}, the resume cases fail: {str(failure)[:110]!r}")
         else:
             raise AssertionError(f"the resume cases still passed without {what}")
+
+
+S39_FVS = "FoamFile\n{\n    object fvSchemes;\n}\ndivSchemes\n{\n    default none;\n    div(phi,U)      Gauss linear;\n%s}\n"
+S39_UP = "    div(phi,be)     Gauss upwind;\n"
+
+
+def s39_be_line_cases(driver, tmp: Path) -> None:
+    """S39 (design 2026-11-24-S39 sec. 3, rev. 2a #1): an S39 case (no div(phi,be) line) restarts from a pre-S39 source
+    holding exactly `Gauss upwind`; that line alone is masked, recorded as s39_inert_masked and never as a declared
+    difference. Any other value, count or direction is a difference."""
+    rows = (  # (label, case line(s), source line(s), differs)
+        ("masked: S39 case, pre-S39 upwind source", "", S39_UP, False),
+        ("source limitedLinear 1", "", "    div(phi,be)     Gauss limitedLinear 1;\n", True),
+        ("source holds two lines", "", S39_UP + S39_UP, True),
+        ("case holds the line, source not", S39_UP, "", True),
+    )
+    for i, (label, ca, sa, differs) in enumerate(rows):
+        case, src = rc_pair(tmp, f"s39_{i}", CONTROL, CONTROL)
+        (case / "system" / "fvSchemes").write_text(S39_FVS % ca)
+        (src / "system" / "fvSchemes").write_text(S39_FVS % sa)
+        masked = []
+        got = driver.compare_dictionaries(case, src, s39_masked=masked)
+        assert (got == ["system/fvSchemes"]) == differs and (masked == ["system/fvSchemes"]) == (not differs), f"{label}: {got} {masked}"
+        if not differs:
+            rec = driver.restart(case, src, False)
+            assert "s39_inert_masked" in rec and rec["dictionaries_differ_and_were_accepted"] == [], f"{label}: record {sorted(rec)}"
+            declared = {}
+            driver.compare_dictionaries(case, src, "fixed_dt", declared, s39_masked=[])
+            assert "system/fvSchemes" not in declared, f"{label}: the mask leaked into declared: {declared}"
+        print(f"  ok  {label}: {'differs' if differs else 'masked, recorded as s39_inert_masked, not declared'}")
+    saved = driver.s39_mask_be_line
+    driver.s39_mask_be_line = lambda ta, tb: (ta, tb, False)
+    try:
+        case, src = rc_pair(tmp, "s39_mut", CONTROL, CONTROL)
+        (case / "system" / "fvSchemes").write_text(S39_FVS % "")
+        (src / "system" / "fvSchemes").write_text(S39_FVS % S39_UP)
+        assert driver.compare_dictionaries(case, src) == ["system/fvSchemes"], "mutant: with no mask the S39 pair must differ"
+        print("  ok  mutant (mask removed): the S39 pair differs, so the masked row can fail")
+    finally:
+        driver.s39_mask_be_line = saved
 
 
 def main() -> int:
@@ -1732,15 +1864,21 @@ def main() -> int:
         print("restart_kind continuation (S41 W86_S41C): the end write, the run control and the write windows it frees:")
         continuation_cases(driver, tmp)
         continuation_mutants(tmp)
+        print("restart_kind tear_layer (S50 probe, D10): an indexed restart, run control and the option's case-only tearLayerWidth:")
+        tear_layer_cases(driver, tmp)
+        tear_layer_mutants(tmp)
         print("restart_kind continuation of a source that stopped on its wall clock (BATCH 105, W86_CAX): the stop write on the log's own evidence:")
         clock_stop_cases(driver, tmp)
         clock_stop_extract(driver, tmp)
         clock_stop_mutants(tmp)
         print("a continuation's later session is the S45 resume of its own earlier session (BATCH 111):")
         resume_cases(driver, tmp)
+        branch_resume_cases(driver, tmp)
         resume_mutants(tmp)
         print("the runner's stage_restart applies the same rule at the session's start:")
         stage_restart_s34(tmp)
+        print("S39: a pre-S39 source's `div(phi,be) Gauss upwind` is the only masked be line (design rev. 2a #1):")
+        s39_be_line_cases(driver, tmp)
         print("the guards can fail:")
         guards_can_fail(tmp)
         print("real data: " + real_data(driver, tmp))

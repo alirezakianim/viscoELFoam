@@ -2395,7 +2395,8 @@ def s16_report(text: str, spec: dict | None = None) -> dict:
       partitionSubnormalCells, muMin, muMean, foutMax, partitionSumDevAbs),
       and the G8 cell. W-front is measured offline from the fields at return
       (field-forensics), not here.
-    - wall budget: stopAtClockTime's "stopping now after writing" line, and
+    - wall budget: stopAtClockTime's "stopping now after writing" line (or the signal stop's
+      "sigStopAtWriteNow : setting up write and stop"), and
       the simulated time it stopped at (design: truncated after 2.5 ms -> G9
       NOT-EVALUABLE; before 2.5 ms -> a cost failure).
     `None` means the solver did not emit the line (an older binary, or no S16
@@ -2538,7 +2539,8 @@ def s16_report(text: str, spec: dict | None = None) -> dict:
     neg = re.findall(r"^PHASE_CLOT_S16_PARTITION_NEGATIVE (.*)$", text, re.M)
     out["partition_negative"] = neg[:3] if neg else []
 
-    stop = re.search(r"^stopAtClockTime\(timeIndex=(\d+)\): stopping now after writing",
+    stop = re.search(r"^stopAtClockTime\(timeIndex=(\d+)\): stopping now after writing"
+                     r"|sigStopAtWriteNow : setting up write and stop",   # Sapelo2: Slurm's signal stop (OF-13 sigStopAtWriteNow.C L65-66)
                      text, re.M)
     times = re.findall(r"^Time = (\S+)", text, re.M)
     out["wall_budget_stop"] = bool(stop)
@@ -4468,6 +4470,9 @@ def s25_report(text: str) -> dict:
 #                                                   dtBeAcc, and the beAccuracy-bound steps whose argmax cell is stress-free
 #                                                   (phiS*G == 0: the OI-81 pattern).
 #   PHASE_CLOT_EULERIAN beMinMinor                  GATE S26-SPD (section 5 B arm 2): FAIL if any beMinMinor <= 0.
+#   PHASE_CLOT_EULERIAN beDCActive, beDCLimited     GATE S39-LIMITER (S39 rev. 2b am. 4): restarts first 5 lines; fresh starts whole log, see s39_limiter_gate.
+#   PHASE_CLOT_S49 gGlob; maxLfCarrier, eventStretchMax   GATES S49-GLOB, S49-LF (design 2026-12-15-S49 section 9 (b), (d), (f)): see s49_report.
+#   PHASE_CLOT_S49 maxLfContent, momentPerTaut; PHASE_CLOT_S49_MESH; PHASE_CLOT_S49_DISCARDED   REPORTED by s49_report.
 #   per-step maxima maxVsClot, explicitMag, beMaxStretch
 #                                                   REPORTED: the first window of S26_GROWTH_STEPS consecutive rising steps with a
 #                                                   non-decaying rate. NOT a per-child gate: on the S25.1 controls (S25_5a_tan,
@@ -5123,6 +5128,68 @@ def s37_run1_score(runs: Path, children: dict, env: dict | None = None) -> dict:
             "run2_needs": list(need) + ["G4 (kernel tests, not scored here)"], "not_scored_here": ["G4", "G8"]}
 
 
+# S49 F-C (design 2026-12-15-S49-planar-pending-fibre.md sections 5 and 9; solver reportPendingFibreBound, every step in postSolve).
+# rho = |(C_B.xz, C_B.yz)|/thetaTaut over the cells that carry before and after the pending predictor; lf = pendingStretch.
+#   GATE S49-GLOB (section 9 (b), (d)): FAIL if a step prints gGlob=unbounded or gGlob > 1 + S49_REL. PASS when at least one step
+#     carries a tilt (a numeric gGlob) and none fails. None when no step does: on a planar run the gate is NOT EXERCISED, not passed.
+#   GATE S49-LF (section 9 (f), table rows 1 and 3): FAIL if a step has maxLfCarrier > (1 + S49_REL) eventStretchMax, or carrier
+#     cells while eventStretchMax=none. Scored only on a log whose FIRST record has no carrier cell and that is not a restart
+#     (PHASE_CLOT_S25_RESTART state=restored): the solver's running maximum is per process and not persisted, so on any other log
+#     it is not the bound of the fibres the log starts with. None there, with the reason in s49["lf_reason"].
+#   Both are None when no token of the judged keys carries S49_DIGITS significant digits: 1e-9 is below a 6-digit log's resolution.
+#   REPORTED: the maxima, the last PHASE_CLOT_S49_DISCARDED row and the PHASE_CLOT_S49_MESH row.
+S49_REL = 1e-9
+S49_DIGITS = 12
+
+
+def s49_report(text: str, rows, num) -> tuple:
+    """(out["s49"], {"S49-GLOB": ..., "S49-LF": ...}) from the PHASE_CLOT_S49 records; (None, both None) on a log without them."""
+    rec = rows("PHASE_CLOT_S49")
+    gates = {"S49-GLOB": None, "S49-LF": None}
+    if not rec:
+        return None, gates
+    digits = lambda v: len(re.sub(r"[eE].*|[^0-9]", "", str(v)).lstrip("0"))
+    judged = ("gGlob", "maxLfCarrier", "eventStretchMax")
+    resolved = max((digits(r[k]) for r in rec for k in judged if num(r.get(k)) is not None), default=0) >= S49_DIGITS
+    glob = [num(r.get("gGlob")) for r in rec]
+    unbounded = [r.get("step") for r in rec if r.get("gGlob") == "unbounded"]
+    above = [(r.get("step"), g) for r, g in zip(rec, glob) if g is not None and g > 1.0 + S49_REL]
+    exercised = sum(1 for g in glob if g is not None) + len(unbounded)
+    lf_bad, lf_reason = [], None
+    if re.search(r"^PHASE_CLOT_S25_RESTART state=restored", text, re.M):
+        lf_reason = "a restart: eventStretchMax is this process's, not the run's"
+    elif (num(rec[0].get("carrierCells")) or 0) > 0:
+        lf_reason = "the first record already has carrier cells: their bound is not in this log"
+    else:
+        for r in rec:
+            if not (num(r.get("carrierCells")) or 0) > 0:
+                continue
+            lf, ev = num(r.get("maxLfCarrier")), num(r.get("eventStretchMax"))
+            if lf is None or ev is None or lf > (1.0 + S49_REL) * ev:
+                lf_bad.append((r.get("step"), r.get("maxLfCarrier"), r.get("eventStretchMax")))
+    carried = sum(1 for r in rec if (num(r.get("carrierCells")) or 0) > 0)
+    if lf_reason is None and not carried:
+        lf_reason = "no record has carrier cells: the population is empty"
+    if not resolved:
+        lf_reason = lf_reason or f"no judged token has {S49_DIGITS} significant digits"
+    else:
+        gates["S49-GLOB"] = None if not exercised else ("FAIL" if (unbounded or above) else "PASS")
+        if lf_reason is None:
+            gates["S49-LF"] = None if not carried else ("FAIL" if lf_bad else "PASS")
+    mx = lambda k: max((x for x in (num(r.get(k)) for r in rec) if x is not None), default=None)
+    disc = rows("PHASE_CLOT_S49_DISCARDED")
+    mesh = rows("PHASE_CLOT_S49_MESH")
+    return {
+        "records": len(rec), "resolved": resolved,
+        "event_stretch_max": mx("eventStretchMax"), "max_lf_carrier": mx("maxLfCarrier"), "max_lf_content": mx("maxLfContent"),
+        "moment_per_taut_max": mx("momentPerTaut"), "carrier_steps": carried,
+        "g_glob_max": max((g for g in glob if g is not None), default=None), "g_glob_steps": exercised,
+        "g_glob_unbounded_steps": unbounded[:20], "g_glob_above": above[:20],
+        "lf_above_bound": lf_bad[:20], "lf_above_bound_count": len(lf_bad), "lf_reason": lf_reason,
+        "discarded_last": disc[-1] if disc else None, "mesh": mesh[0] if mesh else None,
+    }, gates
+
+
 def s26_report(text: str, spec: dict) -> dict:
     """The S26 gates and reported rows (see the block comment above). Every field is None on a log from a binary that predates
     S26 (no PHASE_CLOT_S26_CONFIG and no dtElastic on PHASE_CLOT_DT), so the report has the same shape on every child."""
@@ -5287,6 +5354,11 @@ def s26_report(text: str, spec: dict) -> dict:
     mins = [x for x in mins if x is not None]
     out["be_min_minor_min"] = min(mins) if mins else None
     out["gates"]["S26-SPD"] = (None if not mins else ("FAIL" if min(mins) <= 0 else "PASS"))
+    why: list = []
+    out["gates"]["S39-LIMITER"] = s39_limiter_gate(s39_eulerian_rows(text, pairs), spec, num, rows("PHASE_CLOT_SKELETON_VELOCITY"), why)
+    out["s39_limiter_reason"] = why[0] if why else None      # the reason of a FAIL, else None (s39_limiter_line prints it)
+    out["s49"], s49_gates = s49_report(text, rows, num)      # S49 F-C: the pending fibre against the event bound, G-glob
+    out["gates"].update(s49_gates)
     series = {
         "maxVsClot": [num(r.get("maxVsClot")) for r in rows("PHASE_CLOT_SKELETON_VELOCITY")],
         "explicitMag": [num(r.get("explicitMag")) for r in rows("PHASE_CLOT_SKEL_BSD")],
@@ -5295,6 +5367,123 @@ def s26_report(text: str, spec: dict) -> dict:
     hits = {k: s26_growth_window(v) for k, v in series.items()}
     out["growth_window_start"] = hits
     return out
+
+
+# S39 (design 2026-11-24-S39 rev. 2b am. 4; port: docket 20261211-1429 report 15): the limiter-bypass guard. R1g cannot see a
+# bypassed limiter (alpha = 1 reads inside its band), so the first S39_GATE_LINES PHASE_CLOT_EULERIAN lines of a child that
+# restarts from a written state must show beDCActive > 0, 0 < beDCLimited < beDCActive and beDCLimited/beDCActive in
+# S39_LIMITED_SHARE (predicted on D's first restart step: 140250 active, 690 limited, 0.0049).
+# A log without either counter is pre-S39. Once either appears, require both integer counters on every judged row.
+# Fresh starts (CE ruling 4, docket 20261211-1429 report 17) use the whole log. A valid stationary start returns None.
+# After motion begins, require beDCActive > 0 at least once at or after the first positive maxVsClot.
+# Every judged row must have 0 <= beDCLimited <= beDCActive.
+# Round 2 (docket 20261213-0009 reports 09 and 12; the solver prints each counter key once per row, .C 20029-20030):
+#   A  a row in which "beDCLimited=" or "beDCActive=" does not occur exactly once is malformed (the tokenizer keeps the LAST of
+#      two equal keys, so the gate would never see the first);
+#   B  a line that holds PHASE_CLOT_EULERIAN but does not start with it is a malformed row that keeps its place in the window;
+#   C  the move step's two printed times are compared at the significant digits of the shorter token (s39_at_or_after);
+#   D  a fresh run whose motion rows carry no time= FAILs instead of reading as a clot that never moved.
+# A log without either counter stays unscored (None) under all four. `why` receives the reason of a FAIL; s39_limiter_line
+# prints the verdict. The gate is a report key: `admissible` and the exit code do not read it.
+S39_GATE_LINES = 5
+S39_LIMITED_SHARE = (0.0015, 0.015)
+S39_MALFORMED = "S39-MALFORMED"      # the row reader's mark; "-" keeps a printed key (\w+) from ever setting it
+
+
+def s39_eulerian_rows(text: str, pairs) -> list:
+    """The PHASE_CLOT_EULERIAN rows as the limiter gate judges them: every line that holds the prefix, in log order, tokenized by
+    `pairs`; a malformed row (A, B above) carries S39_MALFORMED with its reason. The S26 gates keep their own reader."""
+    out = []
+    for line in re.findall(r"^.*PHASE_CLOT_EULERIAN.*$", text, re.M):
+        if line.startswith("PHASE_CLOT_EULERIAN") and not line.startswith("PHASE_CLOT_EULERIAN "):
+            continue      # the prefix with no row after it: never a row (unchanged)
+        r = pairs(line)
+        bad = [f"{k}= occurs {n} times" for k in ("beDCLimited", "beDCActive") if (n := line.count(k + "=")) != 1]
+        if not line.startswith("PHASE_CLOT_EULERIAN "):
+            bad.insert(0, "the row does not start its line")
+        if bad:
+            r[S39_MALFORMED] = ", ".join(bad)
+        out.append(r)
+    return out
+
+
+def s39_at_or_after(t, move) -> bool:
+    """t >= move at the significant digits of the shorter token. The Eulerian row prints runTime.name() and the velocity row
+    userTimeValue(): on the move step itself 6.250948242e-06 stands against 6.2509482422298323e-06 (report 09, f2)."""
+    # shortcut: a token whose trailing zeros were not printed counts as shorter than its formatter, so a row one step before
+    # the move can read as the move step when the two differ past its printed digits; upgrade if both rows print one time.
+    digits = lambda x: max(1, len(re.sub(r"[eE].*|[^0-9]", "", str(x)).lstrip("0")))
+    d = min(digits(t), digits(move)) - 1
+    return float(f"{float(t):.{d}e}") >= float(f"{float(move):.{d}e}")
+
+
+def s39_limiter_gate(eu: list, spec: dict, num, vel: list, why: list | None = None) -> str | None:
+    why = [] if why is None else why      # holds the reason of the test that follows it; empty on PASS and None
+    why.clear()
+    if not any("beDCActive" in r or "beDCLimited" in r for r in eu):
+        return None
+    restart = spec.get("restart_kind")
+    why[:] = [f"a restart log holds {len(eu)} PHASE_CLOT_EULERIAN rows, the window needs {S39_GATE_LINES}"]
+    if restart and len(eu) < S39_GATE_LINES:
+        return "FAIL"
+    moved_at = None
+    if not restart:
+        moving = [r.get("time") for r in vel if (num(r.get("maxVsClot")) or 0.0) > 0]
+        why[:] = ["a PHASE_CLOT_SKELETON_VELOCITY row with maxVsClot > 0 carries no time=, so the first move cannot be placed"]
+        if any(num(t) is None for t in moving):
+            return "FAIL"
+        moved_at = min(moving, key=num, default=None)
+    active_after_move = False
+    n = 0
+    for r in (eu[:S39_GATE_LINES] if restart else eu):
+        n += 1
+        why[:] = [f"PHASE_CLOT_EULERIAN row {n} is malformed: {r.get(S39_MALFORMED)}"]
+        if r.get(S39_MALFORMED):
+            return "FAIL"
+        # Both are OpenFOAM labels. Check the original tokens before any floating-point rounding.
+        tokens = (r.get("beDCActive"), r.get("beDCLimited"))
+        why[:] = [f"PHASE_CLOT_EULERIAN row {n}: beDCActive={tokens[0]} beDCLimited={tokens[1]}, each must be an unsigned integer"]
+        if not all(re.fullmatch(r"[0-9]+", str(x)) for x in tokens):
+            return "FAIL"
+        try:
+            active, limited = map(int, tokens)
+        except ValueError:
+            return "FAIL"
+        why[:] = [f"PHASE_CLOT_EULERIAN row {n}: beDCLimited {limited} > beDCActive {active}"]
+        if limited > active:
+            return "FAIL"
+        if restart:
+            why[:] = [f"PHASE_CLOT_EULERIAN row {n}: beDCLimited {limited} of beDCActive {active} is not a share in {S39_LIMITED_SHARE}"]
+            if not 0 < limited < active or not S39_LIMITED_SHARE[0] <= limited / active <= S39_LIMITED_SHARE[1]:
+                return "FAIL"
+        else:
+            t = num(r.get("time"))
+            why[:] = [f"PHASE_CLOT_EULERIAN row {n} carries no time="]
+            if t is None:
+                return "FAIL"
+            if moved_at is not None and s39_at_or_after(r["time"], moved_at) and active > 0:
+                active_after_move = True
+    why.clear()
+    if restart:
+        return "PASS"
+    if moved_at is None:
+        return None
+    if not active_after_move:
+        why[:] = [f"beDCActive is 0 on every PHASE_CLOT_EULERIAN row at or after the first move (time {moved_at})"]
+    return "PASS" if active_after_move else "FAIL"
+
+
+def s39_limiter_line(children: dict) -> str:
+    """The one printed line of the S39-LIMITER verdict over a result's children: FAIL names each failing child and its reason,
+    PASS needs at least one scored child and no FAIL. scripts/run_digest.py carries the same function for a returned run."""
+    got = {cid: (c.get("s26") or {}) for cid, c in children.items()}
+    verdict = {cid: (s.get("gates") or {}).get("S39-LIMITER") for cid, s in got.items()}
+    scored = [cid for cid, v in verdict.items() if v is not None]
+    if not scored:
+        return "S39-LIMITER unscored"
+    fail = "; ".join(f"{cid}: {got[cid].get('s39_limiter_reason')}" for cid in scored if verdict[cid] == "FAIL")
+    rest = len(verdict) - len(scored)
+    return "S39-LIMITER " + (f"FAIL {fail}" if fail else "PASS") + (f" ({rest} of {len(verdict)} children unscored)" if rest else "")
 
 
 def case_relative_error(exc: BaseException, case: Path | None) -> str:
@@ -9880,6 +10069,8 @@ def main() -> int:
             for r in result["demonstration"]["rows"]
         ],
     }, indent=2))
+
+    print(s39_limiter_line(children))      # a report line: neither `admissible` nor the exit code reads it
 
     # Exit non-zero only if the case cannot be reported on at all. A child that
     # failed is named in the table; that is a result, not a runner error.

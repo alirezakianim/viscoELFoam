@@ -52,8 +52,13 @@ from pathlib import Path
 RETURN_UNPACKED_TIME_DIRS = False
 
 
-CONTENT = Path("/content")
-DRIVE_ROOT = CONTENT / "drive" / "MyDrive" / "OpenFOAM_Blood"
+# Sapelo2 (docket 20261211-0956-sapelo2-setup, 20-design C1): a per-job content root and a results root
+# replace /content and Drive; unset (Colab) they are /content and its Drive path.
+CONTENT = Path(os.environ.get("AM2020_CONTENT_ROOT") or "/content")
+DRIVE_ROOT = Path(os.environ.get("AM2020_RESULTS_ROOT") or CONTENT / "drive" / "MyDrive" / "OpenFOAM_Blood")
+for _root in (CONTENT, DRIVE_ROOT):
+    if not _root.is_absolute():
+        raise RuntimeError(f"AM2020_CONTENT_ROOT / AM2020_RESULTS_ROOT must be absolute paths, not {str(_root)!r}")
 # The default is today's Drive upload; `--package <path>` replaces it (L1: the
 # notebook passes the zip it built from the verified GitHub clone).
 PACKAGE_DRIVE = (
@@ -970,8 +975,12 @@ def start_linear_system_requesters(gate: Path, stop_event, outputs: Path, poll_s
 def checkpoint_build_key(result: dict) -> dict:
     """Design 2.3 'Build key': the repo digest of a GitHub package, the zip's sha256 for a zip (a GitHub package's zip sha is not a release id)."""
     if result.get("source") == "github":
-        return {"source": "github", "repo_digest": result["repo_digest"]}
-    return {"source": "zip", "package_sha256": result["package_sha256"]}
+        key = {"source": "github", "repo_digest": result["repo_digest"]}
+    else:
+        key = {"source": "zip", "package_sha256": result["package_sha256"]}
+    if result.get("solver_so_sha256"):     # Sapelo2 C5: a prebuilt .so is part of the build, so a chain cannot span two binaries
+        key["solver_so_sha256"] = result["solver_so_sha256"]
+    return key
 
 
 def pick_checkpoint_state(directory: Path, dest: Path, build_key) -> Path:
@@ -1001,12 +1010,16 @@ def pick_checkpoint_state(directory: Path, dest: Path, build_key) -> Path:
     raise RuntimeError(f"S45 resume: no state in {directory} passes its sha256")
 
 
+SIGNAL_STOP_LINE = "sigStopAtWriteNow : setting up write and stop"   # OpenFOAM-13 sigStopAtWriteNow.C L65-66 (Sapelo2: Slurm's USR1 -> USR2 to foamRun)
+
+
 def stopped_on_clock(log: Path) -> bool:
-    """The child's solver log ends in stopAtClockTime's `stopping now after writing` (the last 256 KB)."""
+    """The child's solver log ends in stopAtClockTime's `stopping now after writing`, or in OpenFOAM's signal write-and-stop
+    (SIGNAL_STOP_LINE, unanchored: the handler can print inside another line) (the last 256 KB)."""
     with log.open("rb") as fh:
         fh.seek(max(0, log.stat().st_size - 262144))
         tail = fh.read().decode(errors="replace")
-    return "stopAtClockTime" in tail and "stopping now after writing" in tail
+    return ("stopAtClockTime" in tail and "stopping now after writing" in tail) or SIGNAL_STOP_LINE in tail
 
 
 def run_children_and_archive(gate: Path, openfoam_bash: str, series_filter: str, archive_script: Path,
@@ -1369,6 +1382,12 @@ def stage_restart(restart_from: str, child_ids: list, driver_path: Path, dest: P
         for child in child_ids:
             if not (source / child).is_dir():
                 raise RuntimeError(f"--restart-from holds no directory for child {child!r} ({source})")
+            if own[child] and kinds[child] == driver.BC_CHANGE_KIND:
+                # The branch index belongs to E. An own-run checkpoint has
+                # already applied the outlet change and must advance from F.
+                if child != "W86_M22_F":
+                    raise RuntimeError(f"--resume: {child} is a step-counted outlet gate, start it again from its source")
+                kinds[child], indexes[child] = None, None
             chosen[child] = driver.choose(source / child, indexes[child] if type(indexes[child]) is int else None)[0].name     # the write restart_driver will restart from (the child's restart_source_index when it names one: a source that holds two full writes, FD_W's 3373 and 3948)
             driver.s34_state_refusal(source / child, kinds[child], declared[child], indexes[child])     # S34 section 5 (B6): a state whose release is pre-S34 or cannot be decided from what it carries (its log) restarts only under restart_kind fixed_dt; Allrun applies the same rule per child
     except driver.RestartError as error:
@@ -1438,6 +1457,62 @@ def check_reference_libraries(needed: set, given: dict) -> None:
     if surplus:
         raise RuntimeError(f"the {surplus} reference library was passed but no selected child names it "
                            f"as solver_library: it would be built for nothing")
+
+
+def prebuilt_mode(bootstrap, result: dict):
+    """Sapelo2 (20-design C2, C3): AM2020_OPENFOAM_DIR is the image's OpenFOAM (no apt, clone or Drive cache: ensure_openfoam is
+    not called), refused unless foamRun is built and HEAD is the pinned commit. AM2020_SOLVER_SO (with AM2020_SOLVER_SO_SHA256,
+    and only with AM2020_OPENFOAM_DIR, which it was linked against) is refused unless its sha256 matches; the sha goes into result
+    (the build key, C5) before any restart is staged. -> the .so Path, or None (no prebuilt .so). Nothing set: Colab, unchanged."""
+    of_dir = os.environ.get("AM2020_OPENFOAM_DIR")
+    so, want = os.environ.get("AM2020_SOLVER_SO"), os.environ.get("AM2020_SOLVER_SO_SHA256")
+    if bool(so) != bool(want):
+        raise RuntimeError("PREBUILT: AM2020_SOLVER_SO and AM2020_SOLVER_SO_SHA256 are given together or not at all")
+    if so and not of_dir:
+        raise RuntimeError("PREBUILT: AM2020_SOLVER_SO needs AM2020_OPENFOAM_DIR (the .so is linked against the image's OpenFOAM)")
+    if not of_dir:
+        bootstrap.ensure_openfoam()
+        return None
+    of = Path(of_dir)
+    bootstrap.OF_LOCAL, bootstrap.OF_BASHRC = of, of / "etc" / "bashrc"
+    if not bootstrap.OF_BASHRC.is_file() or not list(of.glob("platforms/*/bin/foamRun")):
+        raise RuntimeError(f"PREBUILT: AM2020_OPENFOAM_DIR={of} has no etc/bashrc or platforms/*/bin/foamRun")
+    commit = bootstrap.command_output("git", "-c", f"safe.directory={of}", "-C", str(of), "rev-parse", "HEAD")
+    if commit != bootstrap.EXPECTED_OPENFOAM_COMMIT:
+        raise RuntimeError(f"PREBUILT: AM2020_OPENFOAM_DIR={of} is at {commit!r}, not {bootstrap.EXPECTED_OPENFOAM_COMMIT}")
+    if not so:
+        return None
+    got = sha256(Path(so))
+    if got != want.strip().lower():
+        raise RuntimeError(f"PREBUILT: {so} has sha256 {got}, not AM2020_SOLVER_SO_SHA256={want}")
+    result["solver_so_sha256"] = got
+    return Path(so)
+
+
+def install_prebuilt_solver(bootstrap, openfoam_bash: str, so: Path, want: str) -> subprocess.CompletedProcess:
+    """Sapelo2 (20-design C3), in place of Allwmake: copy the .so into this job's FOAM_USER_LIBBIN, refused when that directory
+    already holds a file (a stale library would shadow it); `ldd -r` it under the bashrc. -> stdout = the build job's log beside
+    the .so (if present) + the ldd transcript, which the runner writes as log.Allwmake (assess's library_compiled reads it);
+    returncode 1 on 'undefined symbol' / 'not found'."""
+    own = bootstrap.bash(openfoam_bash + " && echo FOAM_USER_LIBBIN=$FOAM_USER_LIBBIN", check=False).stdout
+    libbin = next((l.split("=", 1)[1].strip() for l in own.splitlines() if l.startswith("FOAM_USER_LIBBIN=")), "")
+    if not libbin:
+        raise RuntimeError("PREBUILT: the OpenFOAM bashrc sets no FOAM_USER_LIBBIN")
+    libbin = Path(libbin)
+    libbin.mkdir(parents=True, exist_ok=True)
+    if any(libbin.iterdir()):
+        raise RuntimeError(f"PREBUILT: FOAM_USER_LIBBIN {libbin} is not empty; a stale library could be loaded")
+    lib = libbin / P2PRIME_LIB
+    shutil.copyfile(so, lib)
+    if sha256(lib) != want:
+        raise RuntimeError(f"PREBUILT: the copy {lib} does not match sha256 {want}")
+    ldd = bootstrap.bash(openfoam_bash + f" && ldd -r {bootstrap.quoted(lib)} 2>&1", check=False)
+    bad = ldd.returncode != 0 or re.search(r"undefined symbol|not found", ldd.stdout)
+    build_log = so.parent / "log.Allwmake"
+    text = (build_log.read_text(errors="replace") if build_log.is_file() else f"(no {build_log})\n") + \
+        f"\n# PREBUILT {so} sha256 {want} -> {lib}\n# ldd -r (exit {ldd.returncode})\n{ldd.stdout}" + \
+        ("LOAD_TEST_FAILED: ldd -r reports an undefined symbol or a missing library\n" if bad else "")
+    return subprocess.CompletedProcess(args="prebuilt", returncode=1 if bad else 0, stdout=text)
 
 
 def build_reference_library(bootstrap, name: str, solver_dir: Path, openfoam_bash: str, libbin: Path,
@@ -1724,7 +1799,7 @@ def main() -> int:
               "partial_run": bool(series_filter)}
     exit_code = 1
     try:
-        bootstrap.ensure_openfoam()
+        prebuilt_so = prebuilt_mode(bootstrap, result)   # Colab (no AM2020_OPENFOAM_DIR): bootstrap.ensure_openfoam(), None
         if PROJECT_LOCAL.exists():
             shutil.rmtree(PROJECT_LOCAL)
         PROJECT_LOCAL.mkdir(parents=True)
@@ -1838,17 +1913,25 @@ def main() -> int:
         result["s22_mkl_installed"] = s22_env["mkl_installed"]
         solver = PROJECT_LOCAL / "user-applications" / "phaseClotAxisymmetricFluid"
         openfoam_bash = f"source {bootstrap.quoted(bootstrap.OF_BASHRC)}"
-        compiled = bootstrap.bash(
-            openfoam_bash + f" && cd {bootstrap.quoted(solver)} && bash ./Allwmake",
-            check=False,
-        )
+        if prebuilt_so:     # Sapelo2 C3: no Allwmake, and no reference library (each one is an Allwmake of a clone)
+            controls = PROJECT_LOCAL / "cases" / "AM2020_planar_mural_detachment" / "constant" / "mainCaseControls.json"
+            asked = sorted({n for n, spec in REFERENCE_LIBRARIES.items() if getattr(args, spec[4])} | reference_libraries_needed(series_filter, controls))
+            if asked:
+                result["verdict"] = "PREBUILT_REFUSED"
+                raise RuntimeError(f"PREBUILT: reference libraries {asked} are compiled at launch; AM2020_SOLVER_SO mode builds nothing")
+            compiled = install_prebuilt_solver(bootstrap, openfoam_bash, prebuilt_so, result["solver_so_sha256"])
+        else:
+            compiled = bootstrap.bash(
+                openfoam_bash + f" && cd {bootstrap.quoted(solver)} && bash ./Allwmake",
+                check=False,
+            )
         result["compile_exit_code"] = compiled.returncode
         (artifact / "log.Allwmake").write_text(compiled.stdout)
         # The solver changed in this package. Warnings are evidence.
         result["compile_warning_count"] = compiled.stdout.lower().count("warning")
         if compiled.returncode != 0:
             result["verdict"] = "COMPILE_FAILED"
-            raise RuntimeError("user library compile failed")
+            raise RuntimeError("user library compile failed" if not prebuilt_so else "PREBUILT: ldd -r load test failed; see log.Allwmake")
         # Reference libraries (S22 arm A0: p2prime; S23 arm (1'): s22), only when the notebook
         # passes the clone. Each selected child's solver_library must have been passed, and no
         # library is built for nothing; both are refused here, before the first build.
@@ -1898,8 +1981,8 @@ def main() -> int:
         run_drive.mkdir(parents=True)
         environment = {
             "openfoam_revision": bootstrap.command_output(
-                "git", "-C", str(bootstrap.OF_LOCAL), "rev-parse", "HEAD"
-            ),
+                "git", "-c", f"safe.directory={bootstrap.OF_LOCAL}", "-C", str(bootstrap.OF_LOCAL), "rev-parse", "HEAD"
+            ),   # safe.directory: the image's OpenFOAM is owned by root (as prebuilt_mode's commit check)
             **bootstrap.build_environment(),
             "s22": s22_env,
             "restart": restart_record,
@@ -1913,6 +1996,11 @@ def main() -> int:
             "s45_reference": references.get("s45"),
             "s47_reference": references.get("s47"),
         }
+        if os.environ.get("AM2020_OPENFOAM_DIR"):     # Sapelo2 C6 (absent on Colab)
+            environment["cluster"] = {
+                "slurm_job_id": os.environ.get("SLURM_JOB_ID"), "slurm_job_partition": os.environ.get("SLURM_JOB_PARTITION"),
+                "node": os.environ.get("SLURMD_NODENAME") or os.uname().nodename, "sif_sha256": os.environ.get("AM2020_SIF_SHA256"),
+                "solver_so_sha256": result.get("solver_so_sha256"), "openfoam_dir": str(bootstrap.OF_LOCAL)}
         (artifact / "environment.json").write_text(
             json.dumps(environment, indent=2) + "\n"
         )

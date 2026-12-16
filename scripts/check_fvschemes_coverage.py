@@ -347,11 +347,12 @@ def self_test(solver: Path) -> int:
 
     # S21: the anchor was solveSkeleton()'s `fvc::div(sigmaD_ & (I + gradUs),
     # "div(sigmaD)")`, deleted with that function (docket 20261005-1621
-    # report 10). The kept named div of the be transport stands in for it.
-    named = 'fvc::div(phi_, be_, "div(phi,be)")'
+    # report 10). S39: the be transport's named div went with the lookup
+    # (design 2026-11-24-S39 sec. 3); the momentum one stands in for it.
+    named = 'fvc::div(phi_, U_, "div(phi,U)")'
     if named in source:
         run("a real unnamed div is caught",
-            source.replace(named, "fvc::div(phi_*be_)", 1), True)
+            source.replace(named, "fvc::div(phi_*U_)", 1), True)
     else:
         print("  FAIL the anchor for the unnamed-div case is gone; fix this test")
         cases.append(False)

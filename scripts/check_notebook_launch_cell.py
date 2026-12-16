@@ -41,6 +41,7 @@ import check_notebook_cell_order as cell_order  # noqa: E402
 
 NOTEBOOK = ROOT / active_set.NOTEBOOK
 PLANT_SEEDED = (93, (1,))      # the cold launch the self-test seeds when the notebook has no SEEDED launch pending
+SAPELO2_REFUSAL = "if BATCH in SAPELO2_ONLY_BATCHES:\n    raise SystemExit("      # the cell's refusal of a Sapelo2-only batch (BATCH 111 at 166 h; docket 20261211-0956-sapelo2-setup D6)
 SEED_ASSEMBLY = "(['--seed-from', SEED_FROM] if SEED_FROM else [])"      # how the cell appends the flag after launch_plan
 FAKE_SEED_NAME = "20261112-121136-am2020-main-case/case-after-run-FAKE-GATE.tar.gz"      # the old gate tarball of a seeded chain's session 1 (a path on Drive; the stub runner never opens it)
 POPEN = "process = subprocess.Popen(runner_argv(runner, run_id, runner_args, ONLY), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)"
@@ -168,6 +169,8 @@ def expected(ns: dict, batch: int, launch: int):
 
 def judge(ns: dict, batch: int, launch: int, err, argvs, restart: str, seed: str) -> list[str]:
     bad = []
+    if batch in ns.get("SAPELO2_ONLY_BATCHES", {}):      # a Sapelo2-only batch PASSES only when the cell stops at its refusal and the runner never starts
+        return [] if err and "SAPELO2-ONLY" in err and not argvs else [f"BATCH {batch} is SAPELO2_ONLY_BATCHES: the cell must STOP with its SAPELO2-ONLY refusal before the runner; got error {err!r}, {len(argvs)} runner start(s)"]
     if err:
         return [f"cell 2 STOPPED: {err}"]
     if len(argvs) != 1:
@@ -263,6 +266,15 @@ def self_test(repo: Path) -> int:
             cell_s = sub1(cell, r"^SEED_LAUNCHES = \{\}$", f"SEED_LAUNCHES = {{{PLANT_SEEDED[0]}: {tuple(PLANT_SEEDED[1])!r}}}", "SEED_LAUNCHES")
             print(f"NOTE no seeded batch is pending: the seeded checks run on a PLANTED seeded launch BATCH {PLANT_SEEDED[0]} launch {PLANT_SEEDED[1][0]}")
         (SB, SL), = seeded.items()
+        real = ns_s is ns
+        if SB in ns.get("SAPELO2_ONLY_BATCHES", {}):      # the shipped cell refuses this batch on Colab: its seeded path is checked on the cell without that refusal, the refusal itself just below
+            assert cell_s.count(SAPELO2_REFUSAL) == 1, "self-test: the cell no longer holds the Sapelo2-only refusal once"
+            unref, ns_u = cell_s.replace(SAPELO2_REFUSAL, "if False:\n    raise SystemExit("), {**ns_s, "SAPELO2_ONLY_BATCHES": {}}
+            r = run_batch(ns, cell, SB, SL[:1], env, td, planted)[0]
+            expect(f"BATCH {SB} launch {SL[0]} on the shipped cell: STOPS with the SAPELO2-ONLY refusal, the runner never starts", not r[2], str(r))
+            r = run_batch(ns, unref, SB, SL[:1], env, td, planted)[0]
+            expect(f"a cell without the Sapelo2-only refusal: BATCH {SB} launch {SL[0]} reaches the runner and FAILS (the negative can fail)", r[2] and "SAPELO2-ONLY refusal" in r[2][0], str(r))
+            cell_s, ns_s = unref, ns_u
         pos = run_batch(ns_s, cell_s, SB, SL, env, td, planted)
         expect(f"BATCH {SB} launches {SL} (seeded: --seed-from present, no --restart-from) PASS", len(pos) == len(SL) and all(not r[2] for r in pos), str(pos))
         p93 = run_batch(ns, cell, 93, [1], env, td, planted)
@@ -271,26 +283,26 @@ def self_test(repo: Path) -> int:
         expect("the OI-142 plant changed the cell", bad != cell_s)
         r = run_batch(ns_s, bad, SB, SL[:1], env, td, planted)[0]
         expect("OI-142 planted above `BATCH = n`: launch 1 FAILS with the NameError", r[2] and "NameError" in r[2][0] and "BATCH" in r[2][0], str(r))
-        if ns_s is ns:      # a real seeded batch: launch_plan's own branch refuses it with no SEED_FROM
+        if real:      # a real seeded batch: launch_plan's own branch refuses it with no SEED_FROM
             r = run_batch(ns_s, cell_s, SB, SL[:1], env, td, planted, seed_override="")[0]
             expect(f"BATCH {SB} launch {SL[0]} with no SEED_FROM: the cell STOPS with launch_plan's refusal", r[2] and "SEED_FROM" in r[2][0] and "ValueError" in r[2][0], str(r))
         else:      # planted: the shipped rule is the generic one (a SEED_FROM on a launch SEED_LAUNCHES does not list is refused), run on the UNPLANTED cell
             r = run_batch(ns, cell, SB, SL[:1], env, td, planted, seed_override=f"{td}/prev/{FAKE_SEED_NAME}")[0]
             expect(f"BATCH {SB} launch {SL[0]} (not seeded in the notebook) with a SEED_FROM set: the cell STOPS with launch_plan's refusal", r[2] and "SEED_FROM is read only by a SEEDED launch" in r[2][0] and "ValueError" in r[2][0], str(r))
-        if ns_s is ns:      # BATCH 105's cold-start refusal has two halves a mutant could drop: RESTART_FROM set, and a SEED_FROM that is not the old gate's run (20261112-121136); each negative is run on the real cell and on a cell without that half (the negative must be able to fail)
+        if real:      # BATCH 105's cold-start refusal has two halves a mutant could drop: RESTART_FROM set, and a SEED_FROM that is not the old gate's run (20261112-121136); each negative is run on the real cell and on a cell without that half (the negative must be able to fail)
             half = {"RESTART_FROM": ("restart_from or not seed_from or '20261112-121136'", "not seed_from or '20261112-121136'", dict(restart_override=f"{td}/prev/case-after-run-20261202-044825.tar.gz")),
                     "the seed run id": ("or '20261112-121136' not in str(seed_from)", "", dict(seed_override=f"{td}/prev/20261202-044825-am2020-main-case/case-after-run-W86_CA.tar.gz"))}
             for name, (drop, keep, kw) in half.items():
                 refused = lambda r: bool(r[2]) and "SEEDED COLD start" in r[2][0] and "ValueError" in r[2][0]
-                r = run_batch(ns, cell, SB, SL[:1], env, td, planted, **kw)[0]
+                r = run_batch(ns_s, cell_s, SB, SL[:1], env, td, planted, **kw)[0]
                 expect(f"BATCH {SB} launch {SL[0]} with a cold-start input that breaks {name}: the cell STOPS with the SEEDED COLD start refusal", refused(r), str(r))
                 # the clause is read in the seeded batch's OWN branch: a later branch (the retired 109/110 text still in the cell) carries the same words
-                m_branch = re.search(rf"^    if batch (?:==|in) \(?[\d, ]*\b{SB}\b[\d, ]*\)?:$", cell, re.M)
+                m_branch = re.search(rf"^    if batch (?:==|in) \(?[\d, ]*\b{SB}\b[\d, ]*\)?:$", cell_s, re.M)
                 assert m_branch, f"self-test: the cell has no `if batch == {SB}:` branch"
                 b_start = m_branch.start()
-                b_end = (lambda e: e.start() if e else len(cell))(re.compile(r"^    if batch ", re.M).search(cell, m_branch.end()))
-                assert cell[b_start:b_end].count(drop) == 1, f"self-test: BATCH {SB}'s branch no longer holds the cold-start clause {drop!r} once"
-                r = run_batch(ns, cell[:b_start] + cell[b_start:b_end].replace(drop, keep) + cell[b_end:], SB, SL[:1], env, td, planted, **kw)[0]
+                b_end = (lambda e: e.start() if e else len(cell_s))(re.compile(r"^    if batch ", re.M).search(cell_s, m_branch.end()))
+                assert cell_s[b_start:b_end].count(drop) == 1, f"self-test: BATCH {SB}'s branch no longer holds the cold-start clause {drop!r} once"
+                r = run_batch(ns_s, cell_s[:b_start] + cell_s[b_start:b_end].replace(drop, keep) + cell_s[b_end:], SB, SL[:1], env, td, planted, **kw)[0]
                 expect(f"a cell without {name} in that refusal ACCEPTS the same launch (the negative can fail)", not refused(r), str(r))
         assert cell_s.count(SEED_ASSEMBLY) == 1, "self-test: the cell no longer appends --seed-from as SEED_ASSEMBLY, once"
         r = run_batch(ns_s, cell_s.replace(SEED_ASSEMBLY, "[]"), SB, SL[:1], env, td, planted)[0]
