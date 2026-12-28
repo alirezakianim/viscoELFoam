@@ -26,6 +26,10 @@ Read this before using the solver or anything computed with it.
 - **Free clots.** The block-coupled step refuses to run while any wall face
   under clot material is bonded, so the wall-adhesion model is not usable in
   this release. On walls the network slips without friction.
+- **No particles, no plasticity, no heat transfer, no GPU code.** Coupling to
+  Lagrangian particles is planned (see the README roadmap).
+- **One application.** Only blood-clot cases are supplied, and only
+  these have been run.
 - **Blood is a Newtonian, laminar fluid** with constant viscosity.
 - **Patch names.** The mesh needs patches named `inlet` and `outlet` and at
   least one patch of type `wall`.

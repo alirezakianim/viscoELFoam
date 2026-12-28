@@ -1,20 +1,28 @@
-# openfoam-blood
+# viscoELFoam
 
-An OpenFOAM 13 solver module for the mechanics of a blood clot in flow: blood
-flowing through and around a porous fibrin network, the network's
-finite-strain deformation, its damage and rupture, and the transport and
-deposition of platelets. Blood and network each have their own velocity and
-share one pressure. The repository also holds the generator of the case
-series the solver is run on, a Google Colab runner, and an offline test
-suite.
+An OpenFOAM 13 solver module for soft, porous, viscoelastic materials in flow.
+A fluid and a deformable solid network occupy the same space. Each has its own
+velocity, and they share one pressure. The network deforms at finite strain,
+damps motion (Kelvin-Voigt). It can be damaged and can rupture. Everything is
+solved on a fixed (Eulerian) mesh, so the solid can bend, tear and split
+without remeshing.
+
+The formulation is not specific to one material: stiffness, viscosity,
+permeability and rupture limits are case inputs. It is written for gel-like
+fiber networks with liquid in their pores. The repository also holds a case
+generator, a Google Colab runner, and an offline test suite.
+
+Coupling to Lagrangian particles, including a GPU discrete element method
+(DEM) solver, is planned and is not in this release. See the
+[roadmap](#roadmap-lagrangian-particles).
 
 Version 0.2.1 (2026-10-22). See [docs/CHANGELOG.md](docs/CHANGELOG.md).
 
 > **Status: research code.** The model has not been validated against
-> experiments, and no parameter value is claimed to be calibrated for blood or
-> for any clot. It must not be used for clinical decisions, diagnosis, or the
+> experiments, and no parameter value is claimed to be calibrated for any
+> material. It must not be used for clinical decisions, diagnosis, or the
 > design of medical devices. Interfaces change between releases. The current
-> build runs two-dimensional planar cases only, in serial, with clots that are
+> build runs two-dimensional planar cases only, in serial, with solids that are
 > not bonded to the wall. Read [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
 ## Features
@@ -25,7 +33,7 @@ Version 0.2.1 (2026-10-22). See [docs/CHANGELOG.md](docs/CHANGELOG.md).
 - **Two velocities.** The interstitial fluid velocity `U` and the network
   velocity `Vs`, coupled by a Kozeny-Carman drag evaluated at the network's
   intrinsic density, with mixture continuity for the shared pressure.
-- **Clot as transported content.** The clot is two transported solid
+- **Solid as transported content.** The solid is carried as two
   contents (core and shell) with a diffuse edge, carried by flux-corrected
   transport that keeps them non-negative and conserved.
 - **Finite-strain network.** The elastic left Cauchy-Green tensor is
@@ -36,11 +44,12 @@ Version 0.2.1 (2026-10-22). See [docs/CHANGELOG.md](docs/CHANGELOG.md).
   rupture at a critical stretch or by a volumetric tear, release over a set
   time, and broken network carried as a uniaxial fibre until released. Torn
   network is debris that transmits no tension. A phase-field fracture damage
-  can remove clot material.
+  can remove solid material.
 - **Kelvin-Voigt network viscosity**, solved implicitly.
-- **Platelets.** Transport of free platelets and deposition localised at the
-  clot surface, with a shear-dependent adhesion speed (deposition is switched
-  off in the shipped cases).
+- **Suspended species as a concentration field** (platelets in the supplied
+  cases): transport, and deposition localised at the solid surface with a
+  shear-dependent adhesion speed (deposition is switched off in the supplied
+  cases).
 - **One block-coupled solve per step** for `(Ux, Uy, Vsx, Vsy, p)`, with Intel
   MKL PARDISO or SuiteSparse UMFPACK.
 - **Derived time-step bounds** for stability and declared accuracy, each
@@ -52,6 +61,35 @@ Version 0.2.1 (2026-10-22). See [docs/CHANGELOG.md](docs/CHANGELOG.md).
   offline test suite needs no OpenFOAM.
 
 The equations are in [docs/MODEL.md](docs/MODEL.md).
+
+## Roadmap: Lagrangian particles
+
+The next goal is particle-laden flow that interacts with a deformable solid,
+where particles strike, load and deform a viscoelastic or plastic material. A
+further goal is particle flow with heat transfer for energy systems such as
+solar particle receivers. **This release contains no particle solver, no
+plasticity model, no heat transfer and no GPU code.** The planned solver joins three existing
+projects by the same author:
+
+| Project | What it provides |
+| --- | --- |
+| viscoELFoam (this repository) | Eulerian fluid and viscoelastic solid network in OpenFOAM 13 |
+| [FluiDEM](https://github.com/alirezakianim/FluiDEM) (2023) | GPU discrete element method (CUDA): particle-particle and particle-wall contact, conduction, ray-based radiation, and force and energy exchange with a CFD solver (ANSYS Fluent) |
+| [FBSI](https://github.com/alirezakianim/FBSI) (2026) | particle-to-cell mapping on any mesh ([doi:10.1016/j.cma.2026.119161](https://doi.org/10.1016/j.cma.2026.119161)) |
+
+| Step | Status |
+| --- | --- |
+| Source-term interface: the fluid momentum equation accepts OpenFOAM `fvModels`, which OpenFOAM's own Lagrangian `clouds` use | in the code, not yet tested with particles |
+| Particles carried by the fluid through OpenFOAM `clouds`, one-way and then two-way | planned |
+| GPU particles from FluiDEM coupled to OpenFOAM, with FBSI mapping | planned |
+| Contact between particles and the deformable solid, with plastic deformation | planned |
+| Particle heat transfer for solar receivers | planned here; conduction and radiation models exist in FluiDEM |
+
+## Supplied cases
+
+The case series in this repository models one material of this class: a blood
+clot, a fibrin network in an artery. This is the only material the solver has
+been run on so far, and the names in the code and the dictionaries come from it.
 
 ## Requirements
 

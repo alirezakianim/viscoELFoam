@@ -1,16 +1,17 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below, and cite the underlying model papers listed under references and in docs/MODEL.md."
-title: "openfoam-blood: a two-velocity, diffuse-interface clot solver for OpenFOAM 13"
+title: "viscoELFoam: a two-velocity, diffuse-interface solver for soft viscoelastic materials in flow, for OpenFOAM 13"
 type: software
 version: 0.2.1
 date-released: 2026-10-22
 license: GPL-3.0-only
-repository-code: "https://github.com/alirezakianim/openfoam-blood"
+repository-code: "https://github.com/alirezakianim/viscoELFoam"
 authors:
   - family-names: Kianimoqadam
     given-names: Alireza
 keywords:
   - OpenFOAM
+  - viscoelasticity
   - blood clot
   - thrombus mechanics
   - poroelasticity
@@ -18,7 +19,8 @@ keywords:
   - two-phase flow
 abstract: >-
   Research code, not a validated blood-flow model: an OpenFOAM 13 solver
-  module (foamRun) for a blood clot in flow. Blood and the clot's fibrin
+  module (foamRun) for soft, porous, viscoelastic materials in flow,
+  developed using blood-clot cases. Blood and the clot's fibrin
   network each carry their own velocity, coupled by a Kozeny-Carman drag and
   a shared pressure, and are solved together in one block-coupled linear
   solve per time step (MKL PARDISO or UMFPACK). The clot is represented by
